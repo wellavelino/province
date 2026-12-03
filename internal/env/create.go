@@ -37,6 +37,9 @@ type CreateOpts struct {
 	// Protect marks the env protected. Neither clears what is recorded.
 	TTL     time.Duration
 	Protect bool
+	// Yes confirms publishing a port through Tailscale Funnel: --expose,
+	// or with Apply a port an earlier plan recorded.
+	Yes bool
 }
 
 // CreateResult is the outcome of env create.
@@ -57,6 +60,35 @@ type CreateResult struct {
 	Plan        string   `json:"plan,omitempty"`
 	Dir         string   `json:"state_dir"`
 	Warnings    []string `json:"warnings"`
+	// Timings is how long each phase that ran took, in milliseconds:
+	// tofu_init, tofu_plan (plan only), tofu_apply, prepare (VM agent
+	// wait on Incus; keyctl/tun and reboot on Proxmox), bootstrap, funnel,
+	// recipe.
+	Timings map[string]int64 `json:"timings_ms"`
+}
+
+// phases is the order timings are logged in.
+var phases = []string{"tofu_init", "tofu_plan", "tofu_apply", "prepare", "bootstrap", "funnel", "recipe"}
+
+// timed runs fn and records how long it took as phase in t.
+func (m *Manager) timed(t map[string]int64, phase string, fn func() error) error {
+	start := m.Now()
+	err := fn()
+	t[phase] = m.Now().Sub(start).Milliseconds()
+	return err
+}
+
+// logTimings logs the phases in t on one line, in phase order.
+func (m *Manager) logTimings(t map[string]int64) {
+	var parts []string
+	for _, p := range phases {
+		if ms, ok := t[p]; ok {
+			parts = append(parts, fmt.Sprintf("%s %s", p, time.Duration(ms)*time.Millisecond))
+		}
+	}
+	if len(parts) > 0 {
+		m.logf("timings: %s", strings.Join(parts, ", "))
+	}
 }
 
 func pick(vals ...int) int {
@@ -86,6 +118,16 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		if err := validPort(o.Expose); err != nil {
 			return nil, err
 		}
+		if !o.Yes {
+			return nil, errs.Refusedf("env create %s --expose %d publishes port %d to the public internet (Tailscale Funnel): pass --yes", o.Name, o.Expose, o.Expose)
+		}
+	}
+	if o.Apply {
+		unlock, err := m.lock(o.Name, true)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
 	}
 	dir := m.dir(o.Name)
 	md, err := readMetadata(dir)
@@ -99,6 +141,9 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		return nil, md.refuseOutOfSync("tofu apply")
 	case md.Status == StatusBootstrapped:
 		return nil, errs.Refusedf("env %s already exists on %s (%s); destroy it first", o.Name, md.Host, md.guestLabel())
+	}
+	if o.Apply && md != nil && md.ExposePort != 0 && !o.Yes {
+		return nil, errs.Refusedf("env %s has port %d recorded for publishing; --apply publishes it to the public internet (Tailscale Funnel): pass --yes, or run `province env destroy %s --yes` and plan again without --expose", o.Name, md.ExposePort, o.Name)
 	}
 
 	host, err := m.createHost(o, md)
@@ -172,20 +217,27 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	if err := m.writeMainTF(dir, md, host, p, keys); err != nil {
 		return nil, err
 	}
-	if err := writeFileAtomic(filepath.Join(dir, ".gitignore"), []byte(".terraform/\n")); err != nil {
+	if err := writeFileAtomic(filepath.Join(dir, ".gitignore"), []byte(".terraform/\n"+lockFile+"\n")); err != nil {
 		return nil, err
 	}
 	if err := m.writeMetadata(dir, md); err != nil {
 		return nil, err
 	}
-	res := &CreateResult{Name: o.Name, Host: host.Name, Backend: host.BackendName(), Kind: kind, Dir: dir, VMID: p.VMID, Recipe: recipe,
+	timings := map[string]int64{}
+	defer m.logTimings(timings)
+	res := &CreateResult{Timings: timings, Name: o.Name, Host: host.Name, Backend: host.BackendName(), Kind: kind, Dir: dir, VMID: p.VMID, Recipe: recipe,
 		ExposePort: md.ExposePort, Warnings: append([]string{}, p.Warnings...)}
 
-	if err := tf.Init(ctx, dir); err != nil {
+	if err := m.timed(timings, "tofu_init", func() error { return tf.Init(ctx, dir) }); err != nil {
 		return nil, err
 	}
 	if !o.Apply {
-		text, changes, err := tf.Plan(ctx, dir)
+		var text string
+		var changes bool
+		err := m.timed(timings, "tofu_plan", func() (err error) {
+			text, changes, err = tf.Plan(ctx, dir)
+			return err
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -194,7 +246,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	}
 
 	m.logf("applying %s on %s", o.Name, host.Name)
-	if err := tf.Apply(ctx, dir); err != nil {
+	if err := m.timed(timings, "tofu_apply", func() error { return tf.Apply(ctx, dir) }); err != nil {
 		return nil, fmt.Errorf("%w; fix the cause and re-run `province env create %s --apply`", err, o.Name)
 	}
 	out, err := tf.Output(ctx, dir)
@@ -209,7 +261,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		return nil, err
 	}
 
-	ip, err := m.bootstrap(ctx, host, md, keys)
+	ip, err := m.bootstrap(ctx, host, md, keys, timings)
 	if err != nil {
 		md.Status = StatusBootstrapFailed
 		if werr := m.writeMetadata(dir, md); werr != nil {
@@ -234,7 +286,11 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		// The env is bootstrapped and recorded as such; a Funnel failure
 		// only leaves it unpublished. `tailscale funnel --bg` is idempotent.
 		m.logf("publishing %s port %d through Tailscale Funnel", o.Name, md.ExposePort)
-		url, err := m.funnelOn(ctx, g, md, md.ExposePort)
+		var url string
+		err := m.timed(timings, "funnel", func() (err error) {
+			url, err = m.funnelOn(ctx, g, md, md.ExposePort)
+			return err
+		})
 		if err != nil {
 			// The guest exists, so this is a failure after changes, whatever
 			// the cause; env expose is the retry.
@@ -247,7 +303,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		}
 	}
 	if recipe != nil {
-		if err := m.applyRecipe(ctx, g, md, recipe); err != nil {
+		if err := m.timed(timings, "recipe", func() error { return m.applyRecipe(ctx, g, md, recipe) }); err != nil {
 			// The env is bootstrapped and usable; env provision is the retry.
 			return nil, &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("created %s (%s on %s, tailnet IP %s) but recipe %s failed (fix it, then run `province env provision %s`): %w",
 				o.Name, md.guestRef(host), host.Name, ip, recipe.Name, o.Name, err)}
@@ -356,11 +412,13 @@ func (m *Manager) readKeys() ([]string, error) {
 // stdin, and only to a guest that has not joined the tailnet yet: a re-run
 // on a joined guest (one whose bootstrap failed after `tailscale up`)
 // sends none.
-func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, keys []string) (string, error) {
+func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, keys []string, timings map[string]int64) (string, error) {
 	b := m.backendFor(h)
-	if err := b.prepare(ctx, md); err != nil {
+	if err := m.timed(timings, "prepare", func() error { return b.prepare(ctx, md) }); err != nil {
 		return "", err
 	}
+	start := m.Now()
+	defer func() { timings["bootstrap"] = m.Now().Sub(start).Milliseconds() }()
 	g, err := b.guest(md)
 	if err != nil {
 		return "", err

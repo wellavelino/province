@@ -3,7 +3,6 @@ package env
 import (
 	"context"
 	"fmt"
-	"os"
 
 	"github.com/wellavelino/province/internal/errs"
 )
@@ -31,6 +30,11 @@ func (m *Manager) Destroy(ctx context.Context, name string, yes bool) (*DestroyR
 // destroy is Destroy with yes. A non-nil check runs on the env's record as
 // loaded, before anything is changed; its error stops the destroy.
 func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata) error) (*DestroyResult, error) {
+	unlock, err := m.lock(name, false)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	md, err := m.load(name)
 	if err != nil {
 		return nil, err
@@ -96,7 +100,7 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 	if err := tf.Destroy(ctx, dir); err != nil {
 		return nil, fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name)
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := removeState(dir); err != nil {
 		return nil, fmt.Errorf("guest destroyed but %s could not be removed: %w", dir, err)
 	}
 	res.Destroyed = true

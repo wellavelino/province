@@ -164,6 +164,21 @@ func TestJSONSuccessShapes(t *testing.T) {
 	if o.code != 0 || created["status"] != "bootstrapped" || created["vmid"] != 105.0 || created["ssh"] != "ssh dev@demo" || created["tailscale_ip"] != "100.64.0.7" {
 		t.Fatalf("apply: %d %v %s", o.code, created, o.stderr)
 	}
+	for doc, keys := range map[string][]string{"plan": {"tofu_init", "tofu_plan"}, "apply": {"tofu_init", "tofu_apply", "prepare", "bootstrap"}} {
+		res := plan
+		if doc == "apply" {
+			res = created
+		}
+		timings, ok := res["timings_ms"].(map[string]any)
+		if !ok || len(timings) != len(keys) {
+			t.Fatalf("%s timings_ms = %v, want keys %v", doc, res["timings_ms"], keys)
+		}
+		for _, k := range keys {
+			if _, ok := timings[k].(float64); !ok {
+				t.Fatalf("%s timings_ms[%s] = %v", doc, k, timings[k])
+			}
+		}
+	}
 
 	w.api["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: "lxc"}}
 	o = w.run("--json", "env", "list")
@@ -228,6 +243,8 @@ func TestYesRequiredBeforeAnyCall(t *testing.T) {
 		{"--json", "env", "destroy", "demo"},
 		{"--json", "env", "expose", "demo", "--port", "3000"},
 		{"--json", "env", "unexpose", "demo"},
+		{"--json", "env", "create", "demo", "--expose", "3000"},
+		{"--json", "env", "create", "demo", "--expose", "3000", "--apply"},
 		{"--json", "guest", "move", "105", "--from", "pve1", "--to", "pve2"},
 	} {
 		o := w.run(args...)

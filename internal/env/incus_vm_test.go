@@ -103,6 +103,9 @@ func TestIncusCreateVMWaitsForTheAgent(t *testing.T) {
 	if len(*sleeps) != 2 {
 		t.Fatalf("sleeps = %v, want 2", *sleeps)
 	}
+	if res.Timings["prepare"] != 4000 {
+		t.Fatalf("prepare timing = %d ms, want the 4000 ms agent wait", res.Timings["prepare"])
+	}
 	md := r.metadata(t, "api")
 	if md.Kind != KindVM || md.Status != StatusBootstrapped || res.Kind != KindVM {
 		t.Fatalf("metadata = %+v, result = %+v", md, res)
