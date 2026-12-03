@@ -25,6 +25,7 @@ work=$(mktemp -d)
 base="ci-${GITHUB_RUN_ID:-$$}-${GITHUB_RUN_ATTEMPT:-0}"
 c="$base-c" # isolated ACL names are province-<env>: keep under 55 chars
 v="$base-v"
+u="$base-u"
 province="$work/province"
 envs=()     # every env this run planned or created, for cleanup
 listener="" # pid of the LAN stand-in HTTP server
@@ -95,6 +96,7 @@ defaults: { cpu: 1, ram: 1024, disk: 4, recipe: test }
 hosts:
   - { name: local, backend: incus, remote: local }
   - { name: iso, backend: incus, remote: local, network: incusbr0, isolated: true }
+  - { name: agent, backend: incus, remote: local, network: incusbr0, isolated: true, untrusted: true, tag: "tag:e2e-untrusted" }
 recipes:
   test:
     packages: [jq, curl, ca-certificates]
@@ -127,6 +129,20 @@ if [ "$vkind" = lxc ]; then
   run 0 "$province" env destroy "$v" --yes --json
   run 0 "$province" env create "$v" --host local --kind lxc --ttl 1s --json
 fi
+
+step "plan U on the untrusted host: a VM, isolated, ttl capped, its own tag; refusals"
+envs+=("$u")
+run 0 "$province" env create "$u" --host agent --json
+check '.kind == "vm"' "U plan is a VM"
+run 0 "$province" env show "$u" --json
+check '.untrusted and .isolated and .ttl == "24h0m0s" and .tailscale_tag == "tag:e2e-untrusted"' "U show"
+run 2 "$province" env create "$u" --kind lxc --json
+check '.code == "refused" and (.error | contains("untrusted host agent"))' "U --kind lxc"
+run 2 "$province" env create "$u" --expose 3000 --yes --json
+check '.code == "refused" and (.error | contains("untrusted host agent"))' "U --expose"
+run 2 "$province" env create "$u" --ttl 48h --json
+check '.code == "refused" and (.error | contains("max_ttl"))' "U --ttl 48h"
+run 0 "$province" env destroy "$u" --yes --json
 
 step "list and show the planned envs"
 "$province" env list

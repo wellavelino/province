@@ -131,3 +131,36 @@ func TestKindVMOnIncusAndRefusedOnProxmox(t *testing.T) {
 		t.Fatalf("calls after refusal: %v", w.j.Entries()[before:])
 	}
 }
+
+func TestUntrustedHostCLI(t *testing.T) {
+	w, d, box := incusWorld(t)
+	b, _ := os.ReadFile(w.cfgPath)
+	cfg := strings.Replace(string(b), "  - { name: box, backend: incus, remote: box }",
+		`  - { name: box, backend: incus, remote: box, network: incusbr0, isolated: true, untrusted: true, tag: "tag:agent" }`, 1)
+	if err := os.WriteFile(w.cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	box.Networks = []string{"incusbr0"}
+	box.ServerInfo = incus.Server{Extensions: []string{"network_acl", incus.ExtBridgeACLDevices}, Firewall: "nftables"}
+	box.NetworkInfo = map[string]incus.Network{"incusbr0": {Name: "incusbr0", Type: "bridge", Managed: true,
+		Config: map[string]string{"ipv4.address": "10.148.12.1/24"}}}
+
+	o := runCLI(t, d, "env", "create", "task", "--host", "box", "--json")
+	var plan map[string]any
+	if err := json.Unmarshal([]byte(o.stdout), &plan); o.code != 0 || err != nil || plan["kind"] != "vm" {
+		t.Fatalf("plan: %+v", o)
+	}
+	o = runCLI(t, d, "env", "create", "lxc1", "--host", "box", "--kind", "lxc", "--json")
+	if o.code != 2 || !strings.Contains(o.stdout, `"code":"refused"`) || !strings.Contains(o.stdout, "untrusted host box") {
+		t.Fatalf("--kind lxc: %+v", o)
+	}
+	o = runCLI(t, d, "env", "show", "task", "--json")
+	var show map[string]any
+	if err := json.Unmarshal([]byte(o.stdout), &show); err != nil || show["untrusted"] != true || show["tailscale_tag"] != "tag:agent" || show["ttl"] != "24h0m0s" {
+		t.Fatalf("show: %v %s", err, o.stdout)
+	}
+	o = runCLI(t, d, "env", "show", "task")
+	if !strings.Contains(o.stdout, "untrusted:    yes (VM, isolated, ttl capped, never published; tag tag:agent)") {
+		t.Fatalf("human show: %s", o.stdout)
+	}
+}

@@ -32,7 +32,10 @@ func TestReadmeSiteConfigsLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reference: %v", err)
 	}
-	if len(c.ProxmoxHosts()) != 2 || len(c.Hosts) != 3 {
+	if h, err := c.HostByName("agents"); err != nil || !h.Untrusted || c.TagFor(h) != "tag:agent" {
+		t.Errorf("reference untrusted host = %+v, %v", h, err)
+	}
+	if len(c.ProxmoxHosts()) != 2 || len(c.Hosts) != 4 {
 		t.Errorf("reference hosts = %+v", c.Hosts)
 	}
 	if _, err := c.ResolveRecipe(c.Defaults.Recipe); err != nil {

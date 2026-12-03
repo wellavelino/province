@@ -23,16 +23,15 @@ type Client struct {
 	BaseURL string
 	APIKey  string
 	Tailnet string // "-" means the key's own tailnet
-	Tag     string // only devices carrying this tag are ever deleted
 	HTTP    *http.Client
 }
 
 // New returns a client for the public API.
-func New(apiKey, tailnet, tag string) *Client {
+func New(apiKey, tailnet string) *Client {
 	if tailnet == "" {
 		tailnet = "-"
 	}
-	return &Client{BaseURL: DefaultBaseURL, APIKey: apiKey, Tailnet: tailnet, Tag: tag, HTTP: &http.Client{Timeout: 30 * time.Second}}
+	return &Client{BaseURL: DefaultBaseURL, APIKey: apiKey, Tailnet: tailnet, HTTP: &http.Client{Timeout: 30 * time.Second}}
 }
 
 type device struct {
@@ -82,12 +81,13 @@ func (c *Client) listDevices(ctx context.Context) ([]device, error) {
 }
 
 // named reports whether d is called hostname (its hostname, or a MagicDNS
-// name starting with "hostname.") and carries the configured tag.
-func (c *Client) named(d device, hostname string) bool {
-	if d.Hostname != hostname && !strings.HasPrefix(d.Name, hostname+".") {
+// name starting with "hostname.") and carries tag. No tag matches no
+// device: only devices carrying the env's tag are ever found or deleted.
+func named(d device, hostname, tag string) bool {
+	if tag == "" || (d.Hostname != hostname && !strings.HasPrefix(d.Name, hostname+".")) {
 		return false
 	}
-	return c.Tag == "" || slices.Contains(d.Tags, c.Tag)
+	return slices.Contains(d.Tags, tag)
 }
 
 func ids(ds []device) string {
@@ -99,16 +99,16 @@ func ids(ds []device) string {
 }
 
 // FindDevice returns the ID of the one device called hostname, carrying
-// the configured tag and holding address ip; "" when there is none. It
-// refuses to guess when several match.
-func (c *Client) FindDevice(ctx context.Context, hostname, ip string) (string, error) {
+// tag and holding address ip; "" when there is none. It refuses to guess
+// when several match.
+func (c *Client) FindDevice(ctx context.Context, hostname, ip, tag string) (string, error) {
 	devices, err := c.listDevices(ctx)
 	if err != nil {
 		return "", err
 	}
 	var match []device
 	for _, d := range devices {
-		if c.named(d, hostname) && slices.Contains(d.Addresses, ip) {
+		if named(d, hostname, tag) && slices.Contains(d.Addresses, ip) {
 			match = append(match, d)
 		}
 	}
@@ -144,17 +144,17 @@ func (e *statusError) Error() string { return e.err.Error() }
 func (e *statusError) Unwrap() error { return e.err }
 
 // DeleteDeviceByHostname deletes the one device called hostname that
-// carries the configured tag, and only if it holds address ip. It reports
+// carries tag, and only if it holds address ip. It reports
 // false when there is no such device (or the one so named holds another
 // address), and refuses to guess when several are so named.
-func (c *Client) DeleteDeviceByHostname(ctx context.Context, hostname, ip string) (bool, error) {
+func (c *Client) DeleteDeviceByHostname(ctx context.Context, hostname, ip, tag string) (bool, error) {
 	devices, err := c.listDevices(ctx)
 	if err != nil {
 		return false, err
 	}
 	var match []device
 	for _, d := range devices {
-		if c.named(d, hostname) {
+		if named(d, hostname, tag) {
 			match = append(match, d)
 		}
 	}

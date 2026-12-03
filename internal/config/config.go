@@ -11,7 +11,9 @@ import (
 	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -110,6 +112,54 @@ type Host struct {
 	// not the LAN (private and link-local ranges, the host included),
 	// enforced on the host. Incus hosts only for now; needs network.
 	Isolated bool `yaml:"isolated"`
+
+	// Untrusted: for code nobody vouches for, such as AI agents. Envs on
+	// this host are VMs, isolated, with a TTL of at most MaxTTL, and are
+	// never published (Funnel). Incus hosts only; needs isolated.
+	Untrusted bool `yaml:"untrusted"`
+	// Tag is the tailnet tag of envs on this host; empty means
+	// tailscale.tag. An untrusted host needs a tag of its own when the
+	// site has other hosts.
+	Tag string `yaml:"tag"`
+	// MaxTTL (untrusted hosts) is both the default and the longest --ttl
+	// of an env on this host: a Go duration or whole days, such as 24h or
+	// 7d. Default 24h.
+	MaxTTL string `yaml:"max_ttl"`
+}
+
+// DefaultMaxTTL is an untrusted host's max_ttl when unset.
+const DefaultMaxTTL = 24 * time.Hour
+
+// TTLCap is h's max_ttl, DefaultMaxTTL when unset or invalid (Validate
+// refuses an invalid one).
+func (h Host) TTLCap() time.Duration {
+	if d, err := ParseTTL(h.MaxTTL); err == nil {
+		return d
+	}
+	return DefaultMaxTTL
+}
+
+// TagFor is the tailnet tag of envs on host h.
+func (c *Config) TagFor(h Host) string {
+	if h.Tag != "" {
+		return h.Tag
+	}
+	return c.Tailscale.Tag
+}
+
+// ParseTTL reads a time to live: a Go duration (90m, 24h) or a whole
+// number of days (7d); it must be positive.
+func ParseTTL(s string) (time.Duration, error) {
+	d, err := time.ParseDuration(s)
+	if n, found := strings.CutSuffix(s, "d"); err != nil && found {
+		if days, aerr := strconv.Atoi(n); aerr == nil && days > 0 && days <= 100000 {
+			d, err = time.Duration(days)*24*time.Hour, nil
+		}
+	}
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("want a positive duration such as 30m, 24h or 7d, got %q", s)
+	}
+	return d, nil
 }
 
 // BackendName is h's backend, proxmox when unset.

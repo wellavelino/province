@@ -3,12 +3,12 @@ package cli
 import (
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/wellavelino/province/internal/config"
 
 	"github.com/wellavelino/province/internal/env"
 	"github.com/wellavelino/province/internal/errs"
@@ -116,17 +116,17 @@ func (a *app) envCreateCmd() *cobra.Command {
 		}),
 	}
 	fl := cmd.Flags()
-	fl.StringVar(&o.Kind, "kind", "", "guest kind: lxc (container) or vm (Incus hosts only) (default: the recorded one, then lxc)")
+	fl.StringVar(&o.Kind, "kind", "", "guest kind: lxc (container) or vm (Incus hosts only) (default: the recorded one, then lxc; vm, and only vm, on an untrusted host)")
 	fl.StringVar(&o.Host, "host", "", "host name from the site config (default: defaults.host)")
 	fl.IntVar(&o.CPU, "cpu", 0, "CPU cores (default: defaults.cpu)")
 	fl.IntVar(&o.RAM, "ram", 0, "memory in MiB (default: defaults.ram)")
 	fl.IntVar(&o.Disk, "disk", 0, "root disk in GiB (default: defaults.disk)")
 	fl.BoolVar(&o.Docker, "docker", false, "install Docker and enable keyctl")
-	fl.IntVar(&o.Expose, "expose", 0, "publish this guest port on the public internet through Tailscale Funnel (https://<name>.<tailnet>.ts.net/)")
+	fl.IntVar(&o.Expose, "expose", 0, "publish this guest port on the public internet through Tailscale Funnel (https://<name>.<tailnet>.ts.net/); refused on untrusted hosts")
 	fl.StringVar(&o.Recipe, "recipe", "", "recipe from the site config to apply after bootstrap (default: the recorded one, then defaults.recipe; none for none)")
 	fl.BoolVar(&o.Apply, "apply", false, "apply the plan and bootstrap the guest")
-	fl.StringVar(&ttl, "ttl", "", "time to live from --apply, e.g. 2h, 24h or 7d; `env gc --yes` destroys the env once it has expired")
-	fl.BoolVar(&o.Protect, "protect", false, "protect the env: env destroy and env gc refuse it until `env protect --off`")
+	fl.StringVar(&ttl, "ttl", "", "time to live from --apply, e.g. 2h, 24h or 7d; `env gc --yes` destroys the env once it has expired (untrusted hosts: at most, and by default, their max_ttl)")
+	fl.BoolVar(&o.Protect, "protect", false, "protect the env: env destroy and env gc refuse it until `env protect --off` (refused on untrusted hosts)")
 	fl.BoolVar(&o.Yes, "yes", false, "confirm publishing a port on the public internet (--expose, or a port recorded by an earlier plan)")
 	return cmd
 }
@@ -134,13 +134,8 @@ func (a *app) envCreateCmd() *cobra.Command {
 // parseTTL reads --ttl: a Go duration (90m, 24h) or a whole number of
 // days (7d); it must be positive.
 func parseTTL(s string) (time.Duration, error) {
-	d, err := time.ParseDuration(s)
-	if n, found := strings.CutSuffix(s, "d"); err != nil && found {
-		if days, aerr := strconv.Atoi(n); aerr == nil && days > 0 && days <= 100000 {
-			d, err = time.Duration(days)*24*time.Hour, nil
-		}
-	}
-	if err != nil || d <= 0 {
+	d, err := config.ParseTTL(s)
+	if err != nil {
 		return 0, errs.Refusedf("--ttl must be a positive duration such as 30m, 24h or 7d, got %q", s)
 	}
 	return d, nil
@@ -220,6 +215,9 @@ func (a *app) envShowCmd() *cobra.Command {
 				}
 				if v.Isolated {
 					fmt.Fprintln(w, "isolated:     yes (no LAN access)")
+				}
+				if v.Untrusted {
+					fmt.Fprintf(w, "untrusted:    yes (VM, isolated, ttl capped, never published; tag %s)\n", v.Tag)
 				}
 				fmt.Fprintf(w, "size:        %d cores, %d MiB, %d GiB\ndocker:       %v\ntailnet IP:   %s\n", v.CPU, v.RAM, v.Disk, v.Docker, v.TailscaleIP)
 				if v.SSH != "" {

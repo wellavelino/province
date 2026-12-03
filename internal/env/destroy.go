@@ -131,12 +131,12 @@ func (m *Manager) revokeNode(ctx context.Context, md *Metadata, warn func(string
 	case md.TailscaleIP == "":
 		notRevoked("no device ID or tailnet address recorded")
 	default:
-		deleted, err := m.Tailnet.DeleteDeviceByHostname(ctx, name, md.TailscaleIP)
+		deleted, err := m.Tailnet.DeleteDeviceByHostname(ctx, name, md.TailscaleIP, m.tagOf(md))
 		switch {
 		case err != nil:
 			notRevoked(err.Error())
 		case !deleted:
-			notRevoked(fmt.Sprintf("no device named %s with tag %s at %s", name, m.Cfg.Tailscale.Tag, md.TailscaleIP))
+			notRevoked(fmt.Sprintf("no device named %s with tag %s at %s", name, m.tagOf(md), md.TailscaleIP))
 		}
 	}
 }

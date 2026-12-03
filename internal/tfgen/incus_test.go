@@ -22,7 +22,10 @@ func TestIncusGolden(t *testing.T) {
 	vm.VM = true
 	isolated := incusBase()
 	isolated.Network, isolated.Isolated, isolated.Gateways = "incusbr0", true, []string{"10.148.12.1", "fd42:4c6f:2f3a:1b2c::1"}
-	for name, i := range map[string]Incus{"incus-default": incusBase(), "incus-full": full, "incus-vm": vm, "incus-isolated": isolated} {
+	// An untrusted host's env: a VM, isolated, with Docker.
+	vmIsolated := isolated
+	vmIsolated.VM, vmIsolated.Docker = true, true
+	for name, i := range map[string]Incus{"incus-default": incusBase(), "incus-full": full, "incus-vm": vm, "incus-isolated": isolated, "incus-vm-isolated": vmIsolated} {
 		got, err := GenerateIncus(i)
 		if err != nil {
 			t.Fatal(err)

@@ -1,0 +1,122 @@
+package env
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wellavelino/province/internal/errs"
+	"github.com/wellavelino/province/internal/incus"
+	"github.com/wellavelino/province/internal/incus/incustest"
+)
+
+// untrust makes the Incus host box isolated and untrusted, with its own tag.
+func untrust(r *rig, f *incustest.Fake) {
+	isolate(r, f)
+	h := &r.m.Cfg.Hosts[2]
+	h.Untrusted, h.Tag = true, "tag:agent"
+}
+
+func TestUntrustedCreateDefaults(t *testing.T) {
+	r := newRig(t)
+	clock(r)
+	box := withIncus(t, r)
+	untrust(r, box)
+	// No --kind, no --ttl: a VM with the host's cap. Docker is allowed: a
+	// VM needs no container security keys for it.
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Docker: true}); err != nil {
+		t.Fatal(err)
+	}
+	md := r.metadata(t, "api")
+	if md.Kind != KindVM || !md.Isolated || !md.Untrusted || md.TTL != "24h0m0s" || md.Tag != "tag:agent" || !md.Docker {
+		t.Fatalf("metadata = %+v", md)
+	}
+	tf, _ := os.ReadFile(filepath.Join(r.dir("api"), "main.tf.json"))
+	if s := string(tf); !strings.Contains(s, `"virtual-machine"`) || !strings.Contains(s, "security.acls") || strings.Contains(s, "security.nesting") {
+		t.Fatalf("main.tf.json = %s", s)
+	}
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	if md := r.metadata(t, "api"); !md.ExpiresAt.Equal(fixedNow.Add(24 * time.Hour)) {
+		t.Fatalf("expires_at = %s", md.ExpiresAt)
+	}
+
+	// A shorter --ttl is kept.
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "short", Host: "box", TTL: 2 * time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if md := r.metadata(t, "short"); md.TTL != "2h0m0s" {
+		t.Fatalf("ttl = %s", md.TTL)
+	}
+}
+
+func TestUntrustedCreateRefusals(t *testing.T) {
+	cases := map[string]struct {
+		seed *Metadata
+		o    CreateOpts
+		want string
+	}{
+		"lxc":           {o: CreateOpts{Kind: KindLXC}, want: "--kind lxc"},
+		"expose":        {o: CreateOpts{Expose: 3000, Yes: true}, want: "publish"},
+		"long ttl":      {o: CreateOpts{TTL: 48 * time.Hour}, want: "max_ttl"},
+		"protect":       {o: CreateOpts{Protect: true}, want: "--protect"},
+		"recorded lxc":  {seed: &Metadata{Kind: KindLXC}, o: CreateOpts{Apply: true}, want: "--kind lxc"},
+		"recorded port": {seed: &Metadata{Kind: KindVM, ExposePort: 3000}, o: CreateOpts{Apply: true, Yes: true}, want: "publish"},
+		"recorded ttl":  {seed: &Metadata{Kind: KindVM, TTL: "48h0m0s"}, o: CreateOpts{Apply: true}, want: "max_ttl"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			box := withIncus(t, r)
+			untrust(r, box)
+			var before []byte
+			if c.seed != nil {
+				md := *c.seed
+				md.Name, md.Host, md.Backend, md.Status = "api", "box", "incus", StatusPlanned
+				seed(t, r, md)
+				before, _ = os.ReadFile(filepath.Join(r.dir("api"), MetadataFile))
+			}
+			o := c.o
+			o.Name, o.Host = "api", "box"
+			_, err := r.m.Create(ctx, o)
+			if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "untrusted host box") {
+				t.Fatalf("err = %v (kind %s)", err, errs.KindOf(err))
+			}
+			if r.mutations() != 0 || len(box.Calls()) != 0 || len(r.tofuHosts) != 0 {
+				t.Fatalf("acted: %v, incus %v, tofu %v", r.j.Entries(), box.Calls(), r.tofuHosts)
+			}
+			after, _ := os.ReadFile(filepath.Join(r.dir("api"), MetadataFile))
+			if string(after) != string(before) {
+				t.Fatalf("record changed:\n%s\n->\n%s", before, after)
+			}
+		})
+	}
+}
+
+func TestUntrustedExposeRefused(t *testing.T) {
+	r := newRig(t)
+	box := withIncus(t, r)
+	untrust(r, box)
+	seed(t, r, Metadata{Name: "api", Host: "box", Backend: "incus", Kind: KindVM, Instance: "api", Status: StatusBootstrapped, TailscaleIP: "100.64.0.9", Untrusted: true})
+	_, err := r.m.Expose(ctx, "api", 3000, true)
+	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "untrusted") {
+		t.Fatalf("err = %v", err)
+	}
+	// Recorded untrusted, host no longer untrusted: still refused.
+	r.m.Cfg.Hosts[2].Untrusted = false
+	if _, err := r.m.Expose(ctx, "api", 3000, true); errs.KindOf(err) != errs.Refused {
+		t.Fatalf("recorded untrusted: %v", err)
+	}
+	if len(box.Calls()) != 0 || r.mutations() != 0 {
+		t.Fatalf("expose touched the host: %v %v", box.Calls(), r.j.Entries())
+	}
+	// Unexpose, the safe direction, still reaches the guest.
+	box.List = []incus.Instance{{Name: "api", Type: "virtual-machine", Status: "running", Env: "api"}}
+	_, _ = r.m.Unexpose(ctx, "api", true)
+	if len(box.Calls()) == 0 {
+		t.Fatal("unexpose was refused on an untrusted env")
+	}
+}

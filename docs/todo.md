@@ -84,6 +84,16 @@ A stronger wall than a container: the env has its own kernel.
 - [x] Incus: `type = "virtual-machine"` in the tofu config, the kind recorded with the env, a wait for the VM's agent before the bootstrap.
 - [ ] Proxmox: needs a cloud-init template with qemu-guest-agent. Until then `--kind vm` on a Proxmox host is refused.
 
+## 6. Untrusted hosts, for agents
+
+The rules for untrusted code live in the site config, so an agent driving province cannot leave them out.
+
+- [x] `untrusted: true` on an Incus host: VMs only, `isolated: true` required, a TTL capped by `max_ttl` (default and cap, 24h by default), and no `--expose`, `env expose` or `--protect` at create. Refused on Proxmox hosts and with `tailscale.tun: device`.
+- [x] A tailnet `tag` per host, recorded per env as `tailscale_tag` and used to join, find and delete the env's node; an untrusted host must not share its tag with a trusted one.
+- [ ] Full lifecycle of an untrusted VM on a real Incus (CI plans it only; the run needs a key that owns the untrusted tag).
+- [ ] Proxmox untrusted hosts, once Proxmox has VMs and isolation (sections 3 and 5).
+- [ ] An auth key per host (like `token_env`), so the agent's key never needs the trusted tag.
+
 ## Not building, for now
 
 Each of these was considered and set aside. Reopen one only with a concrete need.

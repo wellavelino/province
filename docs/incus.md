@@ -44,6 +44,9 @@ hosts:
     network: incusbr0           # optional: attach eth0 to this network instead of the profile's NIC
     image: images:debian/13     # optional, default images:debian/13
     isolated: true              # optional: no LAN access for envs here (needs network); see below
+    untrusted: true             # optional: VMs only, ttl capped, never published (needs isolated); see below
+    tag: "tag:agent"            # optional: the tailnet tag of envs here (default tailscale.tag)
+    max_ttl: 24h                # untrusted hosts: default and longest --ttl (default 24h)
 ```
 
 Hosts without `backend` are Proxmox hosts, so existing site files keep working. Settings of the other backend are refused on a host (for example `token_env` on an Incus host, or `remote` on a Proxmox host). A site with only Incus hosts needs no `defaults.storage`, `defaults.bridge` or `defaults.template`; `defaults.cpu`, `ram`, `disk` and `recipe` apply to both backends.
@@ -71,6 +74,7 @@ Before tofu runs, province checks that the remote answers and has the storage po
 | `guest move`, `guest prune` | No: refused with exit 2. They move guests between Proxmox hosts only. |
 
 | `isolated: true` | Yes: a network ACL on eth0 (see [Isolated envs](#isolated-envs)) |
+| `untrusted: true` | Yes, Incus only: see [Untrusted hosts](#untrusted-hosts) |
 
 A guest that is stopped can be started with `incus start <remote>:<name>`; commands that need a running guest say so.
 
@@ -111,7 +115,14 @@ Limits:
 - Tailscale cannot connect directly to peers on the LAN (it falls back to their public endpoints or a DERP relay), so a laptop on the same LAN reaches the env a little more slowly.
 - If the network is changed later (a new `ipv4.address`), the ACL still allows DNS and DHCP to the old address: destroy the env and create it again so the ACL follows.
 
+## Untrusted hosts
+
+`untrusted: true` makes a host for code nobody vouches for, such as AI agents; the rules live in the site config, not in flags an agent could leave out. On such a host every env is a VM, the host must be `isolated: true`, every env gets a TTL (`max_ttl`, default `24h`, is both the default and the cap), and `--expose`, `env expose` and `--protect` at create are refused. `env show` reports `"untrusted": true` and the env's `tailscale_tag`. Docker is allowed: a VM needs none of the container `security.*` keys for it (see the `incus-vm-isolated` golden config in `internal/tfgen/testdata`).
+
+Give the host a `tag` of its own when the site has other hosts (the config refuses a shared one), grant that tag nothing as a source and no `funnel` nodeAttr in the tailnet policy, and give the agent an auth key tagged with it only. Root in the guest can run `tailscale funnel` itself; only the tag's policy stops it. See [Untrusted hosts](../README.md#untrusted-hosts) for the policy snippet and the limits.
+
 ## Limits
 
 - `--kind vm` works on Incus only; on a Proxmox host it is refused (exit 2) until province can create VMs there (that needs a cloud-init template with qemu-guest-agent).
+- Turning `untrusted` on for a host applies to envs planned or created after; an existing env keeps its kind and ttl, and loses only `env expose`. Destroy and recreate it to apply the rest.
 - An env stays on the backend it was created on. If a host's `backend` changes in the config, commands on its existing envs are refused; destroy and recreate them.
