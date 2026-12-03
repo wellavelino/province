@@ -69,6 +69,7 @@ func TestUntrustedCreateRefusals(t *testing.T) {
 		"recorded lxc, --kind lxc": {seed: &Metadata{Kind: KindLXC}, o: CreateOpts{Kind: KindLXC}, want: "--kind lxc"},
 		"recorded protected":       {seed: &Metadata{Kind: KindVM, Protected: true}, o: CreateOpts{Apply: true}, want: "protected"},
 		"recorded other tag":       {seed: &Metadata{Kind: KindVM, Status: StatusBootstrapFailed, VMID: 0, Tag: "tag:dev"}, o: CreateOpts{Apply: true}, want: "tag:dev"},
+		"counting ttl too long":    {seed: &Metadata{Kind: KindVM, Status: StatusBootstrapFailed, TTL: "48h0m0s", ExpiresAt: fixedNow.Add(time.Hour), Tag: "tag:agent"}, o: CreateOpts{Apply: true}, want: "destroy it and plan it again"},
 		"ttl renewal":              {seed: &Metadata{Kind: KindVM, Status: StatusBootstrapFailed, TTL: "24h0m0s", ExpiresAt: fixedNow.Add(time.Hour), Tag: "tag:agent"}, o: CreateOpts{Apply: true, TTL: time.Hour}, want: "already counting"},
 	}
 	for name, c := range cases {
@@ -139,6 +140,17 @@ func TestUntrustedProtectRefused(t *testing.T) {
 	}
 	if r.metadata(t, "api").Protected {
 		t.Fatal("protected anyway")
+	}
+	// Either half refuses: recorded untrusted on a host no longer untrusted,
+	// and an unrecorded env on an untrusted host.
+	r.m.Cfg.Hosts[2].Untrusted = false
+	if _, err := r.m.Protect("api", true); errs.KindOf(err) != errs.Refused {
+		t.Fatalf("recorded untrusted: %v", err)
+	}
+	r.m.Cfg.Hosts[2].Untrusted = true
+	seed(t, r, Metadata{Name: "fresh", Host: "box", Backend: "incus", Kind: KindVM, Status: StatusPlanned})
+	if _, err := r.m.Protect("fresh", true); errs.KindOf(err) != errs.Refused {
+		t.Fatalf("untrusted host: %v", err)
 	}
 	// --off is the safe direction.
 	if _, err := r.m.Protect("old", false); err != nil {

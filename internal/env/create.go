@@ -567,6 +567,8 @@ func (m *Manager) untrustedRules(o *CreateOpts, md *Metadata, h config.Host) err
 		ttl, _ = time.ParseDuration(md.TTL)
 	}
 	switch {
+	case ttl > limit && !md.ExpiresAt.IsZero():
+		return refuse("env %s's ttl %s is longer than its max_ttl %s and already counting: destroy it and plan it again", md.Name, ttl, limit)
 	case ttl > limit:
 		return refuse("ttl %s is longer than its max_ttl %s: pass a shorter --ttl", ttl, limit)
 	case ttl == 0:

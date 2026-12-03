@@ -253,11 +253,18 @@ func TestUntrustedHost(t *testing.T) {
 		"tag list":        {untrusted(`, tag: "tag:agent,tag:dev"`), "tag must look like tag:<name>"},
 		"site tag list":   {strings.Replace(untrusted(""), `tag: "tag:dev" }`, `tag: "tag:dev,tag:x" }`, 1), "tailscale.tag must look like tag:<name>"},
 		"site tag reused": {twoHosts(`, tag: "tag:other"`), "needs a tag of its own"},
+		"own = site tag":  {strings.Replace(twoHosts(`, tag: "tag:other"`), "untrusted: true", `untrusted: true, tag: "tag:dev"`, 1), "needs a tag of its own"},
+		"trusted shares":  {strings.Replace(twoHosts(`, tag: "tag:x"`), "untrusted: true", `untrusted: true, tag: "tag:x"`, 1), "needs a tag of its own"},
 	}
 	for name, c := range cases {
 		if _, err := Load(writeYAML(t, c.body)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want mention of %q", name, err, c.want)
 		}
+	}
+	// Untrusted hosts only: the site tag is theirs, no host tag needed.
+	allUntrusted := strings.Replace(twoHosts(""), "remote: other }", "remote: other, network: incusbr0, isolated: true, untrusted: true }", 1)
+	if _, err := Load(writeYAML(t, allUntrusted)); err != nil {
+		t.Fatalf("untrusted-only site: %v", err)
 	}
 	// Distinct tags: the untrusted host has its own.
 	if _, err := Load(writeYAML(t, strings.Replace(twoHosts(""), "untrusted: true", `untrusted: true, tag: "tag:agent"`, 1))); err != nil {

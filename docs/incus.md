@@ -124,5 +124,5 @@ Give the host a `tag` of its own when the site has other hosts (the config refus
 ## Limits
 
 - `--kind vm` works on Incus only; on a Proxmox host it is refused (exit 2) until province can create VMs there (that needs a cloud-init template with qemu-guest-agent).
-- Turning `untrusted` on for a host applies to envs planned after. An existing env is refused `env expose` and `env protect`, and its next `env create` is refused when its kind, ttl or recorded tailnet tag breaks the host's rules: destroy it and plan it again.
+- Turning `untrusted` on for a host applies to envs planned after. An existing env is refused `env expose` and `env protect`, and its next `env create` is refused when its kind, ttl, recorded tailnet tag, `expose_port` or `protected` breaks the host's rules: destroy it and plan it again. An env protected before the host turned untrusted stays protected, and `env gc` skips it, until someone runs `env protect --off`.
 - An env stays on the backend it was created on. If a host's `backend` changes in the config, commands on its existing envs are refused; destroy and recreate them.

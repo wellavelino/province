@@ -264,11 +264,11 @@ export PROVINCE_TOKEN_PVE2='province@pve!cli=…'   # from pve2
 
 **Incus host fields:** `backend: incus`, `remote` (required), `project`, `storage_pool`, `network`, `image`, `isolated` (envs reach the internet and the tailnet but not the LAN; needs `network`), `untrusted` and `max_ttl` (see below). See [Incus hosts](docs/incus.md#isolated-envs).
 
-**Any host:** `tag`, the one tailnet tag its envs join with (default `tailscale.tag`; a single `tag:<name>`, no list). It is recorded with each env as `tailscale_tag` while the env is planned, and kept once the env is applied: destroy finds and deletes the env's node by that tag. `TS_AUTHKEY` must carry the tag or own it (in `tagOwners`); otherwise `tailscale up` fails and the env is `bootstrap_failed`. A changed `tag` does not reach an env that is already applied: destroy it and plan it again.
+**Any host:** `tag`, the one tailnet tag its envs join with (default `tailscale.tag`; a single `tag:<name>` of letters, digits and dashes, no list; the same holds for `tailscale.tag`, so a config with a tag list there no longer loads). It is recorded with each env as `tailscale_tag` while the env is planned, and kept once the env is applied: destroy finds and deletes the env's node by that tag. `TS_AUTHKEY` must carry the tag or own it (in `tagOwners`); otherwise `tailscale up` fails and the env is `bootstrap_failed`. A changed `tag` does not reach an env that is already applied: destroy it and plan it again.
 
 ### Untrusted hosts
 
-For code nobody vouches for, such as AI agents, give them an Incus host with `untrusted: true`. The site config enforces the rules, so an agent cannot opt out of them with a flag:
+For code nobody vouches for, such as AI agents, give them an Incus host with `untrusted: true`. The site config enforces the rules for every env on that host, so an agent creating envs there cannot opt out of them with a flag:
 
 - every env is a VM (`--kind lxc` is refused), with its own kernel;
 - the host must be `isolated: true`, so envs reach the internet and the tailnet but not the LAN;
@@ -277,7 +277,7 @@ For code nobody vouches for, such as AI agents, give them an Incus host with `un
 - nothing outlives its TTL: `--protect` and `env protect` are refused (`env protect --off` still works), and an env's ttl, once counting, cannot be renewed;
 - `tailscale.tun: device` and untrusted hosts on Proxmox are refused when the config loads. Docker is allowed: in a VM it needs no container security keys.
 
-When the site has other hosts, an untrusted host needs a `tag` of its own, such as `tag:agent`, different from `tailscale.tag` and from every trusted host's. Province refusing `env expose` does not stop root in the guest from running `tailscale funnel`; only the tailnet policy can, so give that tag nothing:
+When the site also has trusted hosts, an untrusted host needs a `tag` of its own, such as `tag:agent`, different from `tailscale.tag` and from every trusted host's. A site of untrusted hosts only can use `tailscale.tag` for them. Province refusing `env expose` does not stop root in the guest from running `tailscale funnel`; only the tailnet policy can, so give that tag nothing:
 
 ```json
 "tagOwners": { "tag:agent": ["autogroup:admin"] },

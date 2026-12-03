@@ -219,9 +219,10 @@ func (c *Config) validateUntrusted(add func(string, ...any)) {
 	if len(untrusted) > 0 && c.Tailscale.Tun == TunDevice {
 		add("tailscale.tun: device passes the host's /dev/net/tun into containers, but untrusted hosts only create VMs: use tun: userspace (the default)")
 	}
+	trusted := len(untrusted) < len(c.Hosts)
 	for _, h := range untrusted {
-		if len(c.Hosts) < 2 {
-			break
+		if !trusted {
+			break // an untrusted-only site: the site tag is theirs
 		}
 		tag := c.TagFor(h)
 		shared := h.Tag == "" || h.Tag == c.Tailscale.Tag
