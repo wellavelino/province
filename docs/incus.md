@@ -117,12 +117,12 @@ Limits:
 
 ## Untrusted hosts
 
-`untrusted: true` makes a host for code nobody vouches for, such as AI agents; the rules live in the site config, not in flags an agent could leave out. On such a host every env is a VM, the host must be `isolated: true`, every env gets a TTL (`max_ttl`, default `24h`, is both the default and the cap), and `--expose`, `env expose` and `--protect` at create are refused. `env show` reports `"untrusted": true` and the env's `tailscale_tag`. Docker is allowed: a VM needs none of the container `security.*` keys for it (see the `incus-vm-isolated` golden config in `internal/tfgen/testdata`).
+`untrusted: true` makes a host for code nobody vouches for, such as AI agents; the rules live in the site config, not in flags an agent could leave out. On such a host every env is a VM, the host must be `isolated: true`, every env gets a TTL (`max_ttl`, default `24h`, is both the default and the cap), and `--expose`, `env expose`, `--protect` and `env protect` are refused; a ttl that is counting cannot be renewed. `env show` reports `"untrusted": true` and the env's `tailscale_tag`. Docker is allowed: a VM needs none of the container `security.*` keys for it (see the `incus-vm-isolated` golden config in `internal/tfgen/testdata`).
 
 Give the host a `tag` of its own when the site has other hosts (the config refuses a shared one), grant that tag nothing as a source and no `funnel` nodeAttr in the tailnet policy, and give the agent an auth key tagged with it only. Root in the guest can run `tailscale funnel` itself; only the tag's policy stops it. See [Untrusted hosts](../README.md#untrusted-hosts) for the policy snippet and the limits.
 
 ## Limits
 
 - `--kind vm` works on Incus only; on a Proxmox host it is refused (exit 2) until province can create VMs there (that needs a cloud-init template with qemu-guest-agent).
-- Turning `untrusted` on for a host applies to envs planned or created after; an existing env keeps its kind and ttl, and loses only `env expose`. Destroy and recreate it to apply the rest.
+- Turning `untrusted` on for a host applies to envs planned after. An existing env is refused `env expose` and `env protect`, and its next `env create` is refused when its kind, ttl or recorded tailnet tag breaks the host's rules: destroy it and plan it again.
 - An env stays on the backend it was created on. If a host's `backend` changes in the config, commands on its existing envs are refused; destroy and recreate them.

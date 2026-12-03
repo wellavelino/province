@@ -59,7 +59,7 @@ func (c *Config) Validate() error {
 	if len(c.SSHPublicKeys) == 0 {
 		add("ssh_public_keys needs at least one public key file")
 	}
-	if !strings.HasPrefix(c.Tailscale.Tag, "tag:") {
+	if !tagRE.MatchString(c.Tailscale.Tag) {
 		add("tailscale.tag must look like tag:<name>, got %q", c.Tailscale.Tag)
 	}
 	if c.Tailscale.Tun != TunUserspace && c.Tailscale.Tun != TunDevice {
@@ -191,6 +191,9 @@ func (c *Config) validateRecipes(add func(string, ...any)) {
 	}
 }
 
+// tagRE is one tailnet tag; a comma list would advertise several.
+var tagRE = regexp.MustCompile(`^tag:[A-Za-z0-9][A-Za-z0-9-]*$`)
+
 // validateUntrusted checks what holds across hosts for untrusted ones:
 // their tag, max_ttl, and that their envs can be VMs.
 func (c *Config) validateUntrusted(add func(string, ...any)) {
@@ -198,7 +201,7 @@ func (c *Config) validateUntrusted(add func(string, ...any)) {
 	var untrusted []Host
 	for i, h := range c.Hosts {
 		where := fmt.Sprintf("hosts[%d]", i)
-		if h.Tag != "" && !strings.HasPrefix(h.Tag, "tag:") {
+		if h.Tag != "" && !tagRE.MatchString(h.Tag) {
 			add("%s: tag must look like tag:<name>, got %q", where, h.Tag)
 		}
 		if h.MaxTTL != "" {
@@ -217,12 +220,18 @@ func (c *Config) validateUntrusted(add func(string, ...any)) {
 		add("tailscale.tun: device passes the host's /dev/net/tun into containers, but untrusted hosts only create VMs: use tun: userspace (the default)")
 	}
 	for _, h := range untrusted {
+		if len(c.Hosts) < 2 {
+			break
+		}
 		tag := c.TagFor(h)
+		shared := h.Tag == "" || h.Tag == c.Tailscale.Tag
 		for _, other := range tags[tag] {
-			o, _ := c.HostByName(other)
-			if other != h.Name && !o.Untrusted {
-				add("untrusted host %s shares tag %s with host %s: give it a tag of its own (tag: on the host) that the tailnet policy grants nothing and no funnel", h.Name, tag, other)
+			if o, _ := c.HostByName(other); other != h.Name && !o.Untrusted {
+				shared = true
 			}
+		}
+		if shared {
+			add("untrusted host %s needs a tag of its own (tag: on the host, not tailscale.tag %s nor a trusted host's), one the tailnet policy grants nothing and no funnel", h.Name, c.Tailscale.Tag)
 		}
 	}
 }

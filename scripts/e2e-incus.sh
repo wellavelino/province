@@ -136,8 +136,9 @@ run 0 "$province" env create "$u" --host agent --json
 check '.kind == "vm"' "U plan is a VM"
 run 0 "$province" env show "$u" --json
 check '.untrusted and .isolated and .ttl == "24h0m0s" and .tailscale_tag == "tag:e2e-untrusted"' "U show"
-run 2 "$province" env create "$u" --kind lxc --json
-check '.code == "refused" and (.error | contains("untrusted host agent"))' "U --kind lxc"
+run 2 "$province" env create "$u-lxc" --host agent --kind lxc --json
+check '.code == "refused" and (.error | contains("untrusted host agent"))' "--kind lxc on the untrusted host"
+[ ! -d "$work/state/$u-lxc" ] || fail "a refused create left state for $u-lxc"
 run 2 "$province" env create "$u" --expose 3000 --yes --json
 check '.code == "refused" and (.error | contains("untrusted host agent"))' "U --expose"
 run 2 "$province" env create "$u" --ttl 48h --json

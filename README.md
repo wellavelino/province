@@ -264,7 +264,7 @@ export PROVINCE_TOKEN_PVE2='province@pve!cli=…'   # from pve2
 
 **Incus host fields:** `backend: incus`, `remote` (required), `project`, `storage_pool`, `network`, `image`, `isolated` (envs reach the internet and the tailnet but not the LAN; needs `network`), `untrusted` and `max_ttl` (see below). See [Incus hosts](docs/incus.md#isolated-envs).
 
-**Any host:** `tag`, the tailnet tag its envs join with (default `tailscale.tag`). It is recorded with each env as `tailscale_tag` while the env is planned, and kept once the env is applied: destroy finds and deletes the env's node by that tag. `TS_AUTHKEY` must carry the tag or own it (in `tagOwners`); otherwise `tailscale up` fails and the env is `bootstrap_failed`.
+**Any host:** `tag`, the one tailnet tag its envs join with (default `tailscale.tag`; a single `tag:<name>`, no list). It is recorded with each env as `tailscale_tag` while the env is planned, and kept once the env is applied: destroy finds and deletes the env's node by that tag. `TS_AUTHKEY` must carry the tag or own it (in `tagOwners`); otherwise `tailscale up` fails and the env is `bootstrap_failed`. A changed `tag` does not reach an env that is already applied: destroy it and plan it again.
 
 ### Untrusted hosts
 
@@ -273,10 +273,11 @@ For code nobody vouches for, such as AI agents, give them an Incus host with `un
 - every env is a VM (`--kind lxc` is refused), with its own kernel;
 - the host must be `isolated: true`, so envs reach the internet and the tailnet but not the LAN;
 - every env has a TTL: no `--ttl` means `max_ttl` (default `24h`), and a longer one is refused;
-- nothing is published: `--expose` and `env expose` are refused (`env unexpose` still works), and so is `--protect` at create;
+- nothing is published: `--expose` and `env expose` are refused (`env unexpose` still works);
+- nothing outlives its TTL: `--protect` and `env protect` are refused (`env protect --off` still works), and an env's ttl, once counting, cannot be renewed;
 - `tailscale.tun: device` and untrusted hosts on Proxmox are refused when the config loads. Docker is allowed: in a VM it needs no container security keys.
 
-When the site has other hosts, an untrusted host needs a `tag` of its own, such as `tag:agent`. Province refusing `env expose` does not stop root in the guest from running `tailscale funnel`; only the tailnet policy can, so give that tag nothing:
+When the site has other hosts, an untrusted host needs a `tag` of its own, such as `tag:agent`, different from `tailscale.tag` and from every trusted host's. Province refusing `env expose` does not stop root in the guest from running `tailscale funnel`; only the tailnet policy can, so give that tag nothing:
 
 ```json
 "tagOwners": { "tag:agent": ["autogroup:admin"] },
@@ -287,6 +288,7 @@ Grant `tag:agent` no `src`, and give it no `funnel` nodeAttr. Give agents an aut
 
 The limits:
 - A TTL only marks an env; `env gc --yes` removes it (from cron or an agent).
+- The rules apply to envs on untrusted hosts only. A site config that also lists trusted hosts, like the example above, lets whoever uses it pass `--host` to a trusted one: give an agent its own site config with untrusted hosts only.
 - These rules hold against an agent that drives province. An agent that can edit its own site config is held only by its auth key's tag and the Incus project's limits, not by this file: keep the config where the agent cannot write.
 
 A host without `backend` is a Proxmox host. The three Proxmox defaults (`storage`, `bridge`, `template`) are required only when the config has a Proxmox host.
@@ -353,7 +355,7 @@ Every command takes `--json`: stdout then holds exactly one JSON document, the r
 
 | Command | What it does |
 |---|---|
-| `env create <name> [--host h] [--kind lxc\|vm] [--cpu n] [--ram MiB] [--disk GiB] [--docker] [--expose port] [--recipe r] [--ttl d] [--protect] [--yes]` | `--kind vm` (Incus hosts only; refused on Proxmox) makes the env a virtual machine instead of a container. Checks the host (Proxmox: template, bridge and storage; Incus: the remote and its pool, and on an `isolated` host that it can enforce the network ACL), writes `<state_dir>/<name>/main.tf.json` and shows the `tofu plan` and the resolved recipe. Changes nothing. Flags are remembered for the `--apply` run. On an [untrusted host](#untrusted-hosts) the kind is `vm`, the ttl defaults to and is capped at `max_ttl`, and `--kind lxc`, `--expose` and `--protect` are refused. `--ttl` (a Go duration such as `30m` or `24h`, or whole days such as `7d`) records a time to live as `ttl`; `--protect` records `protected: true` (see [Disposable and protected envs](#disposable-and-protected-envs)). `--expose` refuses without `--yes` (exit 2), before anything is written. JSON: `timings_ms`, the milliseconds each phase took (`tofu_init`, `tofu_plan`, and `total` for the whole command). |
+| `env create <name> [--host h] [--kind lxc\|vm] [--cpu n] [--ram MiB] [--disk GiB] [--docker] [--expose port] [--recipe r] [--ttl d] [--protect] [--yes]` | `--kind vm` (Incus hosts only; refused on Proxmox) makes the env a virtual machine instead of a container. Checks the host (Proxmox: template, bridge and storage; Incus: the remote and its pool, and on an `isolated` host that it can enforce the network ACL), writes `<state_dir>/<name>/main.tf.json` and shows the `tofu plan` and the resolved recipe. Changes nothing. Flags are remembered for the `--apply` run. On an [untrusted host](#untrusted-hosts) the kind is `vm`, the ttl defaults to and is capped at `max_ttl`, and `--kind lxc`, `--expose`, `--protect` and a new `--ttl` on an env whose ttl is counting are refused. `--ttl` (a Go duration such as `30m` or `24h`, or whole days such as `7d`) records a time to live as `ttl`; `--protect` records `protected: true` (see [Disposable and protected envs](#disposable-and-protected-envs)). `--expose` refuses without `--yes` (exit 2), before anything is written. JSON: `timings_ms`, the milliseconds each phase took (`tofu_init`, `tofu_plan`, and `total` for the whole command). |
 | `env create <name> --apply` | Applies, then on Proxmox (if needed) sets keyctl / `/dev/net/tun` over SSH and reboots, then bootstraps: user, keys, sudo, Tailscale, optional Docker. With an `expose_port`, then publishes it ([Funnel](#publishing-an-env-tailscale-funnel)). Then applies the [recipe](docs/recipes.md). Prints `ssh <user>@<name>`. An `expose_port` recorded by the plan needs `--yes` here too. JSON: `timings_ms` with `tofu_init`, `tofu_apply`, `prepare` (the VM agent wait on Incus; keyctl/tun and the reboot on Proxmox), `bootstrap`, then `funnel` and `recipe` when they ran, and `total`; the same line goes to stderr as `province: timings: …`, also on failure. |
 | `env provision <name> [--recipe r]` | Applies the env's recipe again, or switches it to recipe `r`. The env must be bootstrapped and running. |
 | `env list` | All environments with recorded and live status (one API call, or one `incus query`, per host; an unreachable host, or one whose token variable is unset, shows `unknown`). JSON: each env has `expires_at` (RFC3339 UTC, only with a ttl) and `expired`; the text table's `EXPIRES` column marks expired envs `(expired)`. |

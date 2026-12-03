@@ -59,13 +59,17 @@ func TestUntrustedCreateRefusals(t *testing.T) {
 		o    CreateOpts
 		want string
 	}{
-		"lxc":           {o: CreateOpts{Kind: KindLXC}, want: "--kind lxc"},
-		"expose":        {o: CreateOpts{Expose: 3000, Yes: true}, want: "publish"},
-		"long ttl":      {o: CreateOpts{TTL: 48 * time.Hour}, want: "max_ttl"},
-		"protect":       {o: CreateOpts{Protect: true}, want: "--protect"},
-		"recorded lxc":  {seed: &Metadata{Kind: KindLXC}, o: CreateOpts{Apply: true}, want: "--kind lxc"},
-		"recorded port": {seed: &Metadata{Kind: KindVM, ExposePort: 3000}, o: CreateOpts{Apply: true, Yes: true}, want: "publish"},
-		"recorded ttl":  {seed: &Metadata{Kind: KindVM, TTL: "48h0m0s"}, o: CreateOpts{Apply: true}, want: "max_ttl"},
+		"lxc":                      {o: CreateOpts{Kind: KindLXC}, want: "--kind lxc"},
+		"expose":                   {o: CreateOpts{Expose: 3000, Yes: true}, want: "publish"},
+		"long ttl":                 {o: CreateOpts{TTL: 48 * time.Hour}, want: "max_ttl"},
+		"protect":                  {o: CreateOpts{Protect: true}, want: "--protect"},
+		"recorded lxc":             {seed: &Metadata{Kind: KindLXC}, o: CreateOpts{Apply: true}, want: "--kind lxc"},
+		"recorded port":            {seed: &Metadata{Kind: KindVM, ExposePort: 3000}, o: CreateOpts{Apply: true, Yes: true}, want: "publish"},
+		"recorded ttl":             {seed: &Metadata{Kind: KindVM, TTL: "48h0m0s"}, o: CreateOpts{Apply: true}, want: "max_ttl"},
+		"recorded lxc, --kind lxc": {seed: &Metadata{Kind: KindLXC}, o: CreateOpts{Kind: KindLXC}, want: "--kind lxc"},
+		"recorded protected":       {seed: &Metadata{Kind: KindVM, Protected: true}, o: CreateOpts{Apply: true}, want: "protected"},
+		"recorded other tag":       {seed: &Metadata{Kind: KindVM, Status: StatusBootstrapFailed, VMID: 0, Tag: "tag:dev"}, o: CreateOpts{Apply: true}, want: "tag:dev"},
+		"ttl renewal":              {seed: &Metadata{Kind: KindVM, Status: StatusBootstrapFailed, TTL: "24h0m0s", ExpiresAt: fixedNow.Add(time.Hour), Tag: "tag:agent"}, o: CreateOpts{Apply: true, TTL: time.Hour}, want: "already counting"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -75,7 +79,10 @@ func TestUntrustedCreateRefusals(t *testing.T) {
 			var before []byte
 			if c.seed != nil {
 				md := *c.seed
-				md.Name, md.Host, md.Backend, md.Status = "api", "box", "incus", StatusPlanned
+				md.Name, md.Host, md.Backend = "api", "box", "incus"
+				if md.Status == "" {
+					md.Status = StatusPlanned
+				}
 				seed(t, r, md)
 				before, _ = os.ReadFile(filepath.Join(r.dir("api"), MetadataFile))
 			}
@@ -118,5 +125,23 @@ func TestUntrustedExposeRefused(t *testing.T) {
 	_, _ = r.m.Unexpose(ctx, "api", true)
 	if len(box.Calls()) == 0 {
 		t.Fatal("unexpose was refused on an untrusted env")
+	}
+}
+
+func TestUntrustedProtectRefused(t *testing.T) {
+	r := newRig(t)
+	box := withIncus(t, r)
+	untrust(r, box)
+	seed(t, r, Metadata{Name: "api", Host: "box", Backend: "incus", Kind: KindVM, Status: StatusPlanned, Untrusted: true},
+		Metadata{Name: "old", Host: "box", Backend: "incus", Kind: KindVM, Status: StatusPlanned, Protected: true})
+	if _, err := r.m.Protect("api", true); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "untrusted") {
+		t.Fatalf("protect: %v", err)
+	}
+	if r.metadata(t, "api").Protected {
+		t.Fatal("protected anyway")
+	}
+	// --off is the safe direction.
+	if _, err := r.m.Protect("old", false); err != nil {
+		t.Fatalf("protect --off: %v", err)
 	}
 }

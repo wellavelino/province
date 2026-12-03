@@ -249,7 +249,10 @@ func TestUntrustedHost(t *testing.T) {
 		"max_ttl trusted": {strings.Replace(incusSite, "remote: box }", "remote: box, max_ttl: 2h }", 1), "max_ttl is for untrusted hosts"},
 		"max_ttl bad":     {untrusted(`, max_ttl: soon`), "max_ttl"},
 		"max_ttl zero":    {untrusted(`, max_ttl: 0s`), "max_ttl"},
-		"shared tag":      {twoHosts(""), "shares tag tag:dev"},
+		"shared tag":      {twoHosts(""), "needs a tag of its own"},
+		"tag list":        {untrusted(`, tag: "tag:agent,tag:dev"`), "tag must look like tag:<name>"},
+		"site tag list":   {strings.Replace(untrusted(""), `tag: "tag:dev" }`, `tag: "tag:dev,tag:x" }`, 1), "tailscale.tag must look like tag:<name>"},
+		"site tag reused": {twoHosts(`, tag: "tag:other"`), "needs a tag of its own"},
 	}
 	for name, c := range cases {
 		if _, err := Load(writeYAML(t, c.body)); err == nil || !strings.Contains(err.Error(), c.want) {
