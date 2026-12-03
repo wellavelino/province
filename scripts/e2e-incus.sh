@@ -261,7 +261,7 @@ YAML
     run 0 pu env create "$w" --apply --json
     check '.kind == "vm" and .status == "bootstrapped" and .timings_ms.prepare >= 0 and .timings_ms.bootstrap >= 0' "W created as a VM"
     run 0 pu env show "$w" --json
-    check ".untrusted and .isolated and .kind == \"vm\" and .ttl == \"24h0m0s\" and .expires_at != null and .tailscale_tag == \"${TS_TAG:-tag:dev}\" and .live_status == \"running\" and .tailnet_device_id != null" "W show"
+    check ".untrusted and .isolated and .kind == \"vm\" and .ttl == \"24h0m0s\" and .expires_at != null and .tailscale_tag == \"${TS_TAG:-tag:dev}\" and .live_status == \"running\" and .tailscale_device_id != null" "W show"
     [ "$(incus query "local:/1.0/instances/$w" | jq -r .type)" = virtual-machine ] || fail "W is not a VM on the server"
     incus network acl show "local:province-$w" >/dev/null || fail "ACL province-$w is missing"
     incus exec "local:$w" -- tailscale ip -4
