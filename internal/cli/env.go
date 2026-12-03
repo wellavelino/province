@@ -79,6 +79,9 @@ func (a *app) envCreateCmd() *cobra.Command {
 				}
 				o.TTL = d
 			}
+			if o.Expose != 0 && !o.Yes {
+				return errs.Refusedf("env create %s --expose %d publishes port %d to the public internet (Tailscale Funnel): pass --yes", args[0], o.Expose, o.Expose)
+			}
 			m, err := a.manager()
 			if err != nil {
 				return err
@@ -124,6 +127,7 @@ func (a *app) envCreateCmd() *cobra.Command {
 	fl.BoolVar(&o.Apply, "apply", false, "apply the plan and bootstrap the guest")
 	fl.StringVar(&ttl, "ttl", "", "time to live from --apply, e.g. 2h, 24h or 7d; `env gc --yes` destroys the env once it has expired")
 	fl.BoolVar(&o.Protect, "protect", false, "protect the env: env destroy and env gc refuse it until `env protect --off`")
+	fl.BoolVar(&o.Yes, "yes", false, "confirm publishing a port on the public internet (--expose, or a port recorded by an earlier plan)")
 	return cmd
 }
 

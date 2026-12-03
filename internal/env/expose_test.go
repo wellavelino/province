@@ -225,18 +225,35 @@ func TestUnexpose(t *testing.T) {
 }
 
 func TestCreateExposeIsRecordedAndAppliedAfterBootstrap(t *testing.T) {
-	// Plan only: recorded, nothing runs in a guest.
+	// Without --yes, --expose is refused before anything is touched.
 	r := newRig(t)
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Expose: 3000}); err != nil {
+	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Expose: 3000})
+	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "--yes") || !strings.Contains(err.Error(), "3000") {
+		t.Fatalf("plan without --yes: err = %v (kind %s)", err, errs.KindOf(err))
+	}
+	if exists(r, "demo") || r.mutations() != 0 || r.apiCalls() != 0 {
+		t.Fatalf("refused plan left state or made calls: dir %v, %d mutations, %d api calls", exists(r, "demo"), r.mutations(), r.apiCalls())
+	}
+	// Plan only: recorded, nothing runs in a guest.
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Expose: 3000, Yes: true}); err != nil {
 		t.Fatal(err)
 	}
 	if md := r.metadata(t, "demo"); md.ExposePort != 3000 || md.PublicURL != "" {
 		t.Fatalf("planned metadata = %+v", md)
 	}
+	// Apply of the recorded port asks for --yes again, before any change.
+	before := r.mutations()
+	_, err = r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true})
+	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "--yes") || !strings.Contains(err.Error(), "3000") {
+		t.Fatalf("apply without --yes: err = %v (kind %s)", err, errs.KindOf(err))
+	}
+	if md := r.metadata(t, "demo"); md.Status != StatusPlanned || r.mutations() != before {
+		t.Fatalf("refused apply changed things: status %s, mutations %d -> %d", md.Status, before, r.mutations())
+	}
 	// Apply without repeating --expose keeps the recorded port and
 	// publishes it right after the bootstrap.
 	r.hosts["pve1"].ExecOuts = map[string]string{statusCmd: statusFunnelOK}
-	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true})
+	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true, Yes: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +268,7 @@ func TestCreateExposeIsRecordedAndAppliedAfterBootstrap(t *testing.T) {
 		t.Fatalf("metadata = %+v", md)
 	}
 
-	if _, err := newRig(t).m.Create(ctx, CreateOpts{Name: "demo", Expose: -1}); errs.KindOf(err) != errs.Refused {
+	if _, err := newRig(t).m.Create(ctx, CreateOpts{Name: "demo", Expose: -1, Yes: true}); errs.KindOf(err) != errs.Refused {
 		t.Fatalf("bad port: %v", err)
 	}
 }
@@ -259,7 +276,7 @@ func TestCreateExposeIsRecordedAndAppliedAfterBootstrap(t *testing.T) {
 func TestCreateExposeFailureKeepsTheBootstrappedEnv(t *testing.T) {
 	r := newRig(t)
 	r.hosts["pve1"].ExecOuts = map[string]string{statusCmd: statusNoFunnel}
-	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Expose: 3000, Apply: true})
+	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Expose: 3000, Apply: true, Yes: true})
 	// The guest exists: a failure after changes (exit 1), with the retry.
 	if errs.KindOf(err) != errs.Failed || !strings.Contains(err.Error(), "province env expose demo --port 3000 --yes") ||
 		!strings.Contains(err.Error(), `"attr": ["funnel"]`) {

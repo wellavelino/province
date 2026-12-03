@@ -62,7 +62,7 @@ Check scp's exit status. If the copy still fails after the retry, do not destroy
 
 ```
 if ! track "echo '$name $session' >> ~/.province-held"; then
-  if province env protect "$name" --json; then
+  if province env protect "$name" --json || { sleep 10; province env protect "$name" --json; }; then   # one retry: exit 2 "busy" means another province command holds the env
     echo "could not record the hold for $name: protected it instead; stop and tell the owner"
   else
     echo "could not record the hold for $name and could not protect it: $name is UNPROTECTED; stop, tell the owner, keep this session open"

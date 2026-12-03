@@ -5,6 +5,7 @@ package tailscale
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,7 +60,7 @@ func (c *Client) do(ctx context.Context, method, path string, out any) error {
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		return fmt.Errorf("tailscale API %s %s: %s: %s", method, path, resp.Status, msg)
+		return &statusError{code: resp.StatusCode, err: fmt.Errorf("tailscale API %s %s: %s: %s", method, path, resp.Status, msg)}
 	}
 	if out != nil {
 		if err := json.Unmarshal(body, out); err != nil {
@@ -121,9 +122,26 @@ func (c *Client) FindDevice(ctx context.Context, hostname, ip string) (string, e
 }
 
 // DeleteDevice deletes the device with id.
+//
+// A device that is already gone (404) is not an error: Tailscale removes
+// an ephemeral node itself, on logout or some time after it went offline.
 func (c *Client) DeleteDevice(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodDelete, "/api/v2/device/"+url.PathEscape(id), nil)
+	err := c.do(ctx, http.MethodDelete, "/api/v2/device/"+url.PathEscape(id), nil)
+	var se *statusError
+	if errors.As(err, &se) && se.code == http.StatusNotFound {
+		return nil
+	}
+	return err
 }
+
+// statusError is a non-2xx answer from the API.
+type statusError struct {
+	code int
+	err  error
+}
+
+func (e *statusError) Error() string { return e.err.Error() }
+func (e *statusError) Unwrap() error { return e.err }
 
 // DeleteDeviceByHostname deletes the one device called hostname that
 // carries the configured tag, and only if it holds address ip. It reports

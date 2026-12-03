@@ -135,3 +135,20 @@ func TestDeleteDeviceByID(t *testing.T) {
 		t.Fatalf("deleted = %v", s.deleted)
 	}
 }
+
+func TestDeleteDeviceAlreadyGoneIsNotAnError(t *testing.T) {
+	// An ephemeral node is removed by Tailscale itself (on logout, or some
+	// time after it went offline): the delete that follows gets a 404.
+	for code, wantErr := range map[int]bool{http.StatusNotFound: false, http.StatusInternalServerError: true, http.StatusForbidden: true} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "nope", code)
+		}))
+		c := New("tskey-api-SECRET", "", "tag:dev")
+		c.BaseURL = srv.URL
+		err := c.DeleteDevice(context.Background(), "nABC123")
+		srv.Close()
+		if (err != nil) != wantErr {
+			t.Errorf("status %d: err = %v, want error %v", code, err, wantErr)
+		}
+	}
+}

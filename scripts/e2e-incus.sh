@@ -11,7 +11,8 @@
 #
 # Without TS_AUTHKEY it does what needs no tailnet: the plans for both
 # (real incus preflight, including the isolated checks, and a real tofu
-# plan), env list/show/gc on the planned envs, and the --protect refusal.
+# plan), env list/show/gc on the planned envs, the --protect refusal, the
+# --expose --yes refusal and the busy-lock refusals.
 # With TS_AUTHKEY (a tagged Tailscale auth key; TS_TAG names its tag,
 # default tag:dev) it also runs the full lifecycle of both (create,
 # bootstrap, recipe, show, provision, destroy), the isolation probes from
@@ -27,11 +28,13 @@ v="$base-v"
 province="$work/province"
 envs=()     # every env this run planned or created, for cleanup
 listener="" # pid of the LAN stand-in HTTP server
+holder=""   # pid of the flock holding an env's lock
 port=8099
 
 cleanup() {
   set +e
   [ -n "$listener" ] && kill "$listener" 2>/dev/null
+  [ -n "$holder" ] && kill "$holder" 2>/dev/null
   for n in "${envs[@]}"; do
     if [ -d "$work/state/$n" ]; then
       "$province" env protect "$n" --off >/dev/null
@@ -113,6 +116,7 @@ step "plan C: isolated container, --protect --ttl 1s (real incus preflight, real
 envs+=("$c")
 run 0 "$province" env create "$c" --host iso --protect --ttl 1s --json
 check '.status == "planned" and .kind == "lxc" and .backend == "incus"' "C plan"
+check '.timings_ms.tofu_init >= 0 and .timings_ms.tofu_plan >= 0 and (.timings_ms | has("tofu_apply") | not)' "C plan timings"
 
 step "plan V: --kind vm, --ttl 1s"
 envs+=("$v")
@@ -133,6 +137,26 @@ check ".envs[] | select(.name == \"$v\") | .kind == \"$vkind\" and .ttl == \"1s\
 run 0 "$province" env show "$c" --json
 check '.isolated and .protected and .status == "planned"' "C show"
 
+step "env create --expose without --yes: exit 2, nothing recorded"
+run 2 "$province" env create "$c" --expose 3000 --json
+check '.code == "refused" and (.error | contains("--yes"))' "expose without --yes"
+run 0 "$province" env show "$c" --json
+check '.expose_port == null' "no expose_port recorded"
+
+step "a held env lock: protect and destroy refuse (exit 2, busy)"
+flock -o "$work/state/.locks/$c.lock" sleep 60 &
+holder=$!
+sleep 1
+run 2 "$province" env protect "$c" --off --json
+check '.code == "refused" and (.error | contains("is busy"))' "protect on a busy env"
+run 2 "$province" env destroy "$c" --yes --json
+check '.code == "refused" and (.error | contains("is busy"))' "destroy on a busy env"
+kill "$holder"
+wait "$holder" 2>/dev/null || true
+holder=""
+run 0 "$province" env show "$c" --json
+check '.protected' "C still protected after the busy refusals"
+
 step "env gc with nothing expired: exit 0, nothing listed"
 run 0 "$province" env gc --json
 check '.envs == [] and .failed == 0' "gc on planned envs"
@@ -140,9 +164,10 @@ check '.envs == [] and .failed == 0' "gc on planned envs"
 if [ -n "${TS_AUTHKEY:-}" ]; then
   step "create C (isolated container): bootstrap, recipe"
   run 0 "$province" env create "$c" --apply --json
+  check '.timings_ms.tofu_init >= 0 and .timings_ms.tofu_apply >= 0 and .timings_ms.bootstrap >= 0 and .timings_ms.recipe >= 0' "C apply timings"
   step "create V ($vkind): bootstrap, recipe"
   run 0 "$province" env create "$v" --apply --json
-  check ".kind == \"$vkind\"" "V kind after apply"
+  check ".kind == \"$vkind\" and .timings_ms.prepare >= 0 and .timings_ms.bootstrap >= 0" "V kind and timings after apply"
 
   for n in "$c" "$v"; do
     step "check the guest $n"

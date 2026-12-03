@@ -1,0 +1,65 @@
+package env
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/wellavelino/province/internal/config"
+	"github.com/wellavelino/province/internal/errs"
+)
+
+// locksDir is the directory in state_dir that holds one lock file per env
+// name, <name>.lock. The commands that change an env (create, destroy, gc,
+// protect) hold a flock on it, so two of them never act on one env at
+// once. The kernel drops a lock when its process exits, so a crash leaves
+// no stale lock. Lock files are never removed: they sit outside the env's
+// state dir, so destroy can remove that dir while a waiter has the file
+// open, and a later env of the same name locks the same file. The name
+// starts with a dot, which no env name can, and holds no province.json, so
+// listings skip it.
+const locksDir = ".locks"
+
+// errBusy is wrapped by the refusal for an env another command holds.
+var errBusy = errors.New("env is busy")
+
+// notFound is the error for an env with no state dir or record.
+func (m *Manager) notFound(name string) error {
+	return fmt.Errorf("env %s not found in %s", name, m.Cfg.StateDir)
+}
+
+// lock takes env name's lock without waiting; a held lock is a Refused
+// error wrapping errBusy. Without create, an env with no state dir is not
+// found and no lock file is made for it. Callers read the env's record
+// only after taking the lock.
+func (m *Manager) lock(name string, create bool) (unlock func(), err error) {
+	if err := config.ValidName(name); err != nil {
+		return nil, &errs.Error{Kind: errs.Refused, Err: err}
+	}
+	if !create {
+		if _, err := os.Stat(m.dir(name)); errors.Is(err, fs.ErrNotExist) {
+			return nil, m.notFound(name)
+		}
+	}
+	dir := filepath.Join(m.Cfg.StateDir, locksDir)
+	if err := mkdirAll(dir); err != nil {
+		return nil, errs.Preflightf("lock env %s: %v", name, err)
+	}
+	path := filepath.Join(dir, name+".lock")
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, errs.Preflightf("lock env %s: %v", name, err)
+	}
+	held, err := tryLock(f)
+	if err != nil {
+		f.Close()
+		return nil, errs.Preflightf("lock env %s: flock %s: %v", name, path, err)
+	}
+	if !held {
+		f.Close()
+		return nil, errs.Refusedf("env %s is busy: another province command is changing it (it holds %s); wait for it to finish and retry: %w", name, path, errBusy)
+	}
+	return func() { f.Close() }, nil
+}

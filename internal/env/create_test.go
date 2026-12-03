@@ -3,11 +3,13 @@ package env
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
@@ -491,5 +493,57 @@ func TestCreateRejectsBadKeyLinesWithoutEchoingThem(t *testing.T) {
 		if r.mutations() != 0 {
 			t.Errorf("%s: mutations after rejected key: %v", name, r.j.Entries())
 		}
+	}
+}
+
+func TestCreateReportsPhaseTimings(t *testing.T) {
+	r := newRig(t)
+	withRecipes(r)
+	now := clock(r)
+	advance := func(d time.Duration) { *now = now.Add(d) }
+	r.tofu.OnCall = func(c string) {
+		r.j.Add("tofu " + c)
+		switch {
+		case strings.HasPrefix(c, "Init"):
+			advance(2 * time.Second)
+		case strings.HasPrefix(c, "Plan"):
+			advance(4 * time.Second)
+		case strings.HasPrefix(c, "Apply"):
+			advance(30 * time.Second)
+		}
+	}
+	plan, err := r.m.Create(ctx, CreateOpts{Name: "demo", Recipe: "go", Expose: 3000, Yes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int64{"tofu_init": 2000, "tofu_plan": 4000, "total": 6000}; !maps.Equal(plan.Timings, want) {
+		t.Fatalf("plan timings = %v, want %v", plan.Timings, want)
+	}
+
+	bashes := 0
+	r.hosts["pve1"].ExecOuts = map[string]string{statusCmd: statusFunnelOK}
+	r.hosts["pve1"].Fail = func(call string) error {
+		switch call {
+		case "pve1 Exec 105 bash -s":
+			if bashes++; bashes == 1 {
+				advance(90 * time.Second) // bootstrap
+			} else {
+				advance(7 * time.Second) // recipe
+			}
+		case "pve1 Exec 105 " + funnelCmd:
+			advance(3 * time.Second)
+		}
+		return nil
+	}
+	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true, Yes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int64{"tofu_init": 2000, "tofu_apply": 30000, "prepare": 0, "bootstrap": 90000, "funnel": 3000, "recipe": 7000, "total": 132000}
+	if !maps.Equal(res.Timings, want) {
+		t.Fatalf("apply timings = %v, want %v", res.Timings, want)
+	}
+	if !strings.Contains(r.log.String(), "province: timings: tofu_init 2s, tofu_apply 30s, prepare 0s, bootstrap 1m30s, funnel 3s, recipe 7s, total 2m12s") {
+		t.Fatalf("log = %s", r.log.String())
 	}
 }

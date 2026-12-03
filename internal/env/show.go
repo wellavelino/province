@@ -3,7 +3,6 @@ package env
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 
 	"github.com/wellavelino/province/internal/config"
@@ -17,7 +16,7 @@ func (m *Manager) load(name string) (*Metadata, error) {
 	}
 	md, err := readMetadata(m.dir(name))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("env %s not found in %s", name, m.Cfg.StateDir)
+		return nil, m.notFound(name)
 	}
 	return md, err
 }

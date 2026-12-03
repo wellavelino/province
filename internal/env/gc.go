@@ -60,6 +60,11 @@ type ProtectResult struct {
 // Protect sets (on) or clears an env's protection. It touches only the
 // env's record.
 func (m *Manager) Protect(name string, on bool) (*ProtectResult, error) {
+	unlock, err := m.lock(name, false)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	md, err := m.load(name)
 	if err != nil {
 		return nil, err
@@ -159,6 +164,11 @@ func (m *Manager) GC(ctx context.Context, yes bool) (*GCResult, error) {
 			}
 			return errGCSkip
 		})
+		if errors.Is(err, errBusy) {
+			e.Outcome, e.Reason = GCSkipped, "busy"
+			m.logf("info: env gc: %s is busy (another province command holds it); skipped", e.Name)
+			continue
+		}
 		if errors.Is(err, errGCSkip) {
 			e.Outcome, e.Reason = GCSkipped, skip
 			m.logf("info: env gc: %s is %s now; skipped", e.Name, skip)

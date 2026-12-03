@@ -31,6 +31,11 @@ func (m *Manager) Destroy(ctx context.Context, name string, yes bool) (*DestroyR
 // destroy is Destroy with yes. A non-nil check runs on the env's record as
 // loaded, before anything is changed; its error stops the destroy.
 func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata) error) (*DestroyResult, error) {
+	unlock, err := m.lock(name, false)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	md, err := m.load(name)
 	if err != nil {
 		return nil, err
