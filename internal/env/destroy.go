@@ -3,6 +3,7 @@ package env
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"github.com/wellavelino/province/internal/errs"
 )
@@ -100,7 +101,7 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 	if err := tf.Destroy(ctx, dir); err != nil {
 		return nil, fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name)
 	}
-	if err := removeState(dir); err != nil {
+	if err := os.RemoveAll(dir); err != nil {
 		return nil, fmt.Errorf("guest destroyed but %s could not be removed: %w", dir, err)
 	}
 	res.Destroyed = true

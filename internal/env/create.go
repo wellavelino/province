@@ -63,12 +63,13 @@ type CreateResult struct {
 	// Timings is how long each phase that ran took, in milliseconds:
 	// tofu_init, tofu_plan (plan only), tofu_apply, prepare (VM agent
 	// wait on Incus; keyctl/tun and reboot on Proxmox), bootstrap, funnel,
-	// recipe.
+	// recipe; total is the whole command, preflight and record writes
+	// included.
 	Timings map[string]int64 `json:"timings_ms"`
 }
 
 // phases is the order timings are logged in.
-var phases = []string{"tofu_init", "tofu_plan", "tofu_apply", "prepare", "bootstrap", "funnel", "recipe"}
+var phases = []string{"tofu_init", "tofu_plan", "tofu_apply", "prepare", "bootstrap", "funnel", "recipe", "total"}
 
 // timed runs fn and records how long it took as phase in t.
 func (m *Manager) timed(t map[string]int64, phase string, fn func() error) error {
@@ -102,6 +103,8 @@ func pick(vals ...int) int {
 
 // Create plans an environment, or with Apply creates and bootstraps it.
 func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, error) {
+	start := m.Now()
+	timings := map[string]int64{}
 	if err := config.ValidName(o.Name); err != nil {
 		return nil, &errs.Error{Kind: errs.Refused, Err: err}
 	}
@@ -122,13 +125,11 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 			return nil, errs.Refusedf("env create %s --expose %d publishes port %d to the public internet (Tailscale Funnel): pass --yes", o.Name, o.Expose, o.Expose)
 		}
 	}
-	if o.Apply {
-		unlock, err := m.lock(o.Name, true)
-		if err != nil {
-			return nil, err
-		}
-		defer unlock()
+	unlock, err := m.lock(o.Name, true)
+	if err != nil {
+		return nil, err
 	}
+	defer unlock()
 	dir := m.dir(o.Name)
 	md, err := readMetadata(dir)
 	switch {
@@ -217,14 +218,17 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	if err := m.writeMainTF(dir, md, host, p, keys); err != nil {
 		return nil, err
 	}
-	if err := writeFileAtomic(filepath.Join(dir, ".gitignore"), []byte(".terraform/\n"+lockFile+"\n")); err != nil {
+	if err := writeFileAtomic(filepath.Join(dir, ".gitignore"), []byte(".terraform/\n")); err != nil {
 		return nil, err
 	}
 	if err := m.writeMetadata(dir, md); err != nil {
 		return nil, err
 	}
-	timings := map[string]int64{}
-	defer m.logTimings(timings)
+	// Logged on failure too; the result shares the map, so it has total.
+	defer func() {
+		timings["total"] = m.Now().Sub(start).Milliseconds()
+		m.logTimings(timings)
+	}()
 	res := &CreateResult{Timings: timings, Name: o.Name, Host: host.Name, Backend: host.BackendName(), Kind: kind, Dir: dir, VMID: p.VMID, Recipe: recipe,
 		ExposePort: md.ExposePort, Warnings: append([]string{}, p.Warnings...)}
 

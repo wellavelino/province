@@ -164,7 +164,7 @@ func TestJSONSuccessShapes(t *testing.T) {
 	if o.code != 0 || created["status"] != "bootstrapped" || created["vmid"] != 105.0 || created["ssh"] != "ssh dev@demo" || created["tailscale_ip"] != "100.64.0.7" {
 		t.Fatalf("apply: %d %v %s", o.code, created, o.stderr)
 	}
-	for doc, keys := range map[string][]string{"plan": {"tofu_init", "tofu_plan"}, "apply": {"tofu_init", "tofu_apply", "prepare", "bootstrap"}} {
+	for doc, keys := range map[string][]string{"plan": {"tofu_init", "tofu_plan", "total"}, "apply": {"tofu_init", "tofu_apply", "prepare", "bootstrap", "total"}} {
 		res := plan
 		if doc == "apply" {
 			res = created

@@ -144,7 +144,7 @@ run 0 "$province" env show "$c" --json
 check '.expose_port == null' "no expose_port recorded"
 
 step "a held env lock: protect and destroy refuse (exit 2, busy)"
-flock -o "$work/state/$c/.province.lock" sleep 60 &
+flock -o "$work/state/.locks/$c.lock" sleep 60 &
 holder=$!
 sleep 1
 run 2 "$province" env protect "$c" --off --json

@@ -54,7 +54,7 @@ func TestLockedEnvRefusesDestroyProtectAndApply(t *testing.T) {
 	}
 }
 
-func TestPlanOnlyCreateTakesNoLock(t *testing.T) {
+func TestPlanOfABusyEnvIsRefused(t *testing.T) {
 	r := newRig(t)
 	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", Status: StatusPlanned})
 	unlock, err := r.m.lock("demo", false)
@@ -62,8 +62,10 @@ func TestPlanOnlyCreateTakesNoLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unlock()
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo"}); err != nil {
-		t.Fatalf("plan of a locked env: %v", err)
+	_, err = r.m.Create(ctx, CreateOpts{Name: "demo", Protect: true})
+	busy(t, "plan", err, "demo")
+	if r.metadata(t, "demo").Protected || len(r.tofuHosts) != 0 {
+		t.Fatal("a plan of a busy env wrote its record or ran tofu")
 	}
 }
 
@@ -100,7 +102,7 @@ func TestGCSkipsBusyEnv(t *testing.T) {
 	}
 }
 
-func TestDestroyRemovesTheLockFileAndDir(t *testing.T) {
+func TestDestroyRemovesTheStateDirAndAWaiterFindsNoEnv(t *testing.T) {
 	r := newRig(t)
 	bootstrapped(t, r)
 	if _, err := r.m.Destroy(ctx, "demo", true); err != nil {
@@ -109,6 +111,18 @@ func TestDestroyRemovesTheLockFileAndDir(t *testing.T) {
 	if exists(r, "demo") {
 		entries, _ := os.ReadDir(r.dir("demo"))
 		t.Fatalf("state dir kept: %v", entries)
+	}
+	// A command that waited on the lock finds the env gone.
+	if _, err := r.m.Protect("demo", true); err == nil || !strings.Contains(err.Error(), "env demo not found") {
+		t.Fatalf("protect after destroy: %v", err)
+	}
+	if exists(r, "demo") {
+		t.Fatal("protect after destroy re-created the state dir")
+	}
+	// The lock files' dir is not an env.
+	views, err := r.m.List(ctx)
+	if err != nil || len(views) != 0 {
+		t.Fatalf("list = %v, %v", views, err)
 	}
 }
 
@@ -129,25 +143,43 @@ func TestRefusedApplyOfANewEnvLeavesNoDir(t *testing.T) {
 	}
 }
 
-func TestLockIsBoundToThePathNotTheFile(t *testing.T) {
+func TestEnvDestroyedUnderAHeldLockIsNotFound(t *testing.T) {
 	r := newRig(t)
 	seed(t, r, Metadata{Name: "demo", Host: "pve1", Status: StatusPlanned})
 	unlock, err := r.m.lock("demo", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unlock()
-	// The env is destroyed and planned again under the held lock's feet:
-	// the new state dir has its own lock file, which is free.
 	if err := os.RemoveAll(r.dir("demo")); err != nil {
 		t.Fatal(err)
 	}
+	unlock()
+	if _, err := r.m.lock("demo", false); err == nil || !strings.Contains(err.Error(), "env demo not found") {
+		t.Fatalf("lock of a destroyed env: %v", err)
+	}
+	// Planned again: the same lock file, free.
 	seed(t, r, Metadata{Name: "demo", Host: "pve1", Status: StatusPlanned})
 	again, err := r.m.lock("demo", false)
 	if err != nil {
-		t.Fatalf("lock on the new dir: %v", err)
+		t.Fatalf("lock of the re-planned env: %v", err)
 	}
 	again()
+}
+
+func TestRecordlessDirGetsNoFileFromALockedCommand(t *testing.T) {
+	r := newRig(t)
+	if err := mkdirAll(r.dir("demo")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.m.Destroy(ctx, "demo", true); err == nil || !strings.Contains(err.Error(), "env demo not found") {
+		t.Fatalf("destroy: %v", err)
+	}
+	if _, err := r.m.Protect("demo", true); err == nil || !strings.Contains(err.Error(), "env demo not found") {
+		t.Fatalf("protect: %v", err)
+	}
+	if entries, _ := os.ReadDir(r.dir("demo")); len(entries) != 0 {
+		t.Fatalf("files written into the dir: %v", entries)
+	}
 }
 
 func TestLockOfUnknownEnvCreatesNothing(t *testing.T) {
@@ -158,6 +190,9 @@ func TestLockOfUnknownEnvCreatesNothing(t *testing.T) {
 	}
 	if exists(r, "nope") {
 		t.Fatal("lock created a state dir")
+	}
+	if _, err := os.Stat(filepath.Join(r.m.Cfg.StateDir, locksDir, "nope.lock")); err == nil {
+		t.Fatal("lock created a lock file for an unknown env")
 	}
 	if _, err := r.m.lock("../x", false); errs.KindOf(err) != errs.Refused {
 		t.Fatalf("bad name: %v", err)

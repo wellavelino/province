@@ -92,7 +92,7 @@ func TestCreatePlanOnly(t *testing.T) {
 		}
 	}
 	gi, _ := os.ReadFile(filepath.Join(dir, ".gitignore"))
-	if string(gi) != ".terraform/\n.province.lock\n" {
+	if string(gi) != ".terraform/\n" {
 		t.Errorf(".gitignore = %q", gi)
 	}
 	md := r.metadata(t, "demo")
@@ -516,7 +516,7 @@ func TestCreateReportsPhaseTimings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]int64{"tofu_init": 2000, "tofu_plan": 4000}; !maps.Equal(plan.Timings, want) {
+	if want := map[string]int64{"tofu_init": 2000, "tofu_plan": 4000, "total": 6000}; !maps.Equal(plan.Timings, want) {
 		t.Fatalf("plan timings = %v, want %v", plan.Timings, want)
 	}
 
@@ -539,11 +539,11 @@ func TestCreateReportsPhaseTimings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int64{"tofu_init": 2000, "tofu_apply": 30000, "prepare": 0, "bootstrap": 90000, "funnel": 3000, "recipe": 7000}
+	want := map[string]int64{"tofu_init": 2000, "tofu_apply": 30000, "prepare": 0, "bootstrap": 90000, "funnel": 3000, "recipe": 7000, "total": 132000}
 	if !maps.Equal(res.Timings, want) {
 		t.Fatalf("apply timings = %v, want %v", res.Timings, want)
 	}
-	if !strings.Contains(r.log.String(), "province: timings: tofu_init 2s, tofu_apply 30s, prepare 0s, bootstrap 1m30s, funnel 3s, recipe 7s") {
+	if !strings.Contains(r.log.String(), "province: timings: tofu_init 2s, tofu_apply 30s, prepare 0s, bootstrap 1m30s, funnel 3s, recipe 7s, total 2m12s") {
 		t.Fatalf("log = %s", r.log.String())
 	}
 }
