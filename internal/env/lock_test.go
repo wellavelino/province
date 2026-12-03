@@ -201,3 +201,23 @@ func TestLockOfUnknownEnvCreatesNothing(t *testing.T) {
 		t.Fatal("bad name created a path")
 	}
 }
+
+func TestLockFailureIsPreflight(t *testing.T) {
+	r := newRig(t)
+	seed(t, r, Metadata{Name: "demo", Host: "pve1", Status: StatusPlanned})
+	// .locks is a file, so no lock can be taken: exit 2, nothing changed.
+	if err := os.WriteFile(filepath.Join(r.m.Cfg.StateDir, locksDir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, cerr := r.m.Create(ctx, CreateOpts{Name: "demo"})
+	_, derr := r.m.Destroy(ctx, "demo", true)
+	_, perr := r.m.Protect("demo", true)
+	for what, err := range map[string]error{"create": cerr, "destroy": derr, "protect": perr} {
+		if errs.KindOf(err) != errs.Preflight || errs.ExitCode(err) != 2 || !strings.Contains(err.Error(), "lock env demo") {
+			t.Errorf("%s: err = %v (kind %s)", what, err, errs.KindOf(err))
+		}
+	}
+	if r.mutations() != 0 || len(r.tofuHosts) != 0 {
+		t.Fatalf("acted without a lock: %v", r.j.Entries())
+	}
+}

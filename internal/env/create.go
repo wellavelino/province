@@ -104,7 +104,6 @@ func pick(vals ...int) int {
 // Create plans an environment, or with Apply creates and bootstraps it.
 func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, error) {
 	start := m.Now()
-	timings := map[string]int64{}
 	if err := config.ValidName(o.Name); err != nil {
 		return nil, &errs.Error{Kind: errs.Refused, Err: err}
 	}
@@ -225,6 +224,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		return nil, err
 	}
 	// Logged on failure too; the result shares the map, so it has total.
+	timings := map[string]int64{}
 	defer func() {
 		timings["total"] = m.Now().Sub(start).Milliseconds()
 		m.logTimings(timings)

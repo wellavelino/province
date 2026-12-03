@@ -345,7 +345,7 @@ An env stays until it is destroyed. For one that should not outlive its task, pa
 
 For one that must not go by mistake, pass `--protect` (or later run `province env protect <name>`): `env destroy`, even with `--yes`, and `env gc` refuse it until `province env protect <name> --off`.
 
-`env create` (plan or `--apply`), `env destroy`, `env gc` and `env protect` take a lock on the env (a `flock` on `<state_dir>/.locks/<name>.lock`) and refuse an env another province command holds: exit 2, `env <name> is busy`; `env gc` reports it `skipped` with `reason: "busy"` and goes on. Wait for the other command and retry; never delete the lock files. The kernel drops a lock when its command exits, so a crash leaves none behind. Lock files stay after `env destroy` (they are empty). If your state dir is a git repo, add `.locks/` to its `.gitignore`.
+`env create` (plan or `--apply`), `env destroy`, `env gc` and `env protect` take a lock on the env (a `flock` on `<state_dir>/.locks/<name>.lock`) and refuse an env another province command holds: exit 2, `env <name> is busy`; `env gc` reports it `skipped` with `reason: "busy"` and goes on. Wait for the other command and retry; never delete the lock files. The kernel drops a lock when its command exits, so a crash leaves none behind. Lock files stay after `env destroy`, and a refused command may leave one for the name it was given; they are empty and change nothing. If your state dir is a git repo, add `.locks/` to its `.gitignore`.
 
 ### Moving guests (Proxmox)
 
