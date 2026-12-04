@@ -459,7 +459,7 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 	if err != nil {
 		return "", err
 	}
-	m.logf("bootstrapping %s (%s); this installs packages and takes a few minutes", md.Name, md.guestRef(h))
+	m.logf("bootstrapping %s (%s); on a stock image this installs packages and takes a minute or more", md.Name, md.guestRef(h))
 	var out bytes.Buffer
 	if err := g.Exec(ctx, bytes.NewReader(payload), &out, "bash", "-s"); err != nil {
 		return "", err

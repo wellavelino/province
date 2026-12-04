@@ -13,6 +13,9 @@
 # SSH host keys, empty machine-id, no Tailscale state, no apt lists),
 # publishes it as --alias (replacing an image with that alias) and
 # deletes the builder. --tun must match the site's tailscale.tun.
+# --disk (GiB, default 4) is the image's disk size: an env from it needs
+# at least that much --disk, so keep it small; the guest grows into a
+# larger disk at boot.
 # With --docker, Docker is installed but disabled: bootstrap enables it
 # for envs created with --docker, so the others do not run it.
 #
@@ -23,7 +26,7 @@
 set -euo pipefail
 
 remote=local project="" alias=province/debian-13 base=images:debian/13
-docker=0 locales="" tun=userspace disk="" print=0
+docker=0 locales="" tun=userspace disk=4 print=0
 here=$(cd "$(dirname "$0")" && pwd)
 src="$here/../internal/bootstrap/bootstrap.sh"
 
@@ -108,9 +111,9 @@ cleanup() {
 trap cleanup EXIT
 
 launch=(launch "$base" "$remote:$builder" --vm "${p[@]}" -c limits.cpu=2 -c limits.memory=2GiB)
-[ -n "$disk" ] && launch+=(-d "root,size=${disk}GiB")
+launch+=(-d "root,size=${disk}GiB")
 echo "incus-bake-image: launching $builder from $base" >&2
-incus "${launch[@]}"
+incus "${launch[@]}" -q
 for i in $(seq 120); do
   incus exec "$remote:$builder" "${p[@]}" -- true >/dev/null 2>&1 && break
   [ "$i" = 120 ] && die "the builder's agent did not answer in 120 s"
@@ -119,5 +122,5 @@ done
 payload | incus exec "$remote:$builder" "${p[@]}" -- bash -s
 incus stop "$remote:$builder" "${p[@]}"
 echo "incus-bake-image: publishing $remote:$alias" >&2
-incus publish "$remote:$builder" "${p[@]}" --alias "$alias" --reuse
+incus publish "$remote:$builder" "${p[@]}" --alias "$alias" --reuse -q
 incus image info "$remote:$alias" "${p[@]}" | awk '/^Fingerprint|^Size/'
