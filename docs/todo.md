@@ -100,7 +100,8 @@ Measured with `scripts/bench-incus.sh`; numbers in [benchmarks.md](benchmarks.md
 
 - [x] A repeatable benchmark: `scripts/bench-incus.sh`, and `scripts/bench-sandbox.sh` for a throwaway Incus server in Docker.
 - [x] A pre-baked image (`scripts/incus-bake-image.sh`); bootstrap skips whatever the image already has.
-- [x] Poll the VM agent every 250 ms, quietly.
+- [x] Poll the VM agent every 250 ms, quietly (within noise; kept).
+- [x] Measured and not built: a tofu plugin cache (`tofu_init` is about 0.5 s already); a 1 GiB default (a docs recommendation instead).
 - [ ] Free page reporting, so the host gets a guest's freed memory back: measured, waiting on a decision (opt-in per host, since restricted projects refuse `raw.qemu.conf`).
 - [ ] A pool of pre-booted VMs: design below, not built.
 
