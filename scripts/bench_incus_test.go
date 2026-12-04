@@ -185,6 +185,23 @@ func TestBenchOneLinePerRun(t *testing.T) {
 	}
 }
 
+// bench-sandbox.sh points BENCH_NAMES at a fixed file for its down.
+func TestBenchNamesGoToBenchNames(t *testing.T) {
+	bin, dir := benchStubs(t)
+	out := filepath.Join(dir, "out.jsonl")
+	names := filepath.Join(dir, "x.names")
+	if _, stderr, err := runBench(t, bin, dir, []string{"TS_AUTHKEY=" + secret, "BENCH_NAMES=" + names}, "--runs", "1", "--out", out); err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
+	b, _ := os.ReadFile(names)
+	if got := strings.Fields(string(b)); len(got) != 1 || !strings.HasPrefix(got[0], "bench-") {
+		t.Errorf("BENCH_NAMES file = %q", got)
+	}
+	if got := readNames(t, out); len(got) != 0 {
+		t.Errorf("names also went to FILE.names: %q", got)
+	}
+}
+
 func TestBenchColdDeletesOnlyCachedImages(t *testing.T) {
 	bin, dir := benchStubs(t)
 	out := filepath.Join(dir, "out.jsonl")

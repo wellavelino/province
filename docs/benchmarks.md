@@ -93,7 +93,7 @@ What it shows:
 - **Host RAM: 900 to about 505 MiB per idle VM.** Most of the old RSS was guest page cache filled by apt and the installers (463 MiB, now 149 MiB): the guest touched that memory once, and the host keeps it (see memory return, below).
 - **`tofu_apply` rose in this session**, from 4.9-9.6 s with the stock image to 7.7-27.5 s with the baked one. A later session (below) had the baked image alone landing at about 4-7 s or 12-15 s, so the gap is not established as an effect of the image; it needs a stock-against-baked rerun to settle. Total drops by about 10 s either way.
 - **250 ms polling is within noise** here: `prepare` is the guest's boot (8-12 s by `systemd-analyze`), and the 2 s poll could cost 2 s at most. It stays, since it can only help, and the probe is now quiet (no "VM agent isn't currently running" line per try).
-- A later session at the final commit, 4 runs each, alternated: the baked image gave a total of 20.9 s (20.4-28.9), bootstrap 2.7 s, host RSS 509 MiB. The same image published with `--compression none` made no difference. In both, `tofu_apply` was bimodal, about 4-7 s or 12-15 s, so most of the `tofu_apply` gap above is likely noise in this nested setup.
+- A later session at the final commit, 4 runs each, alternated: the baked image gave a total of 20.9 s (20.4-28.9), bootstrap 2.7 s, host RSS 509 MiB. The same image published with `--compression none` made no difference. In both, `tofu_apply` was bimodal, about 4-7 s or 12-15 s.
 - B matches A: on a stock image the new bootstrap does the same work.
 
 ### With Docker
