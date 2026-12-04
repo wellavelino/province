@@ -471,7 +471,7 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 // guest agent; agentPoll is the pause between tries.
 const (
 	DefaultAgentTimeout = 2 * time.Minute
-	agentPoll           = 2 * time.Second
+	agentPoll           = 250 * time.Millisecond
 )
 
 // waitAgent runs `true` in g until it succeeds: a VM's agent, which every

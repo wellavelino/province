@@ -46,7 +46,7 @@ func (g *slowGuest) Exec(ctx context.Context, _ io.Reader, _ io.Writer, _ ...str
 	if !ok {
 		return errors.New("exec without a deadline")
 	}
-	g.allowed = append(g.allowed, time.Until(d).Round(time.Second))
+	g.allowed = append(g.allowed, time.Until(d).Round(time.Millisecond))
 	*g.now = g.now.Add(g.took)
 	return errors.New("Error: VM agent isn't currently running")
 }
@@ -67,12 +67,14 @@ func TestWaitAgentCountsExecTime(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "did not answer within 10s") {
 		t.Fatalf("err = %v", err)
 	}
-	// Tries at 0 s (until 3) and 5 (until 8); the last pause is cut to
-	// the 2 s left, and no try starts at the 10 s deadline.
-	if !slices.Equal(sleeps, []time.Duration{2 * time.Second, 2 * time.Second}) {
+	// Tries at 0 s (until 3), 3.25 (until 6.25), 6.5 (until 9.5) and
+	// 9.75, which may run only for the 250 ms left; no try starts at the
+	// 10 s deadline.
+	ms := time.Millisecond
+	if !slices.Equal(sleeps, []time.Duration{250 * ms, 250 * ms, 250 * ms}) {
 		t.Errorf("sleeps = %v", sleeps)
 	}
-	if !slices.Equal(g.allowed, []time.Duration{10 * time.Second, 5 * time.Second}) {
+	if !slices.Equal(g.allowed, []time.Duration{10 * time.Second, 6750 * ms, 3500 * ms, 250 * ms}) {
 		t.Errorf("exec timeouts = %v", g.allowed)
 	}
 }
@@ -103,8 +105,8 @@ func TestIncusCreateVMWaitsForTheAgent(t *testing.T) {
 	if len(*sleeps) != 2 {
 		t.Fatalf("sleeps = %v, want 2", *sleeps)
 	}
-	if res.Timings["prepare"] != 4000 {
-		t.Fatalf("prepare timing = %d ms, want the 4000 ms agent wait", res.Timings["prepare"])
+	if res.Timings["prepare"] != 500 {
+		t.Fatalf("prepare timing = %d ms, want the 500 ms agent wait", res.Timings["prepare"])
 	}
 	md := r.metadata(t, "api")
 	if md.Kind != KindVM || md.Status != StatusBootstrapped || res.Kind != KindVM {
@@ -123,7 +125,7 @@ func TestIncusVMAgentTimeout(t *testing.T) {
 	r := newRig(t)
 	box := withIncus(t, r)
 	sleeps := withSleeps(t, r)
-	r.m.AgentTimeout = 6 * time.Second // tries at 0, 2 and 4 s; none starts at the 6 s deadline
+	r.m.AgentTimeout = time.Second // tries at 0, 250, 500 and 750 ms; none starts at the 1 s deadline
 	box.Fail = func(call string) error {
 		if call == "box Exec api true" {
 			return errors.New("Error: VM agent isn't currently running")
@@ -131,7 +133,7 @@ func TestIncusVMAgentTimeout(t *testing.T) {
 		return nil
 	}
 	_, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Kind: KindVM, Apply: true})
-	if err == nil || !strings.Contains(err.Error(), "did not answer within 6s") || !strings.Contains(err.Error(), "the VM and") {
+	if err == nil || !strings.Contains(err.Error(), "did not answer within 1s") || !strings.Contains(err.Error(), "the VM and") {
 		t.Fatalf("err = %v", err)
 	}
 	n := 0
@@ -143,7 +145,7 @@ func TestIncusVMAgentTimeout(t *testing.T) {
 			t.Fatal("bootstrap ran without the agent")
 		}
 	}
-	if n != 3 || len(*sleeps) != 3 {
+	if n != 4 || len(*sleeps) != 4 {
 		t.Fatalf("%d tries, sleeps %v", n, *sleeps)
 	}
 	if md := r.metadata(t, "api"); md.Status != StatusBootstrapFailed || md.Kind != KindVM {
