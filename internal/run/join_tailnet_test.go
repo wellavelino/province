@@ -225,12 +225,18 @@ func TestJoinTailnetRerunAppliesSSHSetting(t *testing.T) {
 }
 
 // setupLocales runs setup_locales against a temp locale.gen, with apt-get,
-// locale-gen and locale stubbed: locale-gen "generates" every uncommented
-// line into $T/generated, which `locale -a` lists in its utf8 spelling.
+// dpkg-query, locale-gen and locale stubbed: apt-get install records the
+// package in $T/installed, which dpkg-query reads; locale-gen "generates"
+// every uncommented line into $T/generated, which `locale -a` lists in
+// its utf8 spelling.
 func setupLocales(t *testing.T, dir string, p bootstrap.Params) []string {
 	t.Helper()
 	stubs := `LOCALE_GEN=$T/locale.gen
-apt-get() { printf 'apt-get %s\n' "$*" >>"$T/calls"; }
+apt-get() {
+  printf 'apt-get %s\n' "$*" >>"$T/calls"
+  if [ "$1" = install ]; then printf '%s\n' "${*: -1}" >>"$T/installed"; fi
+}
+dpkg-query() { grep -qx "${*: -1}" "$T/installed" 2>/dev/null && printf 'install ok installed'; }
 locale-gen() {
   printf 'locale-gen\n' >>"$T/calls"
   grep -v '^#' "$LOCALE_GEN" | sed 's/\.UTF-8 UTF-8$/.utf8/' >"$T/generated"
@@ -248,7 +254,7 @@ func TestSetupLocalesIsIdempotent(t *testing.T) {
 	os.WriteFile(gen, []byte("# en_US.UTF-8 UTF-8\n# de_DE.UTF-8 UTF-8\n"), 0o644)
 
 	calls := setupLocales(t, dir, params(true))
-	if strings.Join(calls, "|") != "apt-get install -y -q locales|locale-gen" {
+	if strings.Join(calls, "|") != "apt-get update -q|apt-get install -y -q locales|locale-gen" {
 		t.Fatalf("first run calls = %q", calls)
 	}
 	want := "en_US.UTF-8 UTF-8\n# de_DE.UTF-8 UTF-8\nfr_FR.UTF-8 UTF-8\n"
@@ -257,8 +263,8 @@ func TestSetupLocalesIsIdempotent(t *testing.T) {
 	}
 
 	calls = setupLocales(t, dir, params(true))
-	if strings.Join(calls, "|") != "apt-get install -y -q locales" {
-		t.Fatalf("re-run regenerated: %q", calls)
+	if len(calls) != 0 {
+		t.Fatalf("re-run installed or regenerated: %q", calls)
 	}
 	if b, _ := os.ReadFile(gen); string(b) != want {
 		t.Fatalf("re-run changed locale.gen: %q", b)

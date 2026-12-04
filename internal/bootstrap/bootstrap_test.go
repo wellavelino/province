@@ -75,7 +75,7 @@ func TestScriptShape(t *testing.T) {
 	for _, must := range []string{
 		`: "${TS_AUTHKEY?}"`,
 		"getent hosts deb.debian.org",
-		"apt-get install -y -q curl ca-certificates sudo openssh-server",
+		"apt_install curl ca-certificates sudo openssh-server",
 		"https://get.docker.com",
 		"https://tailscale.com/install.sh",
 		`FLAGS="--tun=userspace-networking"`,

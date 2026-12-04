@@ -15,6 +15,9 @@ export HOME=/root
 export DEBIAN_FRONTEND=noninteractive
 KEYFILE=/run/province.authkey
 LOCALE_GEN=/etc/locale.gen
+SSH_HOST_KEY=/etc/ssh/ssh_host_ed25519_key
+TAILSCALED_DEFAULTS=/etc/default/tailscaled
+APT_UPDATED=0
 # Seconds a joined guest (no key sent) waits for tailscaled, just
 # restarted, to report its address.
 TS_IP_WAIT=30
@@ -40,10 +43,37 @@ wait_network() {
   return 1
 }
 
+# apt_install installs the packages (one per argument) not installed yet,
+# so a guest from a pre-baked image skips apt entirely.
+apt_install() {
+  local -a missing=()
+  local p
+  for p in "$@"; do
+    if ! dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed'; then
+      missing+=("$p")
+    fi
+  done
+  if [ "${#missing[@]}" -eq 0 ]; then
+    return 0
+  fi
+  log "installing packages: ${missing[*]}"
+  if [ "$APT_UPDATED" = 0 ]; then
+    apt-get update -q
+    APT_UPDATED=1
+  fi
+  apt-get install -y -q "${missing[@]}"
+}
+
 install_base() {
-  log "installing base packages"
-  apt-get update -q
-  apt-get install -y -q curl ca-certificates sudo openssh-server
+  apt_install curl ca-certificates sudo openssh-server
+  # A pre-baked image ships without host keys, so every clone gets its own.
+  if [ ! -e "$SSH_HOST_KEY" ]; then
+    log "generating SSH host keys"
+    ssh-keygen -A
+    if systemctl is-active --quiet ssh; then
+      systemctl restart ssh
+    fi
+  fi
   if ! systemctl is-active --quiet ssh && ! systemctl is-active --quiet ssh.socket; then
     systemctl enable --now ssh
   fi
@@ -56,7 +86,7 @@ setup_locales() {
   if [ -z "$P_LOCALES" ]; then
     return 0
   fi
-  apt-get install -y -q locales
+  apt_install locales
   touch "$LOCALE_GEN"
   while IFS= read -r loc; do
     if [ -z "$loc" ]; then
@@ -98,13 +128,22 @@ setup_user() {
   chmod 0600 "$home/.ssh/authorized_keys"
 }
 
+docker_package() {
+  if ! command -v docker >/dev/null 2>&1; then
+    log "installing Docker"
+    curl -fsSL https://get.docker.com | sh
+  fi
+}
+
 install_docker() {
   if [ "$P_DOCKER" != 1 ]; then
     return 0
   fi
-  if ! command -v docker >/dev/null 2>&1; then
-    log "installing Docker"
-    curl -fsSL https://get.docker.com | sh
+  docker_package
+  # A pre-baked image may carry Docker disabled, so guests without
+  # --docker do not run it.
+  if ! systemctl is-active --quiet docker.service; then
+    systemctl enable --now docker.socket docker.service
   fi
   usermod -aG docker "$P_USER"
 }
@@ -114,15 +153,23 @@ install_tailscale() {
     log "installing Tailscale"
     curl -fsSL https://tailscale.com/install.sh | sh
   fi
+  local flags='FLAGS="--tun=userspace-networking"' changed=0
   if [ "$P_TUN" = userspace ]; then
-    if grep -q '^FLAGS=' /etc/default/tailscaled 2>/dev/null; then
-      sed -i 's|^FLAGS=.*|FLAGS="--tun=userspace-networking"|' /etc/default/tailscaled
-    else
-      printf 'FLAGS="--tun=userspace-networking"\n' >>/etc/default/tailscaled
+    if ! grep -qx "$flags" "$TAILSCALED_DEFAULTS" 2>/dev/null; then
+      changed=1
+      if grep -q '^FLAGS=' "$TAILSCALED_DEFAULTS" 2>/dev/null; then
+        sed -i "s|^FLAGS=.*|$flags|" "$TAILSCALED_DEFAULTS"
+      else
+        printf '%s\n' "$flags" >>"$TAILSCALED_DEFAULTS"
+      fi
     fi
   elif [ ! -c /dev/net/tun ]; then
     log "tailscale.tun is device but /dev/net/tun is missing in the container"
     return 1
+  fi
+  # A pre-baked image has tailscaled set up and running: leave it be.
+  if [ "$changed" = 0 ] && systemctl is-active --quiet tailscaled; then
+    return 0
   fi
   systemctl enable tailscaled
   systemctl restart tailscaled
