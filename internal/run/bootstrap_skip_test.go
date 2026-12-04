@@ -83,9 +83,9 @@ func TestAptUpdateRunsOnce(t *testing.T) {
 func TestInstallBaseGeneratesMissingHostKeys(t *testing.T) {
 	dir := t.TempDir()
 	writeLines(t, filepath.Join(dir, "installed"), "curl", "ca-certificates", "sudo", "openssh-server")
-	writeLines(t, filepath.Join(dir, "active"), "ssh")
 	calls := skipRun(t, dir, "install_base")
-	if strings.Join(calls, "|") != "ssh-keygen -A|systemctl restart ssh" {
+	// ssh failed at boot without keys and hit its start limit: clear it.
+	if strings.Join(calls, "|") != "ssh-keygen -A|systemctl reset-failed ssh.service|systemctl enable --now ssh" {
 		t.Fatalf("calls = %q", calls)
 	}
 }

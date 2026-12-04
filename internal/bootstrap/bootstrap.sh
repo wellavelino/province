@@ -70,6 +70,9 @@ install_base() {
   if [ ! -e "$SSH_HOST_KEY" ]; then
     log "generating SSH host keys"
     ssh-keygen -A
+    # Without keys, ssh failed at boot until systemd's start limit
+    # stopped it; clear that so it can start now.
+    systemctl reset-failed ssh.service 2>/dev/null || true
     if systemctl is-active --quiet ssh; then
       systemctl restart ssh
     fi
