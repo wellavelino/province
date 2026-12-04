@@ -494,7 +494,7 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 	// An Incus guest probes quietly: a booting VM fails many tries, and
 	// each would print the same error.
 	probe := func(ctx context.Context) error { return g.Exec(ctx, nil, nil, "true") }
-	if p, ok := g.(interface{ ping(context.Context) error }); ok {
+	if p, ok := g.(agentPinger); ok {
 		probe = p.ping
 	}
 	deadline := now().Add(timeout)
@@ -523,6 +523,9 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 		}
 	}
 }
+
+// agentPinger is a guest with a quiet agent probe (incusGuest).
+type agentPinger interface{ ping(context.Context) error }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)

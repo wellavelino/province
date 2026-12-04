@@ -70,3 +70,38 @@ func TestBakePayloadWithoutDocker(t *testing.T) {
 		t.Errorf("steps set locales without --locales:\n%s", steps)
 	}
 }
+
+// The image is published to the builder's remote, not the CLI's default.
+func TestBakePublishesToTheBuildersRemote(t *testing.T) {
+	dir := t.TempDir()
+	stub := `#!/usr/bin/env bash
+echo "incus $*" >>"$T/argv"
+case "$1" in
+exec) cat >/dev/null ;;
+info) exit 1 ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "incus-bake-image.sh", "--remote", "box", "--alias", "province/x")
+	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "T=" + dir}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	argv, _ := os.ReadFile(filepath.Join(dir, "argv"))
+	var publish string
+	for _, l := range strings.Split(string(argv), "\n") {
+		if strings.HasPrefix(l, "incus publish ") {
+			publish = l
+		}
+	}
+	f := strings.Fields(publish)
+	if len(f) < 4 || !strings.HasPrefix(f[2], "box:province-bake-") || f[3] != "box:" || !strings.Contains(publish, "--alias province/x --reuse") {
+		t.Fatalf("publish = %q\nall calls:\n%s", publish, argv)
+	}
+	if !strings.Contains(string(argv), "incus launch images:debian/13 box:province-bake-") || !strings.Contains(string(argv), "root,size=4GiB") {
+		t.Fatalf("launch:\n%s", argv)
+	}
+}

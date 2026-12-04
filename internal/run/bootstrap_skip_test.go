@@ -144,8 +144,8 @@ func TestInstallDockerOffDoesNothing(t *testing.T) {
 	}
 }
 
-// An image baked for userspace networking, used with tun: device, must
-// not keep running userspace.
+// A guest bootstrapped with userspace networking, re-bootstrapped after
+// the site switched to tun: device, must not keep running userspace.
 func TestInstallTailscaleDeviceDropsUserspaceFlags(t *testing.T) {
 	dir := t.TempDir()
 	writeLines(t, filepath.Join(dir, "tailscaled"), `PORT="41641"`, `FLAGS="--tun=userspace-networking"`)
@@ -154,7 +154,7 @@ func TestInstallTailscaleDeviceDropsUserspaceFlags(t *testing.T) {
 	if strings.Join(calls, "|") != "systemctl enable tailscaled|systemctl restart tailscaled" {
 		t.Fatalf("calls = %q", calls)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "tailscaled")); string(b) != "PORT=\"41641\"\n" {
+	if b, _ := os.ReadFile(filepath.Join(dir, "tailscaled")); string(b) != "PORT=\"41641\"\nFLAGS=\"\"\n" {
 		t.Fatalf("defaults = %q", b)
 	}
 }

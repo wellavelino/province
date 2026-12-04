@@ -5,14 +5,15 @@
 #
 #   incus-bake-image.sh [--remote local] [--project P] [--alias A]
 #                       [--base images:debian/13] [--docker]
-#                       [--locales "en_US.UTF-8 ..."] [--tun userspace|device]
+#                       [--locales "en_US.UTF-8 ..."]
 #                       [--disk GiB] [--print-payload]
 #
 # It launches a builder VM, runs the real bootstrap script's install
 # functions in it (no auth key, no user, no tailnet join), seals it (no
 # SSH host keys, empty machine-id, no Tailscale state, no apt lists),
 # publishes it as --alias (replacing an image with that alias) and
-# deletes the builder. --tun must match the site's tailscale.tun.
+# deletes the builder. Tailscale is set up for userspace networking, the
+# only mode province allows in a VM.
 # --disk (GiB, default 4) is the image's disk size: an env from it needs
 # at least that much --disk, so keep it small; the guest grows into a
 # larger disk at boot.
@@ -26,7 +27,7 @@
 set -euo pipefail
 
 remote=local project="" alias=province/debian-13 base=images:debian/13
-docker=0 locales="" tun=userspace disk=4 print=0
+docker=0 locales="" disk=4 print=0
 here=$(cd "$(dirname "$0")" && pwd)
 src="$here/../internal/bootstrap/bootstrap.sh"
 
@@ -43,14 +44,12 @@ while [ $# -gt 0 ]; do
   --base) base=$2; shift 2 ;;
   --docker) docker=1; shift ;;
   --locales) locales=$2; shift 2 ;;
-  --tun) tun=$2; shift 2 ;;
   --disk) disk=$2; shift 2 ;;
   --print-payload) print=1; shift ;;
   -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
   *) die "unknown argument: $1" ;;
   esac
 done
-case "$tun" in userspace | device) ;; *) die "--tun is userspace or device" ;; esac
 
 payload() {
   local script mainline='main "$@" </dev/null'
@@ -58,7 +57,7 @@ payload() {
   [ "${script##*$'\n'}" = "$mainline" ] || die "$src no longer ends with its main line"
   printf '%s\n' "${script%"$mainline"}"
   echo "# province bake steps"
-  printf 'P_TUN=%q\n' "$tun"
+  echo 'P_TUN=userspace'
   printf 'P_LOCALES=%q\n' "$(tr ' ' '\n' <<<"$locales" | sed '/^$/d')"
   # The steps run in a function with stdin closed: a step that read stdin
   # would otherwise eat the rest of this payload, the seal included.

@@ -28,7 +28,9 @@
 # BENCH_SANDBOX names the container (default province-bench). The machine
 # needs the vhost_vsock module for the Incus VM agent; `up` loads it with
 # sudo -n when it is missing. --memory caps the container so a bench
-# cannot starve other workloads on the machine.
+# cannot starve other workloads on the machine. Run one sandbox per
+# Tailscale API key at a time: `down` deletes every node named like a
+# bench run's.
 set -euo pipefail
 
 name=${BENCH_SANDBOX:-province-bench}
