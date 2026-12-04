@@ -491,13 +491,19 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 	if now == nil {
 		now = time.Now
 	}
+	// An Incus guest probes quietly: a booting VM fails many tries, and
+	// each would print the same error.
+	probe := func(ctx context.Context) error { return g.Exec(ctx, nil, nil, "true") }
+	if p, ok := g.(interface{ ping(context.Context) error }); ok {
+		probe = p.ping
+	}
 	deadline := now().Add(timeout)
 	m.logf("waiting for the guest agent in %s (%s)", md.Name, md.guestRef(h))
 	// No exec starts at or after the deadline, and each one may run only
 	// for the time left, so the wait ends within timeout.
 	for {
 		execCtx, cancel := context.WithTimeout(ctx, deadline.Sub(now()))
-		err := g.Exec(execCtx, nil, nil, "true")
+		err := probe(execCtx)
 		cancel()
 		if err == nil {
 			return nil

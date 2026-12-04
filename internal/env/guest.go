@@ -50,6 +50,9 @@ func (g incusGuest) Exec(ctx context.Context, stdin io.Reader, stdout io.Writer,
 	return g.c.Exec(ctx, g.name, stdin, stdout, argv...)
 }
 
+// ping is the quiet agent probe (see waitAgent).
+func (g incusGuest) ping(ctx context.Context) error { return g.c.Ping(ctx, g.name) }
+
 func (g incusGuest) Status(ctx context.Context) (string, error) {
 	list, err := g.c.Instances(ctx)
 	if err != nil {

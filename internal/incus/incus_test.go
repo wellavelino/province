@@ -96,3 +96,22 @@ func TestServerAndNetwork(t *testing.T) {
 		t.Fatalf("network = %+v, %v", n, err)
 	}
 }
+
+// Ping is the agent probe: a VM that is still booting fails it many
+// times, so its stderr stays out of the log and only reaches the error.
+func TestPingKeepsStderrOutOfTheLog(t *testing.T) {
+	f := &runtest.Fake{T: t}
+	f.On([]string{"incus"}, runtest.Response{Code: 1, Stderr: "Error: VM agent isn't currently running"})
+	var log strings.Builder
+	err := (&CLI{Runner: f, Remote: "box", Project: "dev", Log: &log}).Ping(context.Background(), "api")
+	if err == nil || errs.GuestOutput(err) != "Error: VM agent isn't currently running" {
+		t.Fatalf("err = %v", err)
+	}
+	if log.Len() != 0 {
+		t.Fatalf("log = %q", log.String())
+	}
+	want := []string{"incus", "--project", "dev", "exec", "box:api", "-T", "--", "true"}
+	if got := f.Calls()[0].Argv; !slices.Equal(got, want) {
+		t.Fatalf("argv = %q", got)
+	}
+}

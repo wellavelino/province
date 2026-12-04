@@ -276,3 +276,25 @@ func TestIncusIdentifyByRecordedKind(t *testing.T) {
 		}
 	}
 }
+
+// pingGuest answers the quiet probe; its Exec must not be used for it.
+type pingGuest struct {
+	guest
+	pings int
+}
+
+func (g *pingGuest) ping(context.Context) error { g.pings++; return nil }
+
+func (g *pingGuest) Exec(context.Context, io.Reader, io.Writer, ...string) error {
+	return errors.New("waitAgent used Exec, not the quiet ping")
+}
+
+func TestWaitAgentUsesTheQuietPing(t *testing.T) {
+	r := newRig(t)
+	withSleeps(t, r)
+	r.m.AgentTimeout = time.Second
+	g := &pingGuest{}
+	if err := r.m.waitAgent(ctx, g, &Metadata{Name: "api"}, config.Host{Remote: "box"}); err != nil || g.pings != 1 {
+		t.Fatalf("err = %v, pings = %d", err, g.pings)
+	}
+}
