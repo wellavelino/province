@@ -37,7 +37,7 @@ scripts/bench-sandbox.sh push ./province                 # static builds: CGO_EN
 scripts/bench-sandbox.sh push "$(command -v tofu)" tofu
 scripts/bench-sandbox.sh run --runs 5 --ram 1024 --label base --out /root/out/base.jsonl
 scripts/bench-sandbox.sh fetch ./results
-scripts/bench-sandbox.sh down                            # removes the container and leftover bench-* tailnet nodes
+scripts/bench-sandbox.sh down                            # removes the container and its runs' leftover tailnet nodes
 ```
 
 Keys reach the container on stdin, never on a command line. Push two builds under different names (`push ./province-new province-new`) and alternate them run by run (`--runs 1` in a loop), so drift on the host hits both alike.
@@ -91,7 +91,7 @@ What it shows:
 
 - **Bootstrap: 18 s to 2-3 s** with the baked image. What is left: the joined probe, SSH host keys for the clone (about 1 s) and `tailscale up` (about 2.5 s).
 - **Host RAM: 900 to about 505 MiB per idle VM.** Most of the old RSS was guest page cache filled by apt and the installers (463 MiB, now 149 MiB): the guest touched that memory once, and the host keeps it (see memory return, below).
-- **tofu_apply goes up, 7 to 9-14 s** (runs from 5.8 to 27.5 s, with no first-run pattern). The cause is not established: the images are about the same size (367 against 348 MiB compressed), and the sandbox uses Incus' `dir` storage pool, which copies a full disk per instance; other pool drivers (ZFS, btrfs, LVM) clone the image instead and may not show it. Total still drops by about 10 s.
+- **No established change in `tofu_apply`.** Its median here went from 7 to 9-14 s, but the runs range from 4.3 to 27.5 s in every build, and a later session (below) shows it bimodal, about 4-7 s or 12-15 s, from either image. Total drops by about 10 s either way.
 - **250 ms polling is within noise** here: `prepare` is the guest's boot (8-12 s by `systemd-analyze`), and the 2 s poll could cost 2 s at most. It stays, since it can only help, and the probe is now quiet (no "VM agent isn't currently running" line per try).
 - A later session at the final commit, 4 runs each, alternated: the baked image gave a total of 20.9 s (20.4-28.9), bootstrap 2.7 s, host RSS 509 MiB. The same image published with `--compression none` made no difference. In both, `tofu_apply` was bimodal, about 4-7 s or 12-15 s, so most of the `tofu_apply` gap above is likely noise in this nested setup.
 - B matches A: on a stock image the new bootstrap does the same work.

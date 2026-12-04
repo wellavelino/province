@@ -85,7 +85,7 @@ exit 0
 	if err := os.WriteFile(filepath.Join(dir, "incus"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("bash", "incus-bake-image.sh", "--remote", "box", "--alias", "province/x")
+	cmd := exec.Command("bash", "incus-bake-image.sh", "--remote", "box", "--project", "p1", "--alias", "province/x")
 	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "T=" + dir}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -98,10 +98,11 @@ exit 0
 		}
 	}
 	f := strings.Fields(publish)
-	if len(f) < 4 || !strings.HasPrefix(f[2], "box:province-bake-") || f[3] != "box:" || !strings.Contains(publish, "--alias province/x --reuse") {
+	if len(f) < 4 || !strings.HasPrefix(f[2], "box:province-bake-") || f[3] != "box:" || !strings.Contains(publish, "--project p1 --alias province/x --reuse") {
 		t.Fatalf("publish = %q\nall calls:\n%s", publish, argv)
 	}
-	if !strings.Contains(string(argv), "incus launch images:debian/13 box:province-bake-") || !strings.Contains(string(argv), "root,size=4GiB") {
+	launch := strings.Contains(string(argv), "incus launch images:debian/13 box:province-bake-")
+	if !launch || !strings.Contains(string(argv), "--vm --project p1") || !strings.Contains(string(argv), "root,size=4GiB") {
 		t.Fatalf("launch:\n%s", argv)
 	}
 }

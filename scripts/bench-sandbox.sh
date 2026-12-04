@@ -21,16 +21,14 @@
 #   bench-sandbox.sh fetch DIR
 #       Copy /root/out from the container to DIR.
 #   bench-sandbox.sh down
-#       Delete leftover bench-<pid>-<run>-<ram> tailnet nodes (with
-#       TS_API_KEY), then
+#       Delete leftover tailnet nodes of this sandbox's runs (the names
+#       in /root/out/*.names; needs TS_API_KEY), then
 #       remove the container.
 #
 # BENCH_SANDBOX names the container (default province-bench). The machine
 # needs the vhost_vsock module for the Incus VM agent; `up` loads it with
 # sudo -n when it is missing. --memory caps the container so a bench
-# cannot starve other workloads on the machine. Run one sandbox per
-# Tailscale API key at a time: `down` deletes every node named like a
-# bench run's.
+# cannot starve other workloads on the machine.
 set -euo pipefail
 
 name=${BENCH_SANDBOX:-province-bench}
@@ -106,7 +104,9 @@ down() {
       set -a; [ -f /root/ts.env ] && . /root/ts.env; set +a
       [ -n "${TS_API_KEY:-}" ] || exit 0
       api() { printf "header = \"Authorization: Bearer %s\"\n" "$TS_API_KEY" | curl -sS --max-time 20 -K - -X "$1" "https://api.tailscale.com/api/v2/$2"; }
-      for id in $(api GET tailnet/-/devices | jq -r ".devices[]? | select((.hostname // .name) | test(\"^bench-[0-9]+-[0-9]+-[0-9]+$\")) | .id"); do
+      names=$(cat /root/out/*.names 2>/dev/null | jq -Rsc "split(\"\n\") | map(select(. != \"\"))")
+      [ "$names" != "[]" ] || exit 0
+      for id in $(api GET tailnet/-/devices | jq -r --argjson names "$names" ".devices[]? | select((.hostname // .name) as \$h | \$names | index(\$h)) | .id"); do
         echo "bench-sandbox: deleting leftover tailnet node $id" >&2
         api DELETE "device/$id" >/dev/null
       done' || echo "bench-sandbox: could not check the tailnet for leftover nodes" >&2

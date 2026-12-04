@@ -113,6 +113,12 @@ func jsonLines(t *testing.T, path string) []map[string]any {
 	return out
 }
 
+func readNames(t *testing.T, out string) []string {
+	t.Helper()
+	b, _ := os.ReadFile(strings.TrimSuffix(out, ".jsonl") + ".names")
+	return strings.Fields(string(b))
+}
+
 const secret = "tskey-auth-SECRETVALUE"
 
 func TestBenchOneLinePerRun(t *testing.T) {
@@ -167,6 +173,9 @@ func TestBenchOneLinePerRun(t *testing.T) {
 	}
 	if n := strings.Count(string(argv), "province env destroy"); n != 4 {
 		t.Errorf("%d destroys, want 4", n)
+	}
+	if names := readNames(t, out); len(names) != 4 || !strings.HasPrefix(names[0], "bench-") {
+		t.Errorf("names file = %q, want the 4 env names", names)
 	}
 	if !strings.Contains(string(argv), "--ram 2048") || !strings.Contains(string(argv), "--apply --json") {
 		t.Errorf("create args:\n%s", argv)
