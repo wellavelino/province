@@ -28,7 +28,8 @@
 # BENCH_SANDBOX names the container (default province-bench). The machine
 # needs the vhost_vsock module for the Incus VM agent; `up` loads it with
 # sudo -n when it is missing. --memory caps the container so a bench
-# cannot starve other workloads on the machine.
+# cannot starve other workloads on the machine. Env names are unique
+# within one sandbox only: run one sandbox per tailnet at a time.
 set -euo pipefail
 
 name=${BENCH_SANDBOX:-province-bench}
@@ -88,7 +89,7 @@ push() {
 
 run() {
   docker cp "$here/bench-incus.sh" "$name:/root/bench-incus.sh"
-  sbx bash -c 'set -a; [ -f /root/ts.env ] && . /root/ts.env; set +a; cd /root && exec bash bench-incus.sh "$@"' bench "$@"
+  sbx bash -c 'set -a; [ -f /root/ts.env ] && . /root/ts.env; set +a; export BENCH_NAMES=/root/out/bench.names; cd /root && exec bash bench-incus.sh "$@"' bench "$@"
 }
 
 fetch() {

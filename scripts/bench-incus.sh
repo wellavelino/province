@@ -26,8 +26,8 @@
 # tag, default tag:dev) and incus, jq, ssh-keygen, curl. With TS_API_KEY,
 # destroy removes the tailnet nodes and the exit trap deletes any bench
 # node a failed run left behind. Keys are read from the environment and
-# never put on a command line. Each env name is appended to FILE.names
-# next to --out. Province's stderr, one timestamped line per
+# never put on a command line. Each env name is appended to $BENCH_NAMES,
+# default FILE.names next to --out. Province's stderr, one timestamped line per
 # line, goes to FILE.log next to --out: it may name tailnet addresses, so
 # keep it out of the repo.
 set -euo pipefail
@@ -198,7 +198,7 @@ bench_one() { # RUN RAM
   fi
   cached=$(incus image list local: --format json | jq '[.[] | select(.cached)] | length')
   created+=("$n")
-  echo "$n" >>"${out%.jsonl}.names" # for bench-sandbox.sh down
+  echo "$n" >>"${BENCH_NAMES:-${out%.jsonl}.names}" # for bench-sandbox.sh down
   echo "bench-incus: $label run $i ram $ram: creating $n" >&2
   local started
   started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
