@@ -50,7 +50,7 @@ Keys reach the container on stdin, never on a command line. Push two builds unde
 
 ## Baseline
 
-Measured 2026-12-03 and 2026-12-04 on one development machine: Debian 13, nested KVM, 12 vCPUs, 15 GiB RAM; Incus 6.0.4 with nftables inside the throwaway container; `images:debian/13`; 1 vCPU, 8 GiB disk, an untrusted isolated host.
+Measured 2026-12-03 and 2026-12-04 on one development machine: Debian 13, nested KVM, 12 vCPUs, 15 GiB RAM; Incus 6.0.4 with nftables and the `dir` storage pool (`incus admin init --minimal`) inside the throwaway container; `images:debian/13`; 1 vCPU, 8 GiB disk, an untrusted isolated host.
 
 2026-12-03, an earlier version of the same bench:
 
@@ -91,8 +91,9 @@ What it shows:
 
 - **Bootstrap: 18 s to 2-3 s** with the baked image. What is left: the joined probe, SSH host keys for the clone (about 1 s) and `tailscale up` (about 2.5 s).
 - **Host RAM: 900 to about 505 MiB per idle VM.** Most of the old RSS was guest page cache filled by apt and the installers (463 MiB, now 149 MiB): the guest touched that memory once, and the host keeps it (see memory return, below).
-- **tofu_apply goes up, 7 to 9-14 s.** Creating the VM's disk from the baked image costs more than from the stock image, and the first create from a newly baked image is the slowest. Total still drops by about 10 s.
+- **tofu_apply goes up, 7 to 9-14 s** (runs from 5.8 to 27.5 s, with no first-run pattern). The cause is not established: the images are about the same size (367 against 348 MiB compressed), and the sandbox uses Incus' `dir` storage pool, which copies a full disk per instance; other pool drivers (ZFS, btrfs, LVM) clone the image instead and may not show it. Total still drops by about 10 s.
 - **250 ms polling is within noise** here: `prepare` is the guest's boot (8-12 s by `systemd-analyze`), and the 2 s poll could cost 2 s at most. It stays, since it can only help, and the probe is now quiet (no "VM agent isn't currently running" line per try).
+- A later session at the final commit, 4 runs each, alternated: the baked image gave a total of 20.9 s (20.4-28.9), bootstrap 2.7 s, host RSS 509 MiB. The same image published with `--compression none` made no difference. In both, `tofu_apply` was bimodal, about 4-7 s or 12-15 s, so most of the `tofu_apply` gap above is likely noise in this nested setup.
 - B matches A: on a stock image the new bootstrap does the same work.
 
 ### With Docker

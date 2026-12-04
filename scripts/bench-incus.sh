@@ -101,13 +101,13 @@ prefix="bench-$$"
 created=() # env names, for the exit trap
 failed=0
 
-# shellcheck disable=SC2329 # called from cleanup, which the EXIT trap runs
+# shellcheck disable=SC2317,SC2329 # called from cleanup, which the EXIT trap runs
 api() { # METHOD PATH: Tailscale API call, the key on curl's stdin
   printf 'header = "Authorization: Bearer %s"\n' "$TS_API_KEY" |
     curl -sS --max-time 20 -K - -X "$1" "https://api.tailscale.com/api/v2/$2"
 }
 
-# shellcheck disable=SC2329 # run by the EXIT trap
+# shellcheck disable=SC2317,SC2329 # run by the EXIT trap
 cleanup() {
   set +e
   local n id

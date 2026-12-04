@@ -47,7 +47,7 @@ free-page-reporting = \"on\"") ;;
 esac
 
 vm=""
-# shellcheck disable=SC2329 # run by the EXIT trap
+# shellcheck disable=SC2317,SC2329 # run by the EXIT trap
 cleanup() { [ -z "$vm" ] || incus delete --force "local:$vm" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
