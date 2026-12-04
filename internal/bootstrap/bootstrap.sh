@@ -17,6 +17,7 @@ KEYFILE=/run/province.authkey
 LOCALE_GEN=/etc/locale.gen
 SSH_HOST_KEY=/etc/ssh/ssh_host_ed25519_key
 TAILSCALED_DEFAULTS=/etc/default/tailscaled
+TUN_DEV=/dev/net/tun
 APT_UPDATED=0
 # Seconds a joined guest (no key sent) waits for tailscaled, just
 # restarted, to report its address.
@@ -166,9 +167,13 @@ install_tailscale() {
         printf '%s\n' "$flags" >>"$TAILSCALED_DEFAULTS"
       fi
     fi
-  elif [ ! -c /dev/net/tun ]; then
+  elif [ ! -c "$TUN_DEV" ]; then
     log "tailscale.tun is device but /dev/net/tun is missing in the container"
     return 1
+  elif grep -qx "$flags" "$TAILSCALED_DEFAULTS" 2>/dev/null; then
+    # An image baked for userspace networking: use the device.
+    changed=1
+    sed -i "\|^$flags\$|d" "$TAILSCALED_DEFAULTS"
   fi
   # A pre-baked image has tailscaled set up and running: leave it be.
   if [ "$changed" = 0 ] && systemctl is-active --quiet tailscaled; then

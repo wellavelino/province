@@ -60,6 +60,9 @@ payload() {
   echo "# province bake steps"
   printf 'P_TUN=%q\n' "$tun"
   printf 'P_LOCALES=%q\n' "$(tr ' ' '\n' <<<"$locales" | sed '/^$/d')"
+  # The steps run in a function with stdin closed: a step that read stdin
+  # would otherwise eat the rest of this payload, the seal included.
+  echo "bake() {"
   cat <<'STEPS'
 wait_network
 install_base
@@ -90,6 +93,8 @@ journalctl --vacuum-time=1s >/dev/null 2>&1 || true
 fstrim -a >/dev/null 2>&1 || true
 sync
 STEPS
+  echo "}"
+  echo "bake </dev/null"
 }
 
 if [ "$print" = 1 ]; then
@@ -122,5 +127,5 @@ done
 payload | incus exec "$remote:$builder" "${p[@]}" -- bash -s
 incus stop "$remote:$builder" "${p[@]}"
 echo "incus-bake-image: publishing $remote:$alias" >&2
-incus publish "$remote:$builder" "${p[@]}" --alias "$alias" --reuse -q
+incus publish "$remote:$builder" "$remote:" "${p[@]}" --alias "$alias" --reuse -q
 incus image info "$remote:$alias" "${p[@]}" | awk '/^Fingerprint|^Size/'

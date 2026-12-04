@@ -143,9 +143,9 @@ What the script does, so you can do it by hand without the repo:
 1. `incus launch images:debian/13 box:province-bake --vm -d root,size=4GiB` and wait until `incus exec` answers.
 2. Run the install functions of `internal/bootstrap/bootstrap.sh` in it (`wait_network`, `install_base`, `setup_locales`, `install_tailscale`, and for Docker `docker_package`, then `systemctl disable --now docker.service docker.socket containerd.service`), with `P_TUN=userspace`. No auth key, no user, no tailnet join.
 3. Seal it: stop `tailscaled` and empty `/var/lib/tailscale`, `apt-get clean`, remove `/var/lib/apt/lists/*` and `/etc/ssh/ssh_host_*`, empty `/etc/machine-id`, vacuum the journal, `fstrim -a`. Each clone then gets its own machine-id (and so its own DHCP identity), SSH host keys and Tailscale node.
-4. `incus stop`, `incus publish box:province-bake --alias province/debian-13 --reuse`, `incus delete box:province-bake`.
+4. `incus stop`, `incus publish box:province-bake box: --alias province/debian-13 --reuse`, `incus delete box:province-bake`.
 
-With `--docker`, Docker is in the image but disabled: an env created with `--docker` enables it, and one without does not run it. With `--locales`, bake the locales your site's `locales` lists, or bootstrap still installs them.
+Pass `--tun` to match the site's `tailscale.tun` (`userspace`, the default, and the only choice for VMs and untrusted hosts); bootstrap corrects a mismatch, at the cost of a `tailscaled` restart. With `--docker`, Docker is in the image but disabled: an env created with `--docker` enables it, and one without does not run it. With `--locales`, bake the locales your site's `locales` lists, or bootstrap still installs them.
 
 The image is a cache, not the source of truth: bootstrap still runs on every create and installs what is missing, so a stale image costs time, not correctness. It does not refresh itself the way `images:debian/13` does, so rebake it on a schedule (weekly, say) to pick up security updates. If the host uses a project, pass it with `--project`, so the image is published where the host's envs are created.
 

@@ -21,7 +21,8 @@
 #   bench-sandbox.sh fetch DIR
 #       Copy /root/out from the container to DIR.
 #   bench-sandbox.sh down
-#       Delete leftover bench-* tailnet nodes (with TS_API_KEY), then
+#       Delete leftover bench-<pid>-<run>-<ram> tailnet nodes (with
+#       TS_API_KEY), then
 #       remove the container.
 #
 # BENCH_SANDBOX names the container (default province-bench). The machine
@@ -60,9 +61,12 @@ up() {
     -v /lib/modules:/lib/modules:ro debian:trixie sleep infinity >/dev/null
   if [ "$secrets" = 1 ]; then
     # Only the known lines, so a stray line cannot become shell code.
-    grep -E '^(TS_AUTHKEY|TS_API_KEY|TS_TAG)=[A-Za-z0-9:_-]*$' |
+    { grep -E '^(TS_AUTHKEY|TS_API_KEY|TS_TAG)=[A-Za-z0-9:_-]*$' || true; } |
       sbx sh -c 'umask 077; cat >/root/ts.env'
-    sbx grep -q '^TS_AUTHKEY=.' /root/ts.env || die "no TS_AUTHKEY line on stdin"
+    if ! sbx grep -q '^TS_AUTHKEY=.' /root/ts.env; then
+      docker rm -f "$name" >/dev/null
+      die "no TS_AUTHKEY=... line on stdin (keys may hold letters, digits, : _ -)"
+    fi
   fi
   echo "bench-sandbox: installing Incus and QEMU in $name" >&2
   # netbase: nft resolves ipv6-icmp through /etc/protocols.
@@ -100,7 +104,7 @@ down() {
       set -a; [ -f /root/ts.env ] && . /root/ts.env; set +a
       [ -n "${TS_API_KEY:-}" ] || exit 0
       api() { printf "header = \"Authorization: Bearer %s\"\n" "$TS_API_KEY" | curl -sS --max-time 20 -K - -X "$1" "https://api.tailscale.com/api/v2/$2"; }
-      for id in $(api GET tailnet/-/devices | jq -r ".devices[]? | select((.hostname // .name) | startswith(\"bench-\")) | .id"); do
+      for id in $(api GET tailnet/-/devices | jq -r ".devices[]? | select((.hostname // .name) | test(\"^bench-[0-9]+-[0-9]+-[0-9]+$\")) | .id"); do
         echo "bench-sandbox: deleting leftover tailnet node $id" >&2
         api DELETE "device/$id" >/dev/null
       done' || echo "bench-sandbox: could not check the tailnet for leftover nodes" >&2

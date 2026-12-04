@@ -53,7 +53,7 @@ trap cleanup EXIT
 
 rss() {
   ps -eo rss=,args= | awk -v n="$vm" '
-    /qemu/ { for (i = 2; i < NF; i++) if ($i == "-name") { split($(i + 1), a, ","); if (a[1] == n) { print int($1 / 1024); exit } } }'
+    /qemu/ { for (i = 2; i < NF; i++) if ($i == "-name") { split($(i + 1), a, ","); if (a[1] == n && !done) { print int($1 / 1024); done = 1 } } }'
 }
 g() { incus exec "local:$vm" -- "$@"; }
 
@@ -68,8 +68,9 @@ sample() {
   echo "${json%,}}"
 }
 
-marks=(10 30 60)
-[ "$watch" -gt 60 ] && marks+=("$watch")
+marks=()
+for m in 10 30 60; do [ "$m" -lt "$watch" ] && marks+=("$m"); done
+marks+=("$watch")
 
 for ((i = 1; i <= runs; i++)); do
   vm="memb-$$-$i"

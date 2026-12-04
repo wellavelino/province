@@ -182,7 +182,7 @@ boot_json() {
 # qemu_rss NAME: host RSS in MiB of the QEMU process running instance NAME.
 qemu_rss() {
   ps -eo rss=,args= | awk -v n="$1" '
-    /qemu/ { for (i = 2; i < NF; i++) if ($i == "-name") { split($(i + 1), a, ","); if (a[1] == n) { print int($1 / 1024); exit } } }'
+    /qemu/ { for (i = 2; i < NF; i++) if ($i == "-name") { split($(i + 1), a, ","); if (a[1] == n && !done) { print int($1 / 1024); done = 1 } } }'
 }
 
 bench_one() { # RUN RAM

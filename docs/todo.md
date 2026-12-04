@@ -117,7 +117,7 @@ Goal: a create that only claims a running VM. With a baked image, boot (`prepare
 - **Sizing.** A pooled VM has fixed `--cpu`/`--ram`/`--disk`. A claim with other sizes either falls back to a normal create, or resizes live: CPU hotplug, a memory change through the balloon (which ties to the free page reporting results) and a disk grow.
 - **Refill.** No daemon: a `province pool fill` run from cron or a systemd timer, like `env gc`.
 - **Reuse.** A VM never goes back to the pool: a claimed VM ran untrusted code.
-- **Idle cost.** Each pooled VM holds its idle host RSS (about 0.9 GiB today), so N pooled VMs cost N times that before any agent runs.
+- **Idle cost.** Each pooled VM holds its idle host RSS (about 0.9 GiB from the stock image, about 0.5 GiB from a baked one), so N pooled VMs cost N times that before any agent runs.
 - **The rule.** A pool is Incus-only and is state province has to manage outside an env. That breaks "same on every backend" above, so it needs a concrete need first: many short agent runs where boot time dominates.
 
 ## Not building, for now

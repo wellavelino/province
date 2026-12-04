@@ -13,6 +13,7 @@ import (
 // $T/calls; `systemctl is-active` succeeds for units listed in $T/active.
 const skipStubs = `SSH_HOST_KEY=$T/ssh_host_ed25519_key
 TAILSCALED_DEFAULTS=$T/tailscaled
+TUN_DEV=/dev/null
 dpkg-query() { grep -qx "${*: -1}" "$T/installed" 2>/dev/null && printf 'install ok installed'; }
 apt-get() { printf 'apt-get %s\n' "$*" >>"$T/calls"; }
 ssh-keygen() { printf 'ssh-keygen %s\n' "$*" >>"$T/calls"; }
@@ -140,5 +141,20 @@ func TestInstallDockerEnablesABakedDocker(t *testing.T) {
 func TestInstallDockerOffDoesNothing(t *testing.T) {
 	if calls := skipRun(t, t.TempDir(), "P_DOCKER=0; install_docker"); len(calls) != 0 {
 		t.Fatalf("calls = %q", calls)
+	}
+}
+
+// An image baked for userspace networking, used with tun: device, must
+// not keep running userspace.
+func TestInstallTailscaleDeviceDropsUserspaceFlags(t *testing.T) {
+	dir := t.TempDir()
+	writeLines(t, filepath.Join(dir, "tailscaled"), `PORT="41641"`, `FLAGS="--tun=userspace-networking"`)
+	writeLines(t, filepath.Join(dir, "active"), "tailscaled")
+	calls := skipRun(t, dir, "tailscale() { :; }; P_TUN=device; install_tailscale")
+	if strings.Join(calls, "|") != "systemctl enable tailscaled|systemctl restart tailscaled" {
+		t.Fatalf("calls = %q", calls)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "tailscaled")); string(b) != "PORT=\"41641\"\n" {
+		t.Fatalf("defaults = %q", b)
 	}
 }

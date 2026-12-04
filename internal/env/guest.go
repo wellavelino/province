@@ -50,6 +50,9 @@ func (g incusGuest) Exec(ctx context.Context, stdin io.Reader, stdout io.Writer,
 	return g.c.Exec(ctx, g.name, stdin, stdout, argv...)
 }
 
+// incusGuest probes the agent quietly; waitAgent finds ping by this interface.
+var _ interface{ ping(context.Context) error } = incusGuest{}
+
 // ping is the quiet agent probe (see waitAgent).
 func (g incusGuest) ping(ctx context.Context) error { return g.c.Ping(ctx, g.name) }
 
