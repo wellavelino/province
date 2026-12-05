@@ -59,12 +59,13 @@ func (c *Config) Validate() error {
 	if len(c.SSHPublicKeys) == 0 {
 		add("ssh_public_keys needs at least one public key file")
 	}
-	if !strings.HasPrefix(c.Tailscale.Tag, "tag:") {
+	if !tagRE.MatchString(c.Tailscale.Tag) {
 		add("tailscale.tag must look like tag:<name>, got %q", c.Tailscale.Tag)
 	}
 	if c.Tailscale.Tun != TunUserspace && c.Tailscale.Tun != TunDevice {
 		add("tailscale.tun must be %s or %s, got %q", TunUserspace, TunDevice, c.Tailscale.Tun)
 	}
+	c.validateUntrusted(add)
 	if len(c.ProxmoxHosts()) > 0 && (c.Defaults.Storage == "" || c.Defaults.Bridge == "" || c.Defaults.Template == "") {
 		add("defaults.storage, defaults.bridge and defaults.template are required for Proxmox hosts")
 	}
@@ -121,6 +122,9 @@ func validateProxmoxHost(h Host, where string, add func(string, ...any)) {
 	if h.Isolated {
 		add("%s: isolated is not supported on proxmox hosts yet (only on incus hosts)", where)
 	}
+	if h.Untrusted {
+		add("%s: untrusted is not supported on proxmox hosts yet (only on incus hosts, which can create isolated VMs)", where)
+	}
 }
 
 func validateIncusHost(h Host, where string, add func(string, ...any)) {
@@ -131,6 +135,9 @@ func validateIncusHost(h Host, where string, add func(string, ...any)) {
 		if v != "" && !incusNameRE.MatchString(v) {
 			add("%s: %s %q is not a valid Incus name", where, k, v)
 		}
+	}
+	if h.Untrusted && !h.Isolated {
+		add("%s: untrusted needs isolated: true (and network), so its envs cannot reach the LAN", where)
 	}
 	if h.Isolated && h.Network == "" {
 		add("%s: isolated needs network: the Incus bridge network eth0 is attached to (e.g. incusbr0), so the ACL can be set on that NIC", where)
@@ -180,6 +187,52 @@ func (c *Config) validateRecipes(add func(string, ...any)) {
 	if d := c.Defaults.Recipe; d != "" && d != RecipeNone {
 		if _, ok := c.Recipes[d]; !ok {
 			add("defaults.recipe %q is not in recipes", d)
+		}
+	}
+}
+
+// tagRE is one tailnet tag; a comma list would advertise several.
+var tagRE = regexp.MustCompile(`^tag:[A-Za-z0-9][A-Za-z0-9-]*$`)
+
+// validateUntrusted checks what holds across hosts for untrusted ones:
+// their tag, max_ttl, and that their envs can be VMs.
+func (c *Config) validateUntrusted(add func(string, ...any)) {
+	tags := map[string][]string{} // effective tag -> host names
+	var untrusted []Host
+	for i, h := range c.Hosts {
+		where := fmt.Sprintf("hosts[%d]", i)
+		if h.Tag != "" && !tagRE.MatchString(h.Tag) {
+			add("%s: tag must look like tag:<name>, got %q", where, h.Tag)
+		}
+		if h.MaxTTL != "" {
+			if !h.Untrusted {
+				add("%s: max_ttl is for untrusted hosts", where)
+			} else if _, err := ParseTTL(h.MaxTTL); err != nil {
+				add("%s: max_ttl: %v", where, err)
+			}
+		}
+		tags[c.TagFor(h)] = append(tags[c.TagFor(h)], h.Name)
+		if h.Untrusted {
+			untrusted = append(untrusted, h)
+		}
+	}
+	if len(untrusted) > 0 && c.Tailscale.Tun == TunDevice {
+		add("tailscale.tun: device passes the host's /dev/net/tun into containers, but untrusted hosts only create VMs: use tun: userspace (the default)")
+	}
+	trusted := len(untrusted) < len(c.Hosts)
+	for _, h := range untrusted {
+		if !trusted {
+			break // an untrusted-only site: the site tag is theirs
+		}
+		tag := c.TagFor(h)
+		shared := h.Tag == "" || h.Tag == c.Tailscale.Tag
+		for _, other := range tags[tag] {
+			if o, _ := c.HostByName(other); other != h.Name && !o.Untrusted {
+				shared = true
+			}
+		}
+		if shared {
+			add("untrusted host %s needs a tag of its own (tag: on the host, not tailscale.tag %s nor a trusted host's), one the tailnet policy grants nothing and no funnel", h.Name, c.Tailscale.Tag)
 		}
 	}
 }

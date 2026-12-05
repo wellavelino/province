@@ -25,6 +25,8 @@ work=$(mktemp -d)
 base="ci-${GITHUB_RUN_ID:-$$}-${GITHUB_RUN_ATTEMPT:-0}"
 c="$base-c" # isolated ACL names are province-<env>: keep under 55 chars
 v="$base-v"
+u="$base-u"
+w="$base-w" # the untrusted VM created end to end, in its own state dir
 province="$work/province"
 envs=()     # every env this run planned or created, for cleanup
 listener="" # pid of the LAN stand-in HTTP server
@@ -49,6 +51,9 @@ cleanup() {
       incus network acl delete "local:province-$n"
     fi
   done
+  if [ -d "$work/state-u/$w" ]; then
+    PROVINCE_CONFIG="$work/untrusted.yaml" "$province" env destroy "$w" --yes
+  fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -95,6 +100,7 @@ defaults: { cpu: 1, ram: 1024, disk: 4, recipe: test }
 hosts:
   - { name: local, backend: incus, remote: local }
   - { name: iso, backend: incus, remote: local, network: incusbr0, isolated: true }
+  - { name: agent, backend: incus, remote: local, network: incusbr0, isolated: true, untrusted: true, tag: "tag:e2e-untrusted" }
 recipes:
   test:
     packages: [jq, curl, ca-certificates]
@@ -127,6 +133,21 @@ if [ "$vkind" = lxc ]; then
   run 0 "$province" env destroy "$v" --yes --json
   run 0 "$province" env create "$v" --host local --kind lxc --ttl 1s --json
 fi
+
+step "plan U on the untrusted host: a VM, isolated, ttl capped, its own tag; refusals"
+envs+=("$u")
+run 0 "$province" env create "$u" --host agent --json
+check '.kind == "vm"' "U plan is a VM"
+run 0 "$province" env show "$u" --json
+check '.untrusted and .isolated and .ttl == "24h0m0s" and .tailscale_tag == "tag:e2e-untrusted"' "U show"
+run 2 "$province" env create "$u-lxc" --host agent --kind lxc --json
+check '.code == "refused" and (.error | contains("untrusted host agent"))' "--kind lxc on the untrusted host"
+[ ! -d "$work/state/$u-lxc" ] || fail "a refused create left state for $u-lxc"
+run 2 "$province" env create "$u" --expose 3000 --yes --json
+check '.code == "refused" and (.error | contains("untrusted host agent"))' "U --expose"
+run 2 "$province" env create "$u" --ttl 48h --json
+check '.code == "refused" and (.error | contains("max_ttl"))' "U --ttl 48h"
+run 0 "$province" env destroy "$u" --yes --json
 
 step "list and show the planned envs"
 "$province" env list
@@ -222,6 +243,59 @@ if [ -n "${TS_AUTHKEY:-}" ]; then
   rc=$(probe "$c" "https://www.debian.org/")
   [ "$rc" = 0 ] || fail "C cannot reach https://www.debian.org (curl exit $rc)"
   echo "ok: C resolves names and reaches the internet"
+
+  if [ "$vkind" = vm ]; then
+    step "untrusted VM W, end to end: an agent-only site config with one untrusted host"
+    # Untrusted hosts only, so the site tag (the CI key's tag) is theirs.
+    cat >"$work/untrusted.yaml" <<YAML
+state_dir: $work/state-u
+user: dev
+ssh_public_keys: [$work/id.pub]
+tailscale: { tag: "${TS_TAG:-tag:dev}", tun: userspace }
+defaults: { cpu: 1, ram: 1024, disk: 4 }
+hosts:
+  - { name: agent, backend: incus, remote: local, network: incusbr0, isolated: true, untrusted: true }
+YAML
+    envs+=("$w")
+    pu() { PROVINCE_CONFIG="$work/untrusted.yaml" "$province" "$@"; }
+    run 0 pu env create "$w" --apply --json
+    check '.kind == "vm" and .status == "bootstrapped" and .timings_ms.prepare >= 0 and .timings_ms.bootstrap >= 0' "W created as a VM"
+    run 0 pu env show "$w" --json
+    check ".untrusted and .isolated and .kind == \"vm\" and .ttl == \"24h0m0s\" and .expires_at != null and .tailscale_tag == \"${TS_TAG:-tag:dev}\" and .live_status == \"running\" and .tailscale_device_id != null" "W show"
+    [ "$(incus query "local:/1.0/instances/$w" | jq -r .type)" = virtual-machine ] || fail "W is not a VM on the server"
+    incus network acl show "local:province-$w" >/dev/null || fail "ACL province-$w is missing"
+    incus exec "local:$w" -- tailscale ip -4
+
+    step "W is isolated: no LAN, internet works"
+    for ip in "${targets[@]}"; do
+      rc=$(probe "$w" "http://$ip:$port/")
+      case "$rc" in
+      7 | 28) echo "ok: W cannot reach $ip:$port (curl exit $rc)" ;;
+      0) fail "untrusted W reached $ip:$port on the LAN" ;;
+      *) fail "probe of $ip:$port from W failed oddly (exit $rc)" ;;
+      esac
+    done
+    rc=$(probe "$w" "https://www.debian.org/")
+    [ "$rc" = 0 ] || fail "W cannot reach https://www.debian.org (curl exit $rc)"
+
+    step "W refuses publishing, protection and a ttl renewal (exit 2), live"
+    run 2 pu env expose "$w" --port 3000 --yes --json
+    check '.code == "refused" and (.error | contains("untrusted"))' "W expose"
+    run 2 pu env protect "$w" --json
+    check '.code == "refused" and (.error | contains("cannot be protected"))' "W protect"
+    run 2 pu env create "$w" --apply --ttl 1h --json
+    check '.code == "refused"' "W create on a bootstrapped env"
+    run 0 pu env show "$w" --json
+    check '(.protected | not) and .expose_port == null and .ttl == "24h0m0s"' "W unchanged after the refusals"
+
+    step "destroy W: node revoked, VM and ACL gone"
+    run 0 pu env destroy "$w" --yes --json
+    check '.destroyed and .warnings == []' "W destroy"
+    if incus info "local:$w" >/dev/null 2>&1; then fail "W still exists after destroy"; fi
+    if incus network acl show "local:province-$w" >/dev/null 2>&1; then fail "ACL province-$w still exists"; fi
+  else
+    skip "untrusted VM end to end: no KVM, and untrusted hosts create VMs only"
+  fi
 
   step "provision C again"
   run 0 "$province" env provision "$c" --json

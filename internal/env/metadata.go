@@ -71,6 +71,13 @@ type Metadata struct {
 	// Isolated: the env cannot reach the LAN (its host had isolated: true
 	// when the env's tofu config was last written).
 	Isolated bool `json:"isolated,omitempty"`
+	// Untrusted: the env's host had untrusted: true when it was created;
+	// it is never published.
+	Untrusted bool `json:"untrusted,omitempty"`
+	// Tag is the tailnet tag the env joins with (its host's tag, else
+	// tailscale.tag), set while planned and kept once applied. Empty in
+	// records from before per-host tags: the site's tag.
+	Tag string `json:"tailscale_tag,omitempty"`
 	// TofuOutOfSync: a move re-homed the guest but the tofu state could not
 	// be pointed at it; TofuFix are the steps that finish it by hand.
 	TofuOutOfSync bool     `json:"tofu_out_of_sync,omitempty"`
@@ -86,16 +93,25 @@ type Metadata struct {
 }
 
 // Tailnet finds and removes devices in the tailnet (Tailscale API). Only
-// devices carrying the configured tag are matched.
+// devices carrying the given tag are matched.
 type Tailnet interface {
-	// FindDevice returns the ID of the one device named hostname that
-	// holds address ip, or "" when there is none.
-	FindDevice(ctx context.Context, hostname, ip string) (id string, err error)
+	// FindDevice returns the ID of the one device named hostname, tagged
+	// tag, that holds address ip, or "" when there is none.
+	FindDevice(ctx context.Context, hostname, ip, tag string) (id string, err error)
 	// DeleteDevice deletes the device with id.
 	DeleteDevice(ctx context.Context, id string) error
-	// DeleteDeviceByHostname deletes the one device named hostname, only
-	// if it holds address ip.
-	DeleteDeviceByHostname(ctx context.Context, hostname, ip string) (deleted bool, err error)
+	// DeleteDeviceByHostname deletes the one device named hostname, tagged
+	// tag, only if it holds address ip.
+	DeleteDeviceByHostname(ctx context.Context, hostname, ip, tag string) (deleted bool, err error)
+}
+
+// tagOf is env md's tailnet tag: the one recorded, else (records from
+// before per-host tags) the site's.
+func (m *Manager) tagOf(md *Metadata) string {
+	if md.Tag != "" {
+		return md.Tag
+	}
+	return m.Cfg.Tailscale.Tag
 }
 
 // Manager runs environment operations against one site.

@@ -69,6 +69,9 @@ func (m *Manager) Protect(name string, on bool) (*ProtectResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if h, herr := m.Cfg.HostByName(md.Host); on && (md.Untrusted || (herr == nil && h.Untrusted)) {
+		return nil, errs.Refusedf("env %s is on an untrusted host (%s): untrusted envs are disposable and cannot be protected", name, md.Host)
+	}
 	md.Protected = on
 	if err := m.writeMetadata(m.dir(name), md); err != nil {
 		return nil, err

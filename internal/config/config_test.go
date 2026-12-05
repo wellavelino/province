@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeYAML(t *testing.T, body string) string {
@@ -214,4 +215,72 @@ func mustRead(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func TestUntrustedHost(t *testing.T) {
+	untrusted := func(extra string) string {
+		return strings.Replace(incusSite, "remote: box }", "remote: box, network: incusbr0, isolated: true, untrusted: true"+extra+" }", 1)
+	}
+	c, err := Load(writeYAML(t, untrusted(`, tag: "tag:agent", max_ttl: 12h`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := c.HostByName("box")
+	if !h.Untrusted || c.TagFor(h) != "tag:agent" || h.TTLCap() != 12*time.Hour {
+		t.Fatalf("host = %+v, tag %s, cap %s", h, c.TagFor(h), h.TTLCap())
+	}
+	// Defaults: a 24h cap; a host without its own tag gets the site tag.
+	c, err = Load(writeYAML(t, untrusted("")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := c.Hosts[0]; h.TTLCap() != DefaultMaxTTL || DefaultMaxTTL != 24*time.Hour || c.TagFor(h) != "tag:dev" {
+		t.Fatalf("defaults: cap %s, tag %s", h.TTLCap(), c.TagFor(h))
+	}
+
+	twoHosts := func(second string) string {
+		return untrusted("") + "  - { name: other, backend: incus, remote: other" + second + " }\n"
+	}
+	cases := map[string]struct{ body, want string }{
+		"not isolated":    {strings.Replace(incusSite, "remote: box }", "remote: box, untrusted: true }", 1), "untrusted needs isolated: true"},
+		"proxmox":         {strings.Replace(mustRead(t, "testdata/site.yaml"), "ssh: pve1,", "ssh: pve1, untrusted: true,", 1), "untrusted is not supported on proxmox hosts"},
+		"tun device":      {strings.Replace(untrusted(""), `tag: "tag:dev" }`, `tag: "tag:dev", tun: device }`, 1), "tailscale.tun: device"},
+		"bad tag":         {untrusted(`, tag: agent`), "tag must look like tag:<name>"},
+		"max_ttl trusted": {strings.Replace(incusSite, "remote: box }", "remote: box, max_ttl: 2h }", 1), "max_ttl is for untrusted hosts"},
+		"max_ttl bad":     {untrusted(`, max_ttl: soon`), "max_ttl"},
+		"max_ttl zero":    {untrusted(`, max_ttl: 0s`), "max_ttl"},
+		"shared tag":      {twoHosts(""), "needs a tag of its own"},
+		"tag list":        {untrusted(`, tag: "tag:agent,tag:dev"`), "tag must look like tag:<name>"},
+		"site tag list":   {strings.Replace(untrusted(""), `tag: "tag:dev" }`, `tag: "tag:dev,tag:x" }`, 1), "tailscale.tag must look like tag:<name>"},
+		"site tag reused": {twoHosts(`, tag: "tag:other"`), "needs a tag of its own"},
+		"own = site tag":  {strings.Replace(twoHosts(`, tag: "tag:other"`), "untrusted: true", `untrusted: true, tag: "tag:dev"`, 1), "needs a tag of its own"},
+		"trusted shares":  {strings.Replace(twoHosts(`, tag: "tag:x"`), "untrusted: true", `untrusted: true, tag: "tag:x"`, 1), "needs a tag of its own"},
+	}
+	for name, c := range cases {
+		if _, err := Load(writeYAML(t, c.body)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want mention of %q", name, err, c.want)
+		}
+	}
+	// Untrusted hosts only: the site tag is theirs, no host tag needed.
+	allUntrusted := strings.Replace(twoHosts(""), "remote: other }", "remote: other, network: incusbr0, isolated: true, untrusted: true }", 1)
+	if _, err := Load(writeYAML(t, allUntrusted)); err != nil {
+		t.Fatalf("untrusted-only site: %v", err)
+	}
+	// Distinct tags: the untrusted host has its own.
+	if _, err := Load(writeYAML(t, strings.Replace(twoHosts(""), "untrusted: true", `untrusted: true, tag: "tag:agent"`, 1))); err != nil {
+		t.Fatalf("distinct tags: %v", err)
+	}
+}
+
+func TestParseTTL(t *testing.T) {
+	for s, want := range map[string]time.Duration{"30m": 30 * time.Minute, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour} {
+		if d, err := ParseTTL(s); err != nil || d != want {
+			t.Errorf("%s: %s, %v", s, d, err)
+		}
+	}
+	for _, s := range []string{"", "0s", "-1h", "soon", "0d", "1.5d"} {
+		if _, err := ParseTTL(s); err == nil {
+			t.Errorf("%q: no error", s)
+		}
+	}
 }

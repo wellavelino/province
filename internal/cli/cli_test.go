@@ -57,7 +57,7 @@ type fakeTailnet struct {
 	calls []string
 }
 
-func (f *fakeTailnet) FindDevice(context.Context, string, string) (string, error) {
+func (f *fakeTailnet) FindDevice(context.Context, string, string, string) (string, error) {
 	return f.found, nil
 }
 
@@ -66,7 +66,7 @@ func (f *fakeTailnet) DeleteDevice(_ context.Context, id string) error {
 	return nil
 }
 
-func (f *fakeTailnet) DeleteDeviceByHostname(_ context.Context, h, _ string) (bool, error) {
+func (f *fakeTailnet) DeleteDeviceByHostname(_ context.Context, h, _, _ string) (bool, error) {
 	f.calls = append(f.calls, h)
 	return true, nil
 }
@@ -134,7 +134,7 @@ func (w *world) deps() Deps {
 			return w.api[h.Name]
 		},
 		NewHost:    func(h config.Host, _ io.Writer) hostops.Host { return w.hosts[h.Name] },
-		NewTailnet: func(string, string, string) env.Tailnet { return w.tailnet },
+		NewTailnet: func(string, string) env.Tailnet { return w.tailnet },
 	}
 }
 

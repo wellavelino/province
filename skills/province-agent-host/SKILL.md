@@ -103,12 +103,13 @@ Its site config names that remote and project:
 
 ```yaml
 hosts:
-  - { name: tasks, backend: incus, remote: tasks-box, project: tasks, network: incusbr0, isolated: true }
+  - { name: tasks, backend: incus, remote: tasks-box, project: tasks, network: incusbr0, isolated: true,
+      untrusted: true, tag: "tag:task", max_ttl: 24h }
 ```
 
-`isolated: true` keeps task envs off the LAN and needs `network` set to a managed bridge (here the default `incusbr0`), the nftables firewall driver and Incus 6.0.4 or later; `env create` refuses otherwise (see `docs/incus.md`, "Isolated envs"). The province-task-envs skill stops any task whose env is not isolated.
+`isolated: true` keeps task envs off the LAN and needs `network` set to a managed bridge (here the default `incusbr0`), the nftables firewall driver and Incus 6.0.4 or later; `env create` refuses otherwise (see `docs/incus.md`, "Isolated envs"). The province-task-envs skill stops any task whose env is not isolated. `untrusted: true` makes province itself enforce the rest for every env on the host: VMs only, a TTL of at most `max_ttl`, never published (see the README, "Untrusted hosts"). Keep the site config where the agent cannot edit it.
 
-For `TS_AUTHKEY`, the agent-host gets its own Tailscale auth key: reusable, ephemeral, pre-approved, tagged for task envs only (for example `tag:task`), so the tailnet policy decides what task envs can reach. Never give it the owner's main key or `TS_API_KEY` with wide scope.
+For `TS_AUTHKEY`, the agent-host gets its own Tailscale auth key: reusable, ephemeral, pre-approved, tagged for task envs only (the host's `tag`, for example `tag:task`), so the tailnet policy decides what task envs can reach; grant that tag nothing as a source and no `funnel` nodeAttr. Never give it the owner's main key or `TS_API_KEY` with wide scope.
 
 ## 5. Long-lived session
 

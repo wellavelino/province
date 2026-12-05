@@ -101,7 +101,7 @@ func (a *app) managerFor(s *site) *env.Manager {
 		Log:     a.stderr,
 	}
 	if s.secrets.APIKey != "" {
-		m.Tailnet = a.deps.NewTailnet(s.secrets.APIKey, s.secrets.Tailnet, s.cfg.Tailscale.Tag)
+		m.Tailnet = a.deps.NewTailnet(s.secrets.APIKey, s.secrets.Tailnet)
 	}
 	return m
 }

@@ -30,7 +30,7 @@ type Deps struct {
 	NewClient  func(h config.Host, token string) proxmox.Client
 	NewHost    func(h config.Host, log io.Writer) hostops.Host
 	NewIncus   func(h config.Host, log io.Writer) incus.Client
-	NewTailnet func(apiKey, tailnet, tag string) env.Tailnet
+	NewTailnet func(apiKey, tailnet string) env.Tailnet
 }
 
 // DefaultDeps returns the real implementations. Secret variables (the
@@ -79,8 +79,8 @@ func DefaultDeps() Deps {
 		NewIncus: func(h config.Host, log io.Writer) incus.Client {
 			return &incus.CLI{Runner: local, Remote: h.Remote, Project: h.Project, Log: log}
 		},
-		NewTailnet: func(apiKey, tailnet, tag string) env.Tailnet {
-			return tailscale.New(apiKey, tailnet, tag)
+		NewTailnet: func(apiKey, tailnet string) env.Tailnet {
+			return tailscale.New(apiKey, tailnet)
 		},
 	}
 }

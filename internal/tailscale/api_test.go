@@ -35,14 +35,14 @@ func newServer(t *testing.T, body string) (*Client, *tsServer) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	c := New("tskey-api-SECRET", "", "tag:dev")
+	c := New("tskey-api-SECRET", "")
 	c.BaseURL = srv.URL
 	return c, s
 }
 
 func TestDeletesTheTaggedMatch(t *testing.T) {
 	c, s := newServer(t, devices)
-	ok, err := c.DeleteDeviceByHostname(context.Background(), "demo", "100.64.0.7")
+	ok, err := c.DeleteDeviceByHostname(context.Background(), "demo", "100.64.0.7", "tag:dev")
 	if err != nil || !ok {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
@@ -58,7 +58,7 @@ func TestDeletesTheTaggedMatch(t *testing.T) {
 
 func TestMatchesByMagicDNSName(t *testing.T) {
 	c, s := newServer(t, devices)
-	ok, err := c.DeleteDeviceByHostname(context.Background(), "web-1", "100.64.0.44")
+	ok, err := c.DeleteDeviceByHostname(context.Background(), "web-1", "100.64.0.44", "tag:dev")
 	if err != nil || !ok || len(s.deleted) != 1 || s.deleted[0] != "444" {
 		t.Fatalf("ok=%v err=%v deleted=%v", ok, err, s.deleted)
 	}
@@ -67,7 +67,7 @@ func TestMatchesByMagicDNSName(t *testing.T) {
 func TestNeverDeletesUntaggedOrMissing(t *testing.T) {
 	c, s := newServer(t, devices)
 	for _, h := range []string{"laptop", "web", "nothere"} {
-		ok, err := c.DeleteDeviceByHostname(context.Background(), h, "100.64.0.7")
+		ok, err := c.DeleteDeviceByHostname(context.Background(), h, "100.64.0.7", "tag:dev")
 		if err != nil || ok {
 			t.Errorf("%s: ok=%v err=%v", h, ok, err)
 		}
@@ -79,7 +79,7 @@ func TestNeverDeletesUntaggedOrMissing(t *testing.T) {
 
 func TestAmbiguousMatchDeletesNothing(t *testing.T) {
 	c, s := newServer(t, `{"devices":[{"id":"1","hostname":"demo","tags":["tag:dev"]},{"id":"2","hostname":"demo","tags":["tag:dev"]}]}`)
-	ok, err := c.DeleteDeviceByHostname(context.Background(), "demo", "100.64.0.7")
+	ok, err := c.DeleteDeviceByHostname(context.Background(), "demo", "100.64.0.7", "tag:dev")
 	if err == nil || ok || len(s.deleted) != 0 {
 		t.Fatalf("ok=%v err=%v deleted=%v", ok, err, s.deleted)
 	}
@@ -90,9 +90,9 @@ func TestAPIErrorSurfaces(t *testing.T) {
 		http.Error(w, `{"message":"API token invalid"}`, http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	c := New("k", "-", "tag:dev")
+	c := New("k", "-")
 	c.BaseURL = srv.URL
-	if _, err := c.DeleteDeviceByHostname(context.Background(), "demo", "100.64.0.7"); err == nil || !strings.Contains(err.Error(), "401") {
+	if _, err := c.DeleteDeviceByHostname(context.Background(), "demo", "100.64.0.7", "tag:dev"); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -100,7 +100,7 @@ func TestAPIErrorSurfaces(t *testing.T) {
 func TestNameMatchAtAnotherAddressIsNotDeleted(t *testing.T) {
 	c, s := newServer(t, devices)
 	for _, ip := range []string{"100.64.0.99", ""} {
-		ok, err := c.DeleteDeviceByHostname(context.Background(), "demo", ip)
+		ok, err := c.DeleteDeviceByHostname(context.Background(), "demo", ip, "tag:dev")
 		if err != nil || ok {
 			t.Errorf("%q: ok=%v err=%v", ip, ok, err)
 		}
@@ -117,11 +117,11 @@ func TestFindDeviceNeedsNameTagAndAddress(t *testing.T) {
  {"id":"UNTAGGED","hostname":"demo","addresses":["100.64.0.8"]}
 ]}`)
 	for ip, want := range map[string]string{"100.64.0.7": "OWN", "100.64.0.8": "", "100.64.0.5": ""} {
-		if got, err := c.FindDevice(context.Background(), "demo", ip); err != nil || got != want {
+		if got, err := c.FindDevice(context.Background(), "demo", ip, "tag:dev"); err != nil || got != want {
 			t.Errorf("%s: got %q err %v, want %q", ip, got, err, want)
 		}
 	}
-	if got, err := c.FindDevice(context.Background(), "other", "100.64.0.7"); err != nil || got != "" {
+	if got, err := c.FindDevice(context.Background(), "other", "100.64.0.7", "tag:dev"); err != nil || got != "" {
 		t.Errorf("other: %q %v", got, err)
 	}
 }
@@ -143,12 +143,35 @@ func TestDeleteDeviceAlreadyGoneIsNotAnError(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "nope", code)
 		}))
-		c := New("tskey-api-SECRET", "", "tag:dev")
+		c := New("tskey-api-SECRET", "")
 		c.BaseURL = srv.URL
 		err := c.DeleteDevice(context.Background(), "nABC123")
 		srv.Close()
 		if (err != nil) != wantErr {
 			t.Errorf("status %d: err = %v, want error %v", code, err, wantErr)
 		}
+	}
+}
+
+func TestTagIsPerCall(t *testing.T) {
+	const twins = `{"devices":[
+ {"id":"111","hostname":"demo","addresses":["100.64.0.7"],"tags":["tag:dev"]},
+ {"id":"555","hostname":"demo","addresses":["100.64.0.7"],"tags":["tag:agent"]},
+ {"id":"666","hostname":"loose","addresses":["100.64.0.9"]}
+]}`
+	c, s := newServer(t, twins)
+	ctx := context.Background()
+	if id, err := c.FindDevice(ctx, "demo", "100.64.0.7", "tag:agent"); err != nil || id != "555" {
+		t.Fatalf("find agent: %q %v", id, err)
+	}
+	if ok, err := c.DeleteDeviceByHostname(ctx, "demo", "100.64.0.7", "tag:agent"); err != nil || !ok || len(s.deleted) != 1 || s.deleted[0] != "555" {
+		t.Fatalf("delete agent: %v %v %v", ok, err, s.deleted)
+	}
+	// No tag matches nothing, not every device of the name.
+	if id, err := c.FindDevice(ctx, "loose", "100.64.0.9", ""); err != nil || id != "" {
+		t.Fatalf("find untagged with no tag: %q %v", id, err)
+	}
+	if ok, err := c.DeleteDeviceByHostname(ctx, "loose", "100.64.0.9", ""); err != nil || ok || len(s.deleted) != 1 {
+		t.Fatalf("delete with no tag: %v %v %v", ok, err, s.deleted)
 	}
 }

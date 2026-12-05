@@ -21,7 +21,7 @@ type fakeTailnet struct {
 	err     error
 }
 
-func (f *fakeTailnet) FindDevice(_ context.Context, h, ip string) (string, error) {
+func (f *fakeTailnet) FindDevice(_ context.Context, h, ip, _ string) (string, error) {
 	f.j.Add("tailnet find " + h + " " + ip)
 	return f.found, nil
 }
@@ -31,7 +31,7 @@ func (f *fakeTailnet) DeleteDevice(_ context.Context, id string) error {
 	return nil
 }
 
-func (f *fakeTailnet) DeleteDeviceByHostname(_ context.Context, h, _ string) (bool, error) {
+func (f *fakeTailnet) DeleteDeviceByHostname(_ context.Context, h, _, _ string) (bool, error) {
 	f.j.Add("tailnet delete " + h)
 	return f.deleted, f.err
 }

@@ -182,8 +182,15 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	md.Docker = o.Docker || md.Docker
 	md.ExposePort = pick(o.Expose, md.ExposePort)
 	md.Tun = m.Cfg.Tailscale.Tun
+	if md.Status == StatusPlanned {
+		md.Tag = m.Cfg.TagFor(host)
+	}
+	if err := m.untrustedRules(&o, md, host); err != nil {
+		return nil, err
+	}
 	md.lifetime(o, m.Now())
 	md.Isolated = host.Isolated
+	md.Untrusted = host.Untrusted
 
 	b := m.backendFor(host)
 	if err := b.check(); err != nil {
@@ -326,12 +333,12 @@ func (m *Manager) recordDevice(ctx context.Context, md *Metadata) string {
 	if m.Tailnet == nil {
 		return ""
 	}
-	id, err := m.Tailnet.FindDevice(ctx, md.Name, md.TailscaleIP)
+	id, err := m.Tailnet.FindDevice(ctx, md.Name, md.TailscaleIP, m.tagOf(md))
 	switch {
 	case err != nil:
 		return fmt.Sprintf("tailnet device ID of %s not recorded: %v; destroy will delete its node only if the device named %s holds %s", md.Name, err, md.Name, md.TailscaleIP)
 	case id == "":
-		return fmt.Sprintf("no tailnet device named %s with tag %s holds %s, so its ID is not recorded; destroy will delete its node only if one does then", md.Name, m.Cfg.Tailscale.Tag, md.TailscaleIP)
+		return fmt.Sprintf("no tailnet device named %s with tag %s holds %s, so its ID is not recorded; destroy will delete its node only if one does then", md.Name, m.tagOf(md), md.TailscaleIP)
 	}
 	md.TailscaleDeviceID = id
 	return ""
@@ -341,13 +348,21 @@ func (m *Manager) recordDevice(ctx context.Context, md *Metadata) string {
 // one, else lxc. A VM needs an Incus host and kernel tun in the guest.
 func (m *Manager) createKind(o CreateOpts, md *Metadata, h config.Host) (string, error) {
 	kind := o.Kind
+	if h.Untrusted && kind == KindLXC {
+		return "", errs.Refusedf("untrusted host %s creates VMs only: drop --kind lxc", h.Name)
+	}
 	switch {
 	case md != nil && kind != "" && kind != md.kind():
 		return "", errs.Refusedf("env %s was planned as a %s guest, not %s; destroy it first to change its kind", o.Name, md.kind(), kind)
 	case md != nil && kind == "":
 		kind = md.kind()
+	case kind == "" && h.Untrusted:
+		kind = KindVM
 	case kind == "":
 		kind = KindLXC
+	}
+	if h.Untrusted && kind != KindVM {
+		return "", errs.Refusedf("untrusted host %s creates VMs only, and env %s would be a container (--kind lxc): drop --kind, or destroy the env and plan it again", h.Name, o.Name)
 	}
 	switch kind {
 	case KindLXC:
@@ -437,7 +452,7 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 		authKey = ""
 	}
 	payload, err := bootstrap.Payload(bootstrap.Params{
-		User: m.Cfg.User, Keys: keys, Hostname: md.Name, Tag: m.Cfg.Tailscale.Tag,
+		User: m.Cfg.User, Keys: keys, Hostname: md.Name, Tag: m.tagOf(md),
 		Tun: md.Tun, Docker: md.Docker, TSSSH: m.Cfg.Tailscale.SSHEnabled(), Locales: m.Cfg.GuestLocales,
 		AuthKey: authKey, Joined: joined,
 	})
@@ -521,4 +536,43 @@ func (m *Manager) writeMainTF(dir string, md *Metadata, host config.Host, p plan
 		return err
 	}
 	return writeFileAtomic(filepath.Join(dir, "main.tf.json"), mainTF)
+}
+
+// untrustedRules enforces an untrusted host's rules on env md, as merged
+// from the flags o and its record, before anything is written: isolated
+// on Incus, never published, never protected at create, and a TTL no
+// longer than the host's max_ttl, which is also the default.
+func (m *Manager) untrustedRules(o *CreateOpts, md *Metadata, h config.Host) error {
+	if !h.Untrusted {
+		return nil
+	}
+	refuse := func(format string, a ...any) error {
+		return errs.Refusedf("untrusted host %s: "+format, append([]any{h.Name}, a...)...)
+	}
+	switch {
+	case !h.IsIncus() || !h.Isolated:
+		return refuse("needs an Incus host with isolated: true")
+	case md.ExposePort != 0:
+		return refuse("env %s would publish port %d to the internet (Tailscale Funnel), which untrusted envs never do: plan it without --expose (destroy it first if the port is recorded)", md.Name, md.ExposePort)
+	case o.Protect || md.Protected:
+		return refuse("env %s would be protected, which keeps it past its TTL; untrusted envs are disposable (run `province env protect %s --off`, or plan without --protect)", md.Name, md.Name)
+	case m.tagOf(md) != m.Cfg.TagFor(h):
+		return refuse("env %s is recorded with tailnet tag %s, not the host's %s: destroy it and plan it again", md.Name, m.tagOf(md), m.Cfg.TagFor(h))
+	case !md.ExpiresAt.IsZero() && o.TTL != 0:
+		return refuse("env %s's ttl is already counting until %s; it cannot be renewed: create a new env instead", md.Name, md.ExpiresAt.Format(time.RFC3339))
+	}
+	limit := h.TTLCap()
+	ttl := o.TTL
+	if ttl == 0 && md.TTL != "" {
+		ttl, _ = time.ParseDuration(md.TTL)
+	}
+	switch {
+	case ttl > limit && !md.ExpiresAt.IsZero():
+		return refuse("env %s's ttl %s is longer than its max_ttl %s and already counting: destroy it and plan it again", md.Name, ttl, limit)
+	case ttl > limit:
+		return refuse("ttl %s is longer than its max_ttl %s: pass a shorter --ttl", ttl, limit)
+	case ttl == 0:
+		o.TTL = limit
+	}
+	return nil
 }

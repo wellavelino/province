@@ -26,7 +26,7 @@ func tailnetServer(t *testing.T, devices string) (*tailscale.Client, func() []st
 		}
 	}))
 	t.Cleanup(srv.Close)
-	c := tailscale.New("tskey-api-dummy", "-", "tag:dev")
+	c := tailscale.New("tskey-api-dummy", "-")
 	c.BaseURL = srv.URL
 	return c, func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(reqs) }
 }
@@ -164,5 +164,76 @@ func TestCreateWithoutAPIKeySkipsTheLookup(t *testing.T) {
 	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true})
 	if err != nil || len(res.Warnings) != 0 || r.metadata(t, "demo").TailscaleDeviceID != "" {
 		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+const devAgent = `{"id":"AGENT-DEVICE","hostname":"demo","name":"demo-1.tail0000.ts.net","addresses":["100.64.0.7"],"tags":["tag:agent"]}`
+
+// A host's own tag is recorded with the env and used to join, to find the
+// env's device and to delete it.
+func TestCreateRecordsAndUsesTheHostTag(t *testing.T) {
+	r := newRig(t)
+	r.m.Cfg.Recipes = nil
+	r.m.Cfg.Hosts[0].Tag = "tag:agent"
+	c, _ := tailnetServer(t, devicesJSON(devOwn, devAgent))
+	r.m.Tailnet = c
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	md := r.metadata(t, "demo")
+	if md.Tag != "tag:agent" || md.TailscaleDeviceID != "AGENT-DEVICE" {
+		t.Fatalf("tag %q, device id %q", md.Tag, md.TailscaleDeviceID)
+	}
+	stdins := r.hosts["pve1"].ExecStdins()
+	if !strings.Contains(stdins[len(stdins)-1], "P_TAG=tag:agent\n") {
+		t.Fatal("bootstrap did not advertise the host's tag")
+	}
+}
+
+func TestCreateWarningNamesTheHostTag(t *testing.T) {
+	r := newRig(t)
+	r.m.Cfg.Recipes = nil
+	r.m.Cfg.Hosts[0].Tag = "tag:agent"
+	c, _ := tailnetServer(t, devicesJSON(devOwn)) // only a tag:dev namesake
+	r.m.Tailnet = c
+	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "tag:agent") || r.metadata(t, "demo").TailscaleDeviceID != "" {
+		t.Fatalf("warnings %q", res.Warnings)
+	}
+}
+
+func TestDestroyUsesTheRecordedTag(t *testing.T) {
+	md := Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapped, TailscaleIP: "100.64.0.7", Tag: "tag:agent"}
+	res, reqs := destroyWithDevices(t, md, devicesJSON(devOwn, devAgent))
+	if d := deletes(reqs); !slices.Equal(d, []string{"AGENT-DEVICE"}) || notRevoked(res) {
+		t.Fatalf("deletes=%v warnings=%q", d, res.Warnings)
+	}
+}
+
+// Once applied, an env keeps the tag it joined with; a plan follows the
+// config.
+func TestRecordedTagIsFrozenOnceApplied(t *testing.T) {
+	r := newRig(t)
+	r.m.Cfg.Recipes = nil
+	r.m.Cfg.Hosts[0].Tag = "tag:new"
+	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapFailed, Tag: "tag:old"},
+		Metadata{Name: "plan", Host: "pve1", Node: "pve1", Status: StatusPlanned, Tag: "tag:old"})
+	r.hosts["pve1"].State = "running"
+	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	stdins := r.hosts["pve1"].ExecStdins()
+	if md := r.metadata(t, "demo"); md.Tag != "tag:old" || !strings.Contains(stdins[len(stdins)-1], "P_TAG=tag:old\n") {
+		t.Fatalf("applied env's tag changed: %q", md.Tag)
+	}
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "plan"}); err != nil {
+		t.Fatal(err)
+	}
+	if md := r.metadata(t, "plan"); md.Tag != "tag:new" {
+		t.Fatalf("planned env's tag = %q, want the config's", md.Tag)
 	}
 }

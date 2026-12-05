@@ -56,6 +56,11 @@ func (m *Manager) Expose(ctx context.Context, name string, port int, yes bool) (
 	if !yes {
 		return nil, errs.Refusedf("env expose %s publishes port %d to the public internet (Tailscale Funnel): pass --yes", name, port)
 	}
+	if md, err := m.load(name); err != nil {
+		return nil, err
+	} else if h, herr := m.Cfg.HostByName(md.Host); md.Untrusted || (herr == nil && h.Untrusted) {
+		return nil, errs.Refusedf("env %s is on an untrusted host (%s): untrusted envs are never published to the internet", name, md.Host)
+	}
 	md, host, err := m.runningEnv(ctx, name, "expose")
 	if err != nil {
 		return nil, err
@@ -147,11 +152,11 @@ func (m *Manager) funnelOn(ctx context.Context, g guest, md *Metadata, port int)
 	// enablement link (nothing published) or waits for an admin; refuse
 	// before running it.
 	if missing := self.missingCaps(); missing != "" {
-		return "", errs.Preflightf("Tailscale Funnel is not allowed for %s (%s). %s", md.Name, missing, funnelHint(m.Cfg.Tailscale.Tag, md.Name, port))
+		return "", errs.Preflightf("Tailscale Funnel is not allowed for %s (%s). %s", md.Name, missing, funnelHint(m.tagOf(md), md.Name, port))
 	}
 	if err := g.Exec(ctx, nil, nil, exposeArgv(port)...); err != nil {
 		if funnelDenied(err) {
-			return "", fmt.Errorf("tailscale funnel in %s: %w\n%s", md.Name, err, funnelHint(m.Cfg.Tailscale.Tag, md.Name, port))
+			return "", fmt.Errorf("tailscale funnel in %s: %w\n%s", md.Name, err, funnelHint(m.tagOf(md), md.Name, port))
 		}
 		return "", fmt.Errorf("tailscale funnel in %s: %w", md.Name, err)
 	}
