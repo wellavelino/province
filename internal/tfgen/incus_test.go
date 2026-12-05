@@ -263,3 +263,33 @@ func lastAddr(p netip.Prefix) netip.Addr {
 	a, _ := netip.AddrFromSlice(b)
 	return a
 }
+
+// TestIncusFreePageReporting: a VM gets virtio-balloon free page reporting
+// through raw.qemu.conf on Incus' own balloon device; a container has no
+// QEMU, so it gets nothing.
+func TestIncusFreePageReporting(t *testing.T) {
+	const want = "[device \"qemu_balloon\"]\nfree-page-reporting = \"on\"\n"
+	for _, vm := range []bool{true, false} {
+		i := incusBase()
+		i.VM, i.FreePageReporting = vm, true
+		b, err := GenerateIncus(i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f incusFile
+		if err := json.Unmarshal(b, &f); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := f.Resource.Instance["env"].Config["raw.qemu.conf"]
+		if vm && string(got) != want {
+			t.Errorf("VM raw.qemu.conf = %q, want %q", got, want)
+		}
+		if !vm && ok {
+			t.Errorf("container has raw.qemu.conf %q", got)
+		}
+	}
+	b, err := GenerateIncus(Incus{Name: "demo", Remote: "box", Image: "images:debian/13", Pool: "default", CPU: 1, RAM: 1024, Disk: 8, VM: true})
+	if err != nil || strings.Contains(string(b), "raw.qemu.conf") {
+		t.Fatalf("off by default: %v\n%s", err, b)
+	}
+}

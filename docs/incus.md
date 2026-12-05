@@ -47,6 +47,7 @@ hosts:
     untrusted: true             # optional: VMs only, ttl capped, never published (needs isolated); see below
     tag: "tag:agent"            # optional: the tailnet tag of envs here (default tailscale.tag)
     max_ttl: 24h                # untrusted hosts: default and longest --ttl (default 24h)
+    free_page_reporting: true   # optional: VMs hand memory the guest frees back to the host; see below
 ```
 
 Hosts without `backend` are Proxmox hosts, so existing site files keep working. Settings of the other backend are refused on a host (for example `token_env` on an Incus host, or `remote` on a Proxmox host). A site with only Incus hosts needs no `defaults.storage`, `defaults.bridge` or `defaults.template`; `defaults.cpu`, `ram`, `disk` and `recipe` apply to both backends.
@@ -148,6 +149,25 @@ What the script does, so you can do it by hand without the repo:
 Tailscale in the image uses userspace networking, the only mode province allows in a VM. With `--docker`, Docker is in the image but disabled: an env created with `--docker` enables it, and one without does not run it. With `--locales`, bake the locales your site's `locales` lists, or bootstrap still installs them.
 
 The image is a cache, not the source of truth: bootstrap still runs on every create and installs what is missing, so a stale image costs time, not correctness. It does not refresh itself the way `images:debian/13` does, so rebake it on a schedule (weekly, say) to pick up security updates. If the host uses a project, pass it with `--project`, so the image is published where the host's envs are created.
+
+## Free page reporting
+
+A VM's QEMU process keeps every page the guest has touched: when the guest frees memory, the host does not get it back until the VM stops. `free_page_reporting: true` on an Incus host turns on virtio-balloon free page reporting in its VMs: the guest reports the pages it frees and QEMU drops them, so a long-lived VM's host memory falls back after a spike (on a test host, a 2 GiB VM went from about 1.9 GiB back to about 0.4 GiB within 30 s of freeing 1.5 GiB). It is off by default and does nothing for containers. Turn it on for a host of long-lived agent VMs.
+
+Incus has no config key for it, so province sets `raw.qemu.conf` on Incus' own balloon device:
+
+```
+[device "qemu_balloon"]
+free-page-reporting = "on"
+```
+
+A project with `restricted=true` refuses `raw.qemu.conf` unless it also sets `restricted.virtual-machines.lowlevel=allow`:
+
+```sh
+incus project set box:tasks restricted.virtual-machines.lowlevel=allow
+```
+
+The cost: that setting lets every client trusted for the project set any raw QEMU option (`raw.qemu`, `raw.qemu.conf` and the other low-level VM keys) on any instance there, which reaches the QEMU process on the host. On an agent host the agent holds such a client certificate, so turning this on trusts the agent with QEMU's options, not only with province's. Weigh that against the memory before you set it. Page cache counts as used memory in the guest, so the host gets it back only once the guest drops it (under memory pressure, for example).
 
 ## Limits
 

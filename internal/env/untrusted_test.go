@@ -157,3 +157,21 @@ func TestUntrustedProtectRefused(t *testing.T) {
 		t.Fatalf("protect --off: %v", err)
 	}
 }
+
+// free_page_reporting on the host reaches the VM's config.
+func TestFreePageReportingReachesTheVM(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		r := newRig(t)
+		clock(r)
+		box := withIncus(t, r)
+		untrust(r, box)
+		r.m.Cfg.Hosts[2].FreePageReporting = on
+		if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box"}); err != nil {
+			t.Fatal(err)
+		}
+		tf, _ := os.ReadFile(filepath.Join(r.dir("api"), "main.tf.json"))
+		if got := strings.Contains(string(tf), `free-page-reporting = \"on\"`); got != on {
+			t.Fatalf("free_page_reporting %v: main.tf.json = %s", on, tf)
+		}
+	}
+}

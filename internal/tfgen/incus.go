@@ -43,7 +43,14 @@ type Incus struct {
 	// allowed.
 	Isolated bool
 	Gateways []string
+	// FreePageReporting (VMs only) has the guest report freed pages to
+	// the host, which drops them from QEMU's memory.
+	FreePageReporting bool
 }
+
+// freePageReporting is the raw.qemu.conf that turns free page reporting
+// on for Incus' own balloon device (Incus has no config key for it).
+const freePageReporting = "[device \"qemu_balloon\"]\nfree-page-reporting = \"on\"\n"
 
 // IncusACLAddress is the isolated env's network ACL in the generated config.
 const IncusACLAddress = "incus_network_acl.isolated"
@@ -137,6 +144,9 @@ func GenerateIncus(i Incus) ([]byte, error) {
 		"limits.cpu":        lit(strconv.Itoa(i.CPU)),
 		"limits.memory":     lit(strconv.Itoa(i.RAM) + "MiB"),
 		"user.province.env": lit(i.Name),
+	}
+	if i.FreePageReporting && i.VM {
+		cfg["raw.qemu.conf"] = freePageReporting
 	}
 	if i.Docker && !i.VM {
 		cfg["security.nesting"] = "true"
