@@ -36,6 +36,9 @@ type Instance struct {
 type Client interface {
 	// Exec runs argv in instance name as root (incus exec).
 	Exec(ctx context.Context, name string, stdin io.Reader, stdout io.Writer, argv ...string) error
+	// Ping runs true in instance name, quietly: the agent probe of a VM
+	// that is still booting, whose stderr goes only into the error.
+	Ping(ctx context.Context, name string) error
 	// Instances lists the instances of the host's project.
 	Instances(ctx context.Context) ([]Instance, error)
 	// HasStoragePool reports whether the server has pool.
@@ -86,6 +89,16 @@ func (c *CLI) cmd(stdin io.Reader, stdout io.Writer, args ...string) run.Cmd {
 func (c *CLI) Exec(ctx context.Context, name string, stdin io.Reader, stdout io.Writer, argv ...string) error {
 	args := append([]string{"exec", c.Remote + ":" + name, "-T", "--"}, argv...)
 	if err := run.MarkGuest(c.Runner.Run(ctx, c.cmd(stdin, stdout, args...))); err != nil {
+		return fmt.Errorf("incus exec in %s on remote %s: %w", name, c.Remote, err)
+	}
+	return nil
+}
+
+// Ping implements Client.
+func (c *CLI) Ping(ctx context.Context, name string) error {
+	cmd := c.cmd(nil, nil, "exec", c.Remote+":"+name, "-T", "--", "true")
+	cmd.Stderr = nil
+	if err := run.MarkGuest(c.Runner.Run(ctx, cmd)); err != nil {
 		return fmt.Errorf("incus exec in %s on remote %s: %w", name, c.Remote, err)
 	}
 	return nil

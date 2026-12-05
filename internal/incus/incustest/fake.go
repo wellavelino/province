@@ -84,6 +84,11 @@ func (f *Fake) Exec(_ context.Context, name string, stdin io.Reader, stdout io.W
 	return nil
 }
 
+// Ping implements incus.Client; it is recorded as Exec of true.
+func (f *Fake) Ping(_ context.Context, name string) error {
+	return f.record("Exec", name, "true")
+}
+
 // Instances implements incus.Client.
 func (f *Fake) Instances(context.Context) ([]incus.Instance, error) {
 	if err := f.record("Instances"); err != nil {

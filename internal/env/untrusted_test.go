@@ -157,3 +157,43 @@ func TestUntrustedProtectRefused(t *testing.T) {
 		t.Fatalf("protect --off: %v", err)
 	}
 }
+
+// free_page_reporting on the host reaches the VM's config.
+func TestFreePageReportingReachesTheVM(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		r := newRig(t)
+		clock(r)
+		box := withIncus(t, r)
+		untrust(r, box)
+		r.m.Cfg.Hosts[2].FreePageReporting = on
+		if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box"}); err != nil {
+			t.Fatal(err)
+		}
+		tf, _ := os.ReadFile(filepath.Join(r.dir("api"), "main.tf.json"))
+		if got := strings.Contains(string(tf), `free-page-reporting = \"on\"`); got != on {
+			t.Fatalf("free_page_reporting %v: main.tf.json = %s", on, tf)
+		}
+	}
+}
+
+// free_page_reporting is recorded while the env is planned and kept once
+// applied: turning it on later must not plan a raw.qemu.conf change on a
+// running VM.
+func TestFreePageReportingIsKeptOnceApplied(t *testing.T) {
+	r := newRig(t)
+	clock(r)
+	box := withIncus(t, r)
+	untrust(r, box)
+	// A VM applied before the host setting was turned on, whose bootstrap
+	// failed: the retry re-applies its tofu config.
+	seed(t, r, Metadata{Name: "api", Host: "box", Backend: "incus", Kind: KindVM, Status: StatusBootstrapFailed,
+		Tag: "tag:agent", TTL: "24h0m0s", ExpiresAt: fixedNow.Add(time.Hour)})
+	r.m.Cfg.Hosts[2].FreePageReporting = true
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	tf, _ := os.ReadFile(filepath.Join(r.dir("api"), "main.tf.json"))
+	if strings.Contains(string(tf), "raw.qemu.conf") || r.metadata(t, "api").FreePageReporting {
+		t.Fatalf("an applied VM picked up the new host setting:\n%s", tf)
+	}
+}

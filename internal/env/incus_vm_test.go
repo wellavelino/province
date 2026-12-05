@@ -3,6 +3,7 @@ package env
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -16,6 +17,7 @@ import (
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/incus"
+	"github.com/wellavelino/province/internal/run"
 )
 
 // withSleeps records the rig's sleeps instead of sleeping, each moving
@@ -46,7 +48,7 @@ func (g *slowGuest) Exec(ctx context.Context, _ io.Reader, _ io.Writer, _ ...str
 	if !ok {
 		return errors.New("exec without a deadline")
 	}
-	g.allowed = append(g.allowed, time.Until(d).Round(time.Second))
+	g.allowed = append(g.allowed, time.Until(d).Round(time.Millisecond))
 	*g.now = g.now.Add(g.took)
 	return errors.New("Error: VM agent isn't currently running")
 }
@@ -67,12 +69,14 @@ func TestWaitAgentCountsExecTime(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "did not answer within 10s") {
 		t.Fatalf("err = %v", err)
 	}
-	// Tries at 0 s (until 3) and 5 (until 8); the last pause is cut to
-	// the 2 s left, and no try starts at the 10 s deadline.
-	if !slices.Equal(sleeps, []time.Duration{2 * time.Second, 2 * time.Second}) {
+	// Tries at 0 s (until 3), 3.25 (until 6.25), 6.5 (until 9.5) and
+	// 9.75, which may run only for the 250 ms left; no try starts at the
+	// 10 s deadline.
+	ms := time.Millisecond
+	if !slices.Equal(sleeps, []time.Duration{250 * ms, 250 * ms, 250 * ms}) {
 		t.Errorf("sleeps = %v", sleeps)
 	}
-	if !slices.Equal(g.allowed, []time.Duration{10 * time.Second, 5 * time.Second}) {
+	if !slices.Equal(g.allowed, []time.Duration{10 * time.Second, 6750 * ms, 3500 * ms, 250 * ms}) {
 		t.Errorf("exec timeouts = %v", g.allowed)
 	}
 }
@@ -103,8 +107,8 @@ func TestIncusCreateVMWaitsForTheAgent(t *testing.T) {
 	if len(*sleeps) != 2 {
 		t.Fatalf("sleeps = %v, want 2", *sleeps)
 	}
-	if res.Timings["prepare"] != 4000 {
-		t.Fatalf("prepare timing = %d ms, want the 4000 ms agent wait", res.Timings["prepare"])
+	if res.Timings["prepare"] != 500 {
+		t.Fatalf("prepare timing = %d ms, want the 500 ms agent wait", res.Timings["prepare"])
 	}
 	md := r.metadata(t, "api")
 	if md.Kind != KindVM || md.Status != StatusBootstrapped || res.Kind != KindVM {
@@ -123,7 +127,7 @@ func TestIncusVMAgentTimeout(t *testing.T) {
 	r := newRig(t)
 	box := withIncus(t, r)
 	sleeps := withSleeps(t, r)
-	r.m.AgentTimeout = 6 * time.Second // tries at 0, 2 and 4 s; none starts at the 6 s deadline
+	r.m.AgentTimeout = time.Second // tries at 0, 250, 500 and 750 ms; none starts at the 1 s deadline
 	box.Fail = func(call string) error {
 		if call == "box Exec api true" {
 			return errors.New("Error: VM agent isn't currently running")
@@ -131,7 +135,7 @@ func TestIncusVMAgentTimeout(t *testing.T) {
 		return nil
 	}
 	_, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Kind: KindVM, Apply: true})
-	if err == nil || !strings.Contains(err.Error(), "did not answer within 6s") || !strings.Contains(err.Error(), "the VM and") {
+	if err == nil || !strings.Contains(err.Error(), "did not answer within 1s") || !strings.Contains(err.Error(), "the VM and") {
 		t.Fatalf("err = %v", err)
 	}
 	n := 0
@@ -143,7 +147,7 @@ func TestIncusVMAgentTimeout(t *testing.T) {
 			t.Fatal("bootstrap ran without the agent")
 		}
 	}
-	if n != 3 || len(*sleeps) != 3 {
+	if n != 4 || len(*sleeps) != 4 {
 		t.Fatalf("%d tries, sleeps %v", n, *sleeps)
 	}
 	if md := r.metadata(t, "api"); md.Status != StatusBootstrapFailed || md.Kind != KindVM {
@@ -272,5 +276,67 @@ func TestIncusIdentifyByRecordedKind(t *testing.T) {
 		if st, err := g.Status(ctx); err != nil || st != want {
 			t.Errorf("%s: guest status = %q, %v; want %q", name, st, err, want)
 		}
+	}
+}
+
+// pingGuest answers the quiet probe; its Exec must not be used for it.
+type pingGuest struct {
+	guest
+	pings int
+}
+
+func (g *pingGuest) ping(context.Context) error { g.pings++; return nil }
+
+func (g *pingGuest) Exec(context.Context, io.Reader, io.Writer, ...string) error {
+	return errors.New("waitAgent used Exec, not the quiet ping")
+}
+
+func TestWaitAgentUsesTheQuietPing(t *testing.T) {
+	r := newRig(t)
+	withSleeps(t, r)
+	r.m.AgentTimeout = time.Second
+	g := &pingGuest{}
+	if err := r.m.waitAgent(ctx, g, &Metadata{Name: "api"}, config.Host{Remote: "box"}); err != nil || g.pings != 1 {
+		t.Fatalf("err = %v, pings = %d", err, g.pings)
+	}
+}
+
+// seqPinger fails its quiet probe with each error in turn, then answers.
+type seqPinger struct {
+	guest
+	errs []error
+}
+
+func (g *seqPinger) ping(context.Context) error {
+	if len(g.errs) == 0 {
+		return nil
+	}
+	err := g.errs[0]
+	g.errs = g.errs[1:]
+	return err
+}
+
+// The quiet probe still says why the agent does not answer: once on the
+// first failure and again only when the reason changes.
+func TestWaitAgentLogsEachNewProbeError(t *testing.T) {
+	r := newRig(t)
+	withSleeps(t, r)
+	r.m.AgentTimeout = time.Minute
+	// Shaped like CLI.Ping's errors: the reason is guest output, which
+	// Error() leaves out.
+	guestErr := func(stderr string) error {
+		return fmt.Errorf("incus exec in api on remote box: %w", run.MarkGuest(&run.ExitError{Cmd: "incus exec", Code: 1, Stderr: stderr}))
+	}
+	booting := guestErr("Error: VM agent isn't currently running")
+	g := &seqPinger{errs: []error{booting, booting, booting, guestErr("Error: Instance is not running"), booting}}
+	if err := r.m.waitAgent(ctx, g, &Metadata{Name: "api"}, config.Host{Remote: "box"}); err != nil {
+		t.Fatal(err)
+	}
+	log := r.log.String()
+	if n := strings.Count(log, "VM agent isn't currently running"); n != 2 {
+		t.Errorf("booting error logged %d times, want 2 (first try, and after the change):\n%s", n, log)
+	}
+	if n := strings.Count(log, "Instance is not running"); n != 1 {
+		t.Errorf("new error logged %d times, want 1:\n%s", n, log)
 	}
 }

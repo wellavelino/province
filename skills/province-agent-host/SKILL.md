@@ -62,7 +62,7 @@ incus project create tasks \
   -c limits.instances=4 -c limits.cpu=8 -c limits.memory=8GiB -c limits.disk=200GiB
 ```
 
-Ask the owner for the numbers; the ones above are a starting point for a 16 GiB VM. The VM's RAM must exceed `limits.memory` plus the agent-host env and Incus overhead. With these limits set, every instance in the project must set `limits.cpu`, `limits.memory` and a root disk `size` itself (province always does). `restricted=true` also blocks unix-char device passthrough, so keep the site config's `tailscale.tun` at its default, `userspace`; `device` fails in this project (VMs need neither).
+Ask the owner for the numbers; the ones above are a starting point for a 16 GiB VM. The VM's RAM must exceed `limits.memory` plus the agent-host env and Incus overhead. With these limits set, every instance in the project must set `limits.cpu`, `limits.memory` and a root disk `size` itself (province always does). `restricted=true` also blocks unix-char device passthrough, so keep the site config's `tailscale.tun` at its default, `userspace`; `device` fails in this project (VMs need neither). If the owner wants `free_page_reporting: true` on this host, the project also needs `-c restricted.virtual-machines.lowlevel=allow`; read `docs/incus.md`, "Free page reporting", for what that opens, and get the owner's OK for it.
 
 Smoke test:
 

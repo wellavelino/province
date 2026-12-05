@@ -184,6 +184,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	md.Tun = m.Cfg.Tailscale.Tun
 	if md.Status == StatusPlanned {
 		md.Tag = m.Cfg.TagFor(host)
+		md.FreePageReporting = host.FreePageReporting
 	}
 	if err := m.untrustedRules(&o, md, host); err != nil {
 		return nil, err
@@ -459,7 +460,7 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 	if err != nil {
 		return "", err
 	}
-	m.logf("bootstrapping %s (%s); this installs packages and takes a few minutes", md.Name, md.guestRef(h))
+	m.logf("bootstrapping %s (%s); on a stock image this installs packages and takes a minute or more", md.Name, md.guestRef(h))
 	var out bytes.Buffer
 	if err := g.Exec(ctx, bytes.NewReader(payload), &out, "bash", "-s"); err != nil {
 		return "", err
@@ -471,7 +472,7 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 // guest agent; agentPoll is the pause between tries.
 const (
 	DefaultAgentTimeout = 2 * time.Minute
-	agentPoll           = 2 * time.Second
+	agentPoll           = 250 * time.Millisecond
 )
 
 // waitAgent runs `true` in g until it succeeds: a VM's agent, which every
@@ -491,19 +492,36 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 	if now == nil {
 		now = time.Now
 	}
+	// An Incus guest probes quietly: a booting VM fails many tries, and
+	// each would print the same error.
+	probe := func(ctx context.Context) error { return g.Exec(ctx, nil, nil, "true") }
+	if p, ok := g.(agentPinger); ok {
+		probe = p.ping
+	}
 	deadline := now().Add(timeout)
 	m.logf("waiting for the guest agent in %s (%s)", md.Name, md.guestRef(h))
 	// No exec starts at or after the deadline, and each one may run only
 	// for the time left, so the wait ends within timeout.
+	last := ""
 	for {
 		execCtx, cancel := context.WithTimeout(ctx, deadline.Sub(now()))
-		err := g.Exec(execCtx, nil, nil, "true")
+		err := probe(execCtx)
 		cancel()
 		if err == nil {
 			return nil
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		// The probe is quiet, so say why once, and again when it changes
+		// (a VM that stopped, a certificate the remote refuses).
+		why := errs.GuestOutput(err)
+		if why == "" {
+			why = err.Error()
+		}
+		if why != last {
+			m.logf("the guest agent in %s does not answer yet: %s", md.Name, why)
+			last = why
 		}
 		left := deadline.Sub(now())
 		if left > 0 {
@@ -517,6 +535,9 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 		}
 	}
 }
+
+// agentPinger is a guest with a quiet agent probe (incusGuest).
+type agentPinger interface{ ping(context.Context) error }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)

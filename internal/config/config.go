@@ -107,6 +107,11 @@ type Host struct {
 	StoragePool string `yaml:"storage_pool"` // root disk pool (default "default")
 	Network     string `yaml:"network"`      // eth0 network; empty keeps the profile's NIC
 	Image       string `yaml:"image"`        // default images:debian/13
+	// FreePageReporting turns on virtio-balloon free page reporting in
+	// VMs on this host, so the host gets memory the guest frees back. It
+	// sets raw.qemu.conf, which a restricted project refuses unless it
+	// sets restricted.virtual-machines.lowlevel=allow.
+	FreePageReporting bool `yaml:"free_page_reporting"`
 
 	// Isolated: envs on this host reach the internet and the tailnet but
 	// not the LAN (private and link-local ranges, the host included),

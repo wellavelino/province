@@ -94,6 +94,12 @@ The rules for untrusted code live in the site config, so an agent driving provin
 - [ ] Proxmox untrusted hosts, once Proxmox has VMs and isolation (sections 3 and 5).
 - [ ] An auth key per host (like `token_env`), so the agent's key never needs the trusted tag.
 
+## 7. Faster, cheaper untrusted VMs
+
+- [x] A pre-baked image (`scripts/incus-bake-image.sh`); bootstrap skips whatever the image already has.
+- [x] Poll the VM agent every 250 ms, quietly.
+- [x] Free page reporting, opt-in per Incus host (`free_page_reporting: true`), so the host gets a VM's freed memory back.
+
 ## Not building, for now
 
 Each of these was considered and set aside. Reopen one only with a concrete need.
@@ -102,4 +108,5 @@ Each of these was considered and set aside. Reopen one only with a concrete need
 - **Snapshots and `env reset`.** Recreating from a recipe takes minutes.
 - **More backends** (Docker, cloud VMs, NixOS hosts).
 - **Nix, Ansible or cloud-init as something province knows about.** A recipe's `run` can call any of them.
+- **A pool of pre-booted VMs.** Incus-only state outside an env (naming, ACL, ownership, TTL at claim); a baked image already brings bootstrap to a few seconds.
 - **A private dotfiles repo.** Needs a credential in the guest; wait for a design that keeps it out of state and config.

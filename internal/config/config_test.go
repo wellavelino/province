@@ -284,3 +284,21 @@ func TestParseTTL(t *testing.T) {
 		}
 	}
 }
+
+// free_page_reporting is an Incus-only, opt-in host setting.
+func TestFreePageReportingHost(t *testing.T) {
+	c, err := Load(writeYAML(t, strings.Replace(incusSite, "remote: box }", "remote: box, free_page_reporting: true }", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := c.HostByName("box"); !h.FreePageReporting {
+		t.Fatalf("free_page_reporting not read: %+v", h)
+	}
+	if c, err := Load(writeYAML(t, incusSite)); err != nil || c.Hosts[0].FreePageReporting {
+		t.Fatalf("free_page_reporting is not the default: %+v, %v", c, err)
+	}
+	proxmox := strings.Replace(mustRead(t, "testdata/site.yaml"), "ssh: pve1,", "ssh: pve1, free_page_reporting: true,", 1)
+	if _, err := Load(writeYAML(t, proxmox)); err == nil || !strings.Contains(err.Error(), "free_page_reporting is an incus setting") {
+		t.Fatalf("proxmox: err = %v", err)
+	}
+}

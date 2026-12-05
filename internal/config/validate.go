@@ -119,6 +119,9 @@ func validateProxmoxHost(h Host, where string, add func(string, ...any)) {
 	if h.Remote != "" || h.Project != "" || h.StoragePool != "" || h.Network != "" || h.Image != "" {
 		add("%s: remote, project, storage_pool, network and image are incus settings; this host's backend is proxmox", where)
 	}
+	if h.FreePageReporting {
+		add("%s: free_page_reporting is an incus setting; this host's backend is proxmox", where)
+	}
 	if h.Isolated {
 		add("%s: isolated is not supported on proxmox hosts yet (only on incus hosts)", where)
 	}
