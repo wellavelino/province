@@ -93,7 +93,7 @@ func TestDestroyTailscaleStepsAreBestEffort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Warnings) != 2 || !strings.Contains(res.Warnings[0], "logout") || !strings.Contains(res.Warnings[1], "TS_API_KEY") {
+	if len(res.Warnings) != 2 || !strings.Contains(res.Warnings[0], "tailscale logout in demo failed") || !strings.Contains(res.Warnings[1], "TS_API_KEY") {
 		t.Fatalf("warnings = %q", res.Warnings)
 	}
 
