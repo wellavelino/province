@@ -184,6 +184,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	md.Tun = m.Cfg.Tailscale.Tun
 	if md.Status == StatusPlanned {
 		md.Tag = m.Cfg.TagFor(host)
+		md.FreePageReporting = host.FreePageReporting
 	}
 	if err := m.untrustedRules(&o, md, host); err != nil {
 		return nil, err
@@ -501,6 +502,7 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 	m.logf("waiting for the guest agent in %s (%s)", md.Name, md.guestRef(h))
 	// No exec starts at or after the deadline, and each one may run only
 	// for the time left, so the wait ends within timeout.
+	last := ""
 	for {
 		execCtx, cancel := context.WithTimeout(ctx, deadline.Sub(now()))
 		err := probe(execCtx)
@@ -510,6 +512,16 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		// The probe is quiet, so say why once, and again when it changes
+		// (a VM that stopped, a certificate the remote refuses).
+		why := errs.GuestOutput(err)
+		if why == "" {
+			why = err.Error()
+		}
+		if why != last {
+			m.logf("the guest agent in %s does not answer yet: %s", md.Name, why)
+			last = why
 		}
 		left := deadline.Sub(now())
 		if left > 0 {

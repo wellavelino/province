@@ -148,6 +148,8 @@ What the script does, so you can do it by hand without the repo:
 
 Tailscale in the image uses userspace networking, the only mode province allows in a VM. With `--docker`, Docker is in the image but disabled: an env created with `--docker` enables it, and one without does not run it. With `--locales`, bake the locales your site's `locales` lists, or bootstrap still installs them.
 
+The image has no apt package lists (they would be stale by the time an env uses them). Bootstrap and a recipe's `packages` run `apt-get update` themselves when they install something, but a recipe `run` step that calls `apt-get install` must run `apt-get update` first, as it should on any image.
+
 The image is a cache, not the source of truth: bootstrap still runs on every create and installs what is missing, so a stale image costs time, not correctness. It does not refresh itself the way `images:debian/13` does, so rebake it on a schedule (weekly, say) to pick up security updates. If the host uses a project, pass it with `--project`, so the image is published where the host's envs are created.
 
 ## Free page reporting

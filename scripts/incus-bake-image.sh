@@ -108,23 +108,23 @@ p=()
 
 cleanup() {
   set +e
-  if incus info "$remote:$builder" "${p[@]}" >/dev/null 2>&1; then
-    incus delete --force "$remote:$builder" "${p[@]}"
+  if incus info "$remote:$builder" ${p[@]+"${p[@]}"} >/dev/null 2>&1; then
+    incus delete --force "$remote:$builder" ${p[@]+"${p[@]}"}
   fi
 }
 trap cleanup EXIT
 
-launch=(launch "$base" "$remote:$builder" --vm "${p[@]}" -c limits.cpu=2 -c limits.memory=2GiB)
+launch=(launch "$base" "$remote:$builder" --vm ${p[@]+"${p[@]}"} -c limits.cpu=2 -c limits.memory=2GiB)
 launch+=(-d "root,size=${disk}GiB")
 echo "incus-bake-image: launching $builder from $base" >&2
 incus "${launch[@]}" -q
 for i in $(seq 120); do
-  incus exec "$remote:$builder" "${p[@]}" -- true >/dev/null 2>&1 && break
+  incus exec "$remote:$builder" ${p[@]+"${p[@]}"} -- true >/dev/null 2>&1 && break
   [ "$i" = 120 ] && die "the builder's agent did not answer in 120 s"
   sleep 1
 done
-payload | incus exec "$remote:$builder" "${p[@]}" -- bash -s
-incus stop "$remote:$builder" "${p[@]}"
+payload | incus exec "$remote:$builder" ${p[@]+"${p[@]}"} -- bash -s
+incus stop "$remote:$builder" ${p[@]+"${p[@]}"}
 echo "incus-bake-image: publishing $remote:$alias" >&2
-incus publish "$remote:$builder" "$remote:" "${p[@]}" --alias "$alias" --reuse -q
-incus image info "$remote:$alias" "${p[@]}" | awk '/^Fingerprint|^Size/'
+incus publish "$remote:$builder" "$remote:" ${p[@]+"${p[@]}"} --alias "$alias" --reuse -q
+incus image info "$remote:$alias" ${p[@]+"${p[@]}"} | awk '/^Fingerprint|^Size/'

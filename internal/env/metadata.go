@@ -78,6 +78,10 @@ type Metadata struct {
 	// tailscale.tag), set while planned and kept once applied. Empty in
 	// records from before per-host tags: the site's tag.
 	Tag string `json:"tailscale_tag,omitempty"`
+	// FreePageReporting: the env's host had free_page_reporting: true
+	// while the env was planned; kept once applied, so turning the host
+	// setting on or off never changes a running VM's QEMU config.
+	FreePageReporting bool `json:"free_page_reporting,omitempty"`
 	// TofuOutOfSync: a move re-homed the guest but the tofu state could not
 	// be pointed at it; TofuFix are the steps that finish it by hand.
 	TofuOutOfSync bool     `json:"tofu_out_of_sync,omitempty"`

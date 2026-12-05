@@ -175,3 +175,25 @@ func TestFreePageReportingReachesTheVM(t *testing.T) {
 		}
 	}
 }
+
+// free_page_reporting is recorded while the env is planned and kept once
+// applied: turning it on later must not plan a raw.qemu.conf change on a
+// running VM.
+func TestFreePageReportingIsKeptOnceApplied(t *testing.T) {
+	r := newRig(t)
+	clock(r)
+	box := withIncus(t, r)
+	untrust(r, box)
+	// A VM applied before the host setting was turned on, whose bootstrap
+	// failed: the retry re-applies its tofu config.
+	seed(t, r, Metadata{Name: "api", Host: "box", Backend: "incus", Kind: KindVM, Status: StatusBootstrapFailed,
+		Tag: "tag:agent", TTL: "24h0m0s", ExpiresAt: fixedNow.Add(time.Hour)})
+	r.m.Cfg.Hosts[2].FreePageReporting = true
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	tf, _ := os.ReadFile(filepath.Join(r.dir("api"), "main.tf.json"))
+	if strings.Contains(string(tf), "raw.qemu.conf") || r.metadata(t, "api").FreePageReporting {
+		t.Fatalf("an applied VM picked up the new host setting:\n%s", tf)
+	}
+}

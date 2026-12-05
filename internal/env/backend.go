@@ -364,7 +364,7 @@ func (b incusBackend) mainTF(md *Metadata, _ []string, p planned) ([]byte, error
 		Name: md.Name, Remote: b.h.Remote, Project: b.h.Project, Image: b.h.Image,
 		Pool: b.h.StoragePool, Network: b.h.Network, CPU: md.CPU, RAM: md.RAM, Disk: md.Disk,
 		VM: md.vm(), Docker: md.Docker, TunDevice: !md.vm() && md.Tun == config.TunDevice,
-		Isolated: md.Isolated, Gateways: p.Gateways, FreePageReporting: b.h.FreePageReporting,
+		Isolated: md.Isolated, Gateways: p.Gateways, FreePageReporting: md.FreePageReporting,
 	})
 }
 

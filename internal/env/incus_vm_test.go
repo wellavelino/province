@@ -298,3 +298,38 @@ func TestWaitAgentUsesTheQuietPing(t *testing.T) {
 		t.Fatalf("err = %v, pings = %d", err, g.pings)
 	}
 }
+
+// seqPinger fails its quiet probe with each error in turn, then answers.
+type seqPinger struct {
+	guest
+	errs []error
+}
+
+func (g *seqPinger) ping(context.Context) error {
+	if len(g.errs) == 0 {
+		return nil
+	}
+	err := g.errs[0]
+	g.errs = g.errs[1:]
+	return err
+}
+
+// The quiet probe still says why the agent does not answer: once on the
+// first failure and again only when the reason changes.
+func TestWaitAgentLogsEachNewProbeError(t *testing.T) {
+	r := newRig(t)
+	withSleeps(t, r)
+	r.m.AgentTimeout = time.Minute
+	booting := errors.New("Error: VM agent isn't currently running")
+	g := &seqPinger{errs: []error{booting, booting, booting, errors.New("Error: Instance is not running"), booting}}
+	if err := r.m.waitAgent(ctx, g, &Metadata{Name: "api"}, config.Host{Remote: "box"}); err != nil {
+		t.Fatal(err)
+	}
+	log := r.log.String()
+	if n := strings.Count(log, "VM agent isn't currently running"); n != 2 {
+		t.Errorf("booting error logged %d times, want 2 (first try, and after the change):\n%s", n, log)
+	}
+	if n := strings.Count(log, "Instance is not running"); n != 1 {
+		t.Errorf("new error logged %d times, want 1:\n%s", n, log)
+	}
+}
