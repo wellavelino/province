@@ -25,7 +25,7 @@ Each environment is an LXC container (or, on Incus, a VM) on your tailnet: your 
 - [Recovery](#recovery)
 - [Development](#development)
 
-Guides: [Recipes](docs/recipes.md), [Incus hosts](docs/incus.md). Roadmap: [docs/todo.md](docs/todo.md). Agent instructions: [skills/province/SKILL.md](skills/province/SKILL.md).
+Guides: [Recipes](docs/recipes.md), [Incus hosts](docs/incus.md). Roadmap: [docs/todo.md](docs/todo.md). Agent instructions: [skills/province/SKILL.md](skills/province/SKILL.md); for throwaway untrusted VMs on an [agent host](docs/incus.md#agent-host), [skills/province-agent-envs/SKILL.md](skills/province-agent-envs/SKILL.md).
 
 ## How it works
 
@@ -287,7 +287,7 @@ When the site also has trusted hosts, an untrusted host needs a `tag` of its own
 Grant `tag:agent` no `src`, and give it no `funnel` nodeAttr. Give agents an auth key tagged only `tag:agent`, never one that can mint your trusted tag.
 
 The limits:
-- A TTL only marks an env; `env gc --yes` removes it (from cron or an agent).
+- A TTL only marks an env; `env gc --yes` removes it (from a timer: see [Agent host](docs/incus.md#agent-host)).
 - The rules apply to envs on untrusted hosts only. A site config that also lists trusted hosts, like the example above, lets whoever uses it pass `--host` to a trusted one: give an agent its own site config with untrusted hosts only.
 - These rules hold against an agent that drives province. An agent that can edit its own site config is held only by its auth key's tag and the Incus project's limits, not by this file: keep the config where the agent cannot write.
 
@@ -370,7 +370,7 @@ Every command takes `--json`: stdout then holds exactly one JSON document, the r
 
 ### Disposable and protected envs
 
-An env stays until it is destroyed. For one that should not outlive its task, pass `--ttl` to `env create`: the clock starts when `--apply` creates the guest (a plan-only env has nothing to collect), and the expiry is recorded as `expires_at`. Re-running `--apply` with a new `--ttl` (after a failed bootstrap) restarts the clock. Nothing runs in the background: `province env gc --yes` destroys what has expired; run it from cron or an agent. An env that cannot be destroyed (a refused or failed destroy, such as one whose move left it `tofu_out_of_sync`) is reported `failed` and kept.
+An env stays until it is destroyed. For one that should not outlive its task, pass `--ttl` to `env create`: the clock starts when `--apply` creates the guest (a plan-only env has nothing to collect), and the expiry is recorded as `expires_at`. Re-running `--apply` with a new `--ttl` (after a failed bootstrap) restarts the clock. Nothing runs in the background: `province env gc --yes` destroys what has expired; run it from a timer (see [Agent host](docs/incus.md#agent-host)). An env that cannot be destroyed (a refused or failed destroy, such as one whose move left it `tofu_out_of_sync`) is reported `failed` and kept.
 
 For one that must not go by mistake, pass `--protect` (or later run `province env protect <name>`): `env destroy`, even with `--yes`, and `env gc` refuse it until `province env protect <name> --off`.
 
