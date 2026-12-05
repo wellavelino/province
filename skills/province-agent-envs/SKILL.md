@@ -9,7 +9,7 @@ You run on an Incus agent host (see `docs/incus.md`, "Agent host"). Its site con
 
 ## Rules
 
-1. Name each env `task-<id>`, using lowercase letters, digits and dashes (for example `task-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')`).
+1. Name each env `task-<id>`, using lowercase letters, digits and dashes (for example `task-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')`). Never reuse an id: a new VM has a new host key, and ssh refuses a changed one.
 2. **Destroy every env you create** when the work ends, whether it succeeded or failed. You may pass `--yes` for `task-*` envs you created in this session. Ask the owner before you destroy any other env.
 3. **No secrets in the VM.** Never copy in tokens, SSH private keys, `.env` files, `~/.config/gh`, `~/.gitconfig` credentials or the Incus client config. Never forward your ssh agent (`-A`). If the work needs a credential, stop and ask the owner.
 4. **Nothing is pushed from inside the VM.** Commit, push and open PRs on the host, after you review the files you copied back.
@@ -62,7 +62,7 @@ Never copy `.git` (its hooks and config) back from the VM. Diff the files agains
 province env destroy task-<id> --yes --json
 ```
 
-Run it on every path out of the task, including errors and interruptions. If it fails, report the error to the owner. Do not delete the state dir or the Incus instance by hand.
+Run it on every path out of the task, including errors and interruptions. A warning `NOT revoked (TS_API_KEY is not set)` is expected on an agent host and needs no action. If the destroy fails, report the error to the owner. Do not delete the state dir or the Incus instance by hand.
 
 ## What is refused here, by design
 

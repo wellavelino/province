@@ -163,7 +163,7 @@ Tailnet policy: `tag:agent` gets no grants as a source and no `funnel` nodeAttr,
 "ssh": [ { "action": "accept", "src": ["tag:agent-host"], "dst": ["tag:agent"], "users": ["dev"] } ]
 ```
 
-The agent's `TS_AUTHKEY` is reusable, ephemeral, pre-approved and tagged `tag:agent` only (see [Tailscale setup](../README.md#tailscale-setup)). Ephemeral matters here: do not give the agent a `TS_API_KEY`, which could delete other devices. Without that key a destroyed VM's node stays listed offline until Tailscale removes it.
+The agent's `TS_AUTHKEY` is reusable, ephemeral, pre-approved and tagged `tag:agent` only (see [Tailscale setup](../README.md#tailscale-setup)). Ephemeral matters here: do not give the agent a `TS_API_KEY`, which could delete other devices. Without it, `env destroy` logs the VM out of the tailnet, so its ephemeral node goes, but still warns `NOT revoked (TS_API_KEY is not set)`: that warning is expected here. Only a VM whose logout failed stays listed offline until Tailscale removes it.
 
 A TTL only marks an env as expired. Remove expired envs with a daily systemd user timer for the agent's user. It needs no secrets. Change the paths to match your host:
 
