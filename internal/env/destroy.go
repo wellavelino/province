@@ -2,8 +2,10 @@ package env
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/wellavelino/province/internal/errs"
 )
@@ -87,7 +89,10 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 		case st != "running":
 			m.logf("info: %s is %s; skipping tailscale logout", name, st)
 		default:
-			if err := g.Exec(ctx, nil, nil, "tailscale", "logout"); err != nil {
+			switch timedOut, err := m.boundedExec(ctx, g, "tailscale", "logout"); {
+			case timedOut:
+				warn("%s: guest logout timed out after %s; node will be removed through the API if TS_API_KEY is set", name, guestExecTimeout)
+			case err != nil:
 				warn("tailscale logout in %s failed: %v", name, err)
 			}
 		}
@@ -139,4 +144,39 @@ func (m *Manager) revokeNode(ctx context.Context, md *Metadata, warn func(string
 			notRevoked(fmt.Sprintf("no device named %s with tag %s at %s", name, m.tagOf(md), md.TailscaleIP))
 		}
 	}
+}
+
+// guestExecTimeout bounds each command destroy runs inside the guest. An
+// untrusted guest is adversarial: a `tailscale` that never returns must not
+// hold up its own destroy, nor gc's destroy of every env after it.
+const guestExecTimeout = 30 * time.Second
+
+// errGuestExecTimeout is the cancel cause of an exec that ran out of time.
+var errGuestExecTimeout = errors.New("guest exec timed out")
+
+// boundedExec runs argv in g and cancels it once guestExecTimeout has
+// passed, as m.Sleep counts it. timedOut reports that the limit, not ctx,
+// ended it. Exec stays synchronous: both clients run their process with
+// exec.CommandContext, which kills it on cancel and bounds the wait for
+// its output (run.Local's WaitDelay), so no local process or goroutine is
+// left running when this returns. What the guest (or, on Proxmox, the
+// host's `pct exec`) still runs ends when tofu destroy stops the guest.
+func (m *Manager) boundedExec(ctx context.Context, g guest, argv ...string) (timedOut bool, err error) {
+	sleep := m.Sleep
+	if sleep == nil {
+		sleep = sleepCtx
+	}
+	execCtx, cancel := context.WithCancelCause(ctx)
+	timer := make(chan struct{})
+	go func() {
+		defer close(timer)
+		if sleep(execCtx, guestExecTimeout) == nil {
+			cancel(errGuestExecTimeout)
+		}
+	}()
+	err = g.Exec(execCtx, nil, nil, argv...)
+	cancel(nil) // ends the timer; a cause already set is kept
+	<-timer
+	timedOut = err != nil && ctx.Err() == nil && errors.Is(context.Cause(execCtx), errGuestExecTimeout)
+	return timedOut, err
 }
