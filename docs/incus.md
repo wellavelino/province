@@ -133,9 +133,9 @@ Give the agent a site config of its own with only untrusted hosts, and store it 
 ```yaml
 state_dir: ~/agent-state/province
 user: dev
-ssh_public_keys: [~/.ssh/id_ed25519.pub]   # the agent user's key on the host
+ssh_public_keys: [~/.ssh/id_ed25519.pub]   # plain-SSH fallback; Tailscale SSH is the default
 tailscale: { tag: "tag:agent" }
-defaults: { cpu: 2, ram: 4096, disk: 20 }
+defaults: { cpu: 2, ram: 4096, disk: 20, recipe: agent }
 
 hosts:
   - name: agent
@@ -147,13 +147,25 @@ hosts:
     tag: "tag:agent"
     max_ttl: 72h                # default and longest --ttl
     free_page_reporting: true   # long-lived VMs give freed memory back
+
+recipes:
+  agent:
+    packages: [rsync, git]      # rsync copies code in; add the tools your tasks need
 ```
 
-With one host, `env create` needs no `--host`. If the host sets a restricted `project`, `free_page_reporting` also needs the project setting described in [Free page reporting](#free-page-reporting).
+With one host, `env create` needs no `--host`. To cap how many VMs agents can run, set a `project` with `limits.instances`, `limits.cpu` and `limits.memory`. A restricted project then also needs the setting described in [Free page reporting](#free-page-reporting) for `free_page_reporting`.
 
-Tailnet policy: `tag:agent` gets no grants as a source and no `funnel` nodeAttr, so a VM can be reached but cannot reach anything on the tailnet or publish itself. The agent's `TS_AUTHKEY` is tagged `tag:agent` only. See [Untrusted hosts](../README.md#untrusted-hosts) for the policy snippet.
+Tailnet policy: `tag:agent` gets no grants as a source and no `funnel` nodeAttr, so a VM cannot reach anything on the tailnet or publish itself (see [Untrusted hosts](../README.md#untrusted-hosts) for the snippet). The host itself is a tailnet node with its own tag, here `tag:agent-host`. It needs a grant and an `accept` SSH rule into `tag:agent`, because an unattended agent cannot answer a `check` prompt:
 
-A TTL only marks an env as expired. Remove expired envs with a daily systemd user timer for the agent's user. Change the paths to match your host. The environment file holds `TS_API_KEY` (so destroy removes the tailnet node), is readable by that user only, and its values stay out of the unit:
+```json
+"tagOwners": { "tag:agent": ["autogroup:admin"], "tag:agent-host": ["autogroup:admin"] },
+"grants": [ { "src": ["tag:agent-host"], "dst": ["tag:agent"], "ip": ["22"] } ],
+"ssh": [ { "action": "accept", "src": ["tag:agent-host"], "dst": ["tag:agent"], "users": ["dev"] } ]
+```
+
+The agent's `TS_AUTHKEY` is reusable, ephemeral, pre-approved and tagged `tag:agent` only (see [Tailscale setup](../README.md#tailscale-setup)). Ephemeral matters here: do not give the agent a `TS_API_KEY`, which could delete other devices. Without that key a destroyed VM's node stays listed offline until Tailscale removes it.
+
+A TTL only marks an env as expired. Remove expired envs with a daily systemd user timer for the agent's user. It needs no secrets. Change the paths to match your host:
 
 ```ini
 # ~/.config/systemd/user/province-gc.service
@@ -164,7 +176,6 @@ Description=Destroy expired province envs
 Type=oneshot
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=PROVINCE_CONFIG=/etc/province/agent.yaml
-EnvironmentFile=%h/.config/province/gc.env
 ExecStart=/usr/local/bin/province env gc --yes --json
 ```
 
@@ -187,7 +198,7 @@ systemctl --user enable --now province-gc.timer
 loginctl enable-linger "$USER"   # run user timers without a login session
 ```
 
-`PATH` must include `tofu`, which `env destroy` runs. `journalctl --user -u province-gc` shows each run's JSON.
+`PATH` must include `tofu` and `incus`, which `env destroy` runs. `journalctl --user -u province-gc` shows each run's JSON.
 
 ## Pre-baked images
 
