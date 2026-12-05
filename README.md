@@ -420,7 +420,7 @@ Two more tests run against real systems:
 
 CI (`.github/workflows/ci.yml`) runs all four on every push and pull request.
 
-Benchmarks of untrusted VM creates (time per phase, host RAM), and how to run them in a throwaway Incus server: [docs/benchmarks.md](docs/benchmarks.md). Pre-baked VM images: [docs/incus.md](docs/incus.md#pre-baked-images).
+Pre-baked VM images: [docs/incus.md](docs/incus.md#pre-baked-images).
 
 Design history: [docs/brief.md](docs/brief.md) and [docs/plan-v1.md](docs/plan-v1.md), the notes the first version was built from.
 

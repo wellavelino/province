@@ -96,29 +96,9 @@ The rules for untrusted code live in the site config, so an agent driving provin
 
 ## 7. Faster, cheaper untrusted VMs
 
-Measured with `scripts/bench-incus.sh`; numbers in [benchmarks.md](benchmarks.md).
-
-- [x] A repeatable benchmark: `scripts/bench-incus.sh`, and `scripts/bench-sandbox.sh` for a throwaway Incus server in Docker.
 - [x] A pre-baked image (`scripts/incus-bake-image.sh`); bootstrap skips whatever the image already has.
-- [x] Poll the VM agent every 250 ms, quietly (within noise; kept).
-- [x] Measured and not built: a tofu plugin cache (`tofu_init` is about 0.5 s already); a 1 GiB default (a docs recommendation instead).
-- [ ] Free page reporting, so the host gets a guest's freed memory back: measured, waiting on a decision (opt-in per host, since restricted projects refuse `raw.qemu.conf`).
-- [ ] A pool of pre-booted VMs: design below, not built.
-
-### Design: a pool of pre-booted VMs
-
-Goal: a create that only claims a running VM. With a baked image, boot (`prepare`) is the largest phase left. A pool would cut a create to the claim, the tailnet join and the recipe. Hard parts, each a decision before any code:
-
-- **Naming.** The code assumes the instance name is the env name (`incusGuest`, `incusBackend.identify`), and Incus cannot rename a running instance. Either pooled VMs carry a neutral name and the env maps to it in its metadata, or a claim stops, renames and starts the VM, which costs most of the boot it was meant to save.
-- **ACL.** The isolation ACL is named `province-<env>` and must be on the NIC before the VM first reaches the network. A pooled VM needs a pool ACL with the same rules, swapped for the env's at claim, or a neutral ACL name kept for life.
-- **Ownership.** tofu owns each instance. A claim either imports the VM into the env's state (`tofu import`) or pooled envs skip tofu, which forks the create path.
-- **TTL.** It starts at apply today; for a pooled VM it must start at claim.
-- **Auth key.** It reaches the VM only at claim, never while it waits in the pool; the join stays in the bootstrap.
-- **Sizing.** A pooled VM has fixed `--cpu`/`--ram`/`--disk`. A claim with other sizes either falls back to a normal create, or resizes live: CPU hotplug, a memory change through the balloon (which ties to the free page reporting results) and a disk grow.
-- **Refill.** No daemon: a `province pool fill` run from cron or a systemd timer, like `env gc`.
-- **Reuse.** A VM never goes back to the pool: a claimed VM ran untrusted code.
-- **Idle cost.** Each pooled VM holds its idle host RSS (about 0.9 GiB from the stock image, about 0.5 GiB from a baked one), so N pooled VMs cost N times that before any agent runs.
-- **The rule.** A pool is Incus-only and is state province has to manage outside an env. That breaks "same on every backend" above, so it needs a concrete need first: many short agent runs where boot time dominates.
+- [x] Poll the VM agent every 250 ms, quietly.
+- [x] Free page reporting, opt-in per Incus host (`free_page_reporting: true`), so the host gets a VM's freed memory back.
 
 ## Not building, for now
 
@@ -128,4 +108,5 @@ Each of these was considered and set aside. Reopen one only with a concrete need
 - **Snapshots and `env reset`.** Recreating from a recipe takes minutes.
 - **More backends** (Docker, cloud VMs, NixOS hosts).
 - **Nix, Ansible or cloud-init as something province knows about.** A recipe's `run` can call any of them.
+- **A pool of pre-booted VMs.** Incus-only state outside an env (naming, ACL, ownership, TTL at claim); a baked image already brings bootstrap to a few seconds.
 - **A private dotfiles repo.** Needs a credential in the guest; wait for a design that keeps it out of state and config.

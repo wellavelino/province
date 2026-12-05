@@ -157,27 +157,21 @@ install_tailscale() {
     log "installing Tailscale"
     curl -fsSL https://tailscale.com/install.sh | sh
   fi
-  local flags='FLAGS="--tun=userspace-networking"' changed=0
+  local flags='FLAGS="--tun=userspace-networking"'
   if [ "$P_TUN" = userspace ]; then
-    if ! grep -qx "$flags" "$TAILSCALED_DEFAULTS" 2>/dev/null; then
-      changed=1
-      if grep -q '^FLAGS=' "$TAILSCALED_DEFAULTS" 2>/dev/null; then
-        sed -i "s|^FLAGS=.*|$flags|" "$TAILSCALED_DEFAULTS"
-      else
-        printf '%s\n' "$flags" >>"$TAILSCALED_DEFAULTS"
+    if grep -qx "$flags" "$TAILSCALED_DEFAULTS" 2>/dev/null; then
+      # A pre-baked image has tailscaled set up and running: leave it be.
+      if systemctl is-active --quiet tailscaled; then
+        return 0
       fi
+    elif grep -q '^FLAGS=' "$TAILSCALED_DEFAULTS" 2>/dev/null; then
+      sed -i "s|^FLAGS=.*|$flags|" "$TAILSCALED_DEFAULTS"
+    else
+      printf '%s\n' "$flags" >>"$TAILSCALED_DEFAULTS"
     fi
   elif [ ! -c "$TUN_DEV" ]; then
     log "tailscale.tun is device but /dev/net/tun is missing in the container"
     return 1
-  elif grep -qx "$flags" "$TAILSCALED_DEFAULTS" 2>/dev/null; then
-    # Bootstrapped with userspace before the site switched to device.
-    changed=1
-    sed -i 's|^FLAGS=.*|FLAGS=""|' "$TAILSCALED_DEFAULTS"
-  fi
-  # A pre-baked image has tailscaled set up and running: leave it be.
-  if [ "$changed" = 0 ] && systemctl is-active --quiet tailscaled; then
-    return 0
   fi
   systemctl enable tailscaled
   systemctl restart tailscaled
