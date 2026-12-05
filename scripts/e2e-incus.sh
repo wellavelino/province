@@ -32,11 +32,13 @@ envs=()     # every env this run planned or created, for cleanup
 listener="" # pid of the LAN stand-in HTTP server
 holder=""   # pid of the flock holding an env's lock
 port=8099
+tsaddr=""   # a tailnet-range address put on the runner's loopback, if any
 
 cleanup() {
   set +e
   [ -n "$listener" ] && kill "$listener" 2>/dev/null
   [ -n "$holder" ] && kill "$holder" 2>/dev/null
+  [ -n "$tsaddr" ] && sudo -n ip addr del "$tsaddr/32" dev lo
   for n in "${envs[@]}"; do
     if [ -d "$work/state/$n" ]; then
       "$province" env protect "$n" --off >/dev/null
@@ -209,7 +211,7 @@ if [ -n "${TS_AUTHKEY:-}" ]; then
   run 0 "$province" env show "$c" --json
   check '.isolated' "C show isolated"
 
-  step "isolation: C reaches the internet and DNS, not the LAN; V (no ACL) is the control"
+  step "isolation: C reaches the internet and DNS, not the LAN or a tailnet address on the host; V (no ACL) is the control"
   # A stand-in LAN service on the Incus host, on every address: the
   # runner's primary IPv4 and the bridge gateway, on a non-DNS port.
   mkdir "$work/www" && echo ok >"$work/www/index.html"
@@ -224,6 +226,18 @@ if [ -n "${TS_AUTHKEY:-}" ]; then
   10.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) targets+=("$host_ip") ;;
   *) skip "probe of $host_ip: not a private address, so not LAN to the ACL" ;;
   esac
+  # A stand-in for the Incus host's own tailnet address: on a host that
+  # runs Tailscale, a packet to a tailnet address would leave under the
+  # host's identity. The runner has no Tailscale, so put a tailnet-range
+  # address on its loopback; V reaches it, C and W must not.
+  if sudo -n ip addr add 100.127.255.1/32 dev lo 2>/dev/null; then
+    tsaddr=100.127.255.1
+    targets+=("$tsaddr")
+  elif [ -n "${GITHUB_ACTIONS:-}" ]; then
+    fail "could not put a tailnet-range address on the runner's loopback, so the tailnet probe would not run"
+  else
+    skip "probe of a tailnet-range address on the host: no passwordless sudo, or the address is taken"
+  fi
   for i in 1 2 3 4 5 6 7 8 9 10; do
     curl -fsS --max-time 2 -o /dev/null "http://$gw:$port/" && break
     [ "$i" = 10 ] && fail "the stand-in LAN service on port $port did not start"
@@ -235,10 +249,11 @@ if [ -n "${TS_AUTHKEY:-}" ]; then
     rc=$(probe "$c" "http://$ip:$port/")
     case "$rc" in
     7 | 28) echo "ok: C cannot reach $ip:$port (curl exit $rc)" ;;
-    0) fail "isolated C reached $ip:$port on the LAN" ;;
+    0) fail "isolated C reached $ip:$port (LAN or tailnet range)" ;;
     *) fail "probe of $ip:$port from C failed oddly (exit $rc): not a network refusal" ;;
     esac
   done
+  echo "ok: C reaches none of the LAN and tailnet-range targets on the host"
   incus exec "local:$c" -- getent ahostsv4 www.debian.org || fail "DNS does not work in C"
   rc=$(probe "$c" "https://www.debian.org/")
   [ "$rc" = 0 ] || fail "C cannot reach https://www.debian.org (curl exit $rc)"
@@ -266,17 +281,23 @@ YAML
     incus network acl show "local:province-$w" >/dev/null || fail "ACL province-$w is missing"
     incus exec "local:$w" -- tailscale ip -4
 
-    step "W is isolated: no LAN, internet works"
+    step "W is isolated: no LAN, no tailnet range through the host, internet works"
     for ip in "${targets[@]}"; do
       rc=$(probe "$w" "http://$ip:$port/")
       case "$rc" in
       7 | 28) echo "ok: W cannot reach $ip:$port (curl exit $rc)" ;;
-      0) fail "untrusted W reached $ip:$port on the LAN" ;;
+      0) fail "untrusted W reached $ip:$port (LAN or tailnet range)" ;;
       *) fail "probe of $ip:$port from W failed oddly (exit $rc)" ;;
       esac
     done
     rc=$(probe "$w" "https://www.debian.org/")
     [ "$rc" = 0 ] || fail "W cannot reach https://www.debian.org (curl exit $rc)"
+    # Its own Tailscale still reaches the coordination server (a
+    # control-plane check: the CI tag may not see a peer to ping). Closing
+    # the tailnet ranges on eth0 leaves tailscaled its public paths.
+    incus exec "local:$w" -- tailscale status --json | jq -e '.BackendState == "Running" and .Self.Online' >/dev/null ||
+      fail "W's own Tailscale is not connected"
+    echo "ok: W's own Tailscale is running and online"
 
     step "W refuses publishing, protection and a ttl renewal (exit 2), live"
     run 2 pu env expose "$w" --port 3000 --yes --json

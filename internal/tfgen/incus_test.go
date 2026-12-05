@@ -185,6 +185,20 @@ func TestIncusIsolated(t *testing.T) {
 	if strings.Join(dns, "; ") != "udp 10.148.12.1 53,67,547; tcp 10.148.12.1 53" {
 		t.Errorf("gateway rules = %q", dns)
 	}
+	// No egress to the tailnet ranges: on a host that runs Tailscale, a
+	// packet to a tailnet address on eth0 is routed into the host's own
+	// tailnet connection, under the host's identity and grants.
+	for _, r := range acl.Egress {
+		for _, d := range strings.Split(r.Destination, ",") {
+			lo, hi := parseDest(t, d)
+			for _, tr := range TailnetRanges {
+				p := netip.MustParsePrefix(tr)
+				if lo.Is4() == p.Addr().Is4() && !hi.Less(p.Addr()) && !lastAddr(p).Less(lo) {
+					t.Errorf("egress rule %+v allows %s, which overlaps the tailnet range %s", r, d, tr)
+				}
+			}
+		}
+	}
 
 	for _, bad := range []Incus{{Name: "demo", Isolated: true, Gateways: []string{"10.0.0.1"}}, {Name: "demo", Network: "incusbr0", Isolated: true}} {
 		if _, err := GenerateIncus(bad); err == nil {
@@ -196,8 +210,23 @@ func TestIncusIsolated(t *testing.T) {
 	}
 }
 
-// TestIsolatedAllowedIsComplement checks that isolatedAllowed and
-// IsolatedLAN together cover every address exactly once.
+// parseDest parses an ACL destination entry (an address, a prefix or a
+// lo-hi range) into its first and last address.
+func parseDest(t *testing.T, d string) (lo, hi netip.Addr) {
+	t.Helper()
+	if l, h, ok := strings.Cut(d, "-"); ok {
+		return netip.MustParseAddr(l), netip.MustParseAddr(h)
+	}
+	if p, err := netip.ParsePrefix(d); err == nil {
+		return p.Masked().Addr(), lastAddr(p)
+	}
+	a := netip.MustParseAddr(d)
+	return a, a
+}
+
+// TestIsolatedAllowedIsComplement checks that isolatedAllowed, IsolatedLAN
+// and TailnetRanges together cover every address exactly once (a tailnet
+// range inside a LAN range, fd7a:115c:a1e0::/48 in fc00::/7, counts once).
 func TestIsolatedAllowedIsComplement(t *testing.T) {
 	type span struct{ lo, hi netip.Addr }
 	var spans []span
@@ -208,6 +237,12 @@ func TestIsolatedAllowedIsComplement(t *testing.T) {
 	for _, c := range IsolatedLAN {
 		p := netip.MustParsePrefix(c)
 		spans = append(spans, span{p.Addr(), lastAddr(p)})
+	}
+	for _, c := range TailnetRanges {
+		p := netip.MustParsePrefix(c)
+		if !slices.ContainsFunc(IsolatedLAN, func(l string) bool { return netip.MustParsePrefix(l).Overlaps(p) }) {
+			spans = append(spans, span{p.Addr(), lastAddr(p)})
+		}
 	}
 	for _, fam := range []struct{ first, last netip.Addr }{
 		{netip.MustParseAddr("0.0.0.0"), netip.MustParseAddr("255.255.255.255")},
@@ -245,12 +280,27 @@ func TestIsolatedAllowedIsComplement(t *testing.T) {
 			t.Errorf("%s is not in the LAN ranges", lan)
 		}
 	}
-	for _, keep := range []string{"ff02::2", "ff02::1:2", "fec0::1", "100.100.100.100", "8.8.8.8"} {
+	for _, ts := range []string{"100.64.0.1", "100.100.100.100", "100.127.255.254", "fd7a:115c:a1e0::1"} {
+		a := netip.MustParseAddr(ts)
+		for _, r := range isolatedAllowed {
+			lo, hi := parseDest(t, r)
+			if !a.Less(lo) && !hi.Less(a) {
+				t.Errorf("tailnet address %s is allowed (%s)", ts, r)
+			}
+		}
+	}
+	for _, keep := range []string{"ff02::2", "ff02::1:2", "fec0::1", "100.63.255.255", "100.128.0.0", "8.8.8.8"} {
 		a := netip.MustParseAddr(keep)
 		for _, c := range IsolatedLAN {
 			if netip.MustParsePrefix(c).Contains(a) {
 				t.Errorf("%s is in the LAN ranges (%s)", keep, c)
 			}
+		}
+		if !slices.ContainsFunc(isolatedAllowed, func(r string) bool {
+			lo, hi := parseDest(t, r)
+			return !a.Less(lo) && !hi.Less(a)
+		}) {
+			t.Errorf("%s is not in isolatedAllowed", keep)
 		}
 	}
 }

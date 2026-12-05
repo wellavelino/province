@@ -262,7 +262,7 @@ export PROVINCE_TOKEN_PVE2='province@pve!cli=…'   # from pve2
 
 **Proxmox host fields:** `name` (what you pass to `--host`), `node` (the Proxmox node name), `endpoint` (the API URL, https), `ssh` (destination for the [shell access](#shell-access-to-the-host)), `sudo` (true when `ssh` is not root), `insecure` (skip TLS verification for this host only), `dump_dir` (where `guest move` puts the dump on the target, default `/var/lib/vz/dump`), `token_env` (the variable holding this host's token, default `PROXMOX_VE_API_TOKEN`). tofu gets the token as `PROXMOX_VE_API_TOKEN` in its environment, never as an argument.
 
-**Incus host fields:** `backend: incus`, `remote` (required), `project`, `storage_pool`, `network`, `image`, `isolated` (envs reach the internet and the tailnet but not the LAN; needs `network`), `untrusted` and `max_ttl` (see below), `free_page_reporting` (VMs hand freed memory back to the host; see [docs/incus.md](docs/incus.md#free-page-reporting)). See [Incus hosts](docs/incus.md#isolated-envs).
+**Incus host fields:** `backend: incus`, `remote` (required), `project`, `storage_pool`, `network`, `image`, `isolated` (envs reach the internet but not the LAN, nor the tailnet through the host; their own Tailscale still works; needs `network`), `untrusted` and `max_ttl` (see below), `free_page_reporting` (VMs hand freed memory back to the host; see [docs/incus.md](docs/incus.md#free-page-reporting)). See [Incus hosts](docs/incus.md#isolated-envs).
 
 **Any host:** `tag`, the one tailnet tag its envs join with (default `tailscale.tag`; a single `tag:<name>` of letters, digits and dashes, no list; the same holds for `tailscale.tag`, so a config with a tag list there no longer loads). It is recorded with each env as `tailscale_tag` while the env is planned, and kept once the env is applied: destroy finds and deletes the env's node by that tag. `TS_AUTHKEY` must carry the tag or own it (in `tagOwners`); otherwise `tailscale up` fails and the env is `bootstrap_failed`. A changed `tag` does not reach an env that is already applied: destroy it and plan it again.
 
@@ -271,7 +271,7 @@ export PROVINCE_TOKEN_PVE2='province@pve!cli=…'   # from pve2
 For code nobody vouches for, such as AI agents, give them an Incus host with `untrusted: true`. The site config enforces the rules for every env on that host, so an agent creating envs there cannot opt out of them with a flag:
 
 - every env is a VM (`--kind lxc` is refused), with its own kernel;
-- the host must be `isolated: true`, so envs reach the internet and the tailnet but not the LAN;
+- the host must be `isolated: true`, so envs reach the internet but not the LAN, and tailnet addresses only through their own Tailscale, under their own tag;
 - every env has a TTL: no `--ttl` means `max_ttl` (default `24h`), and a longer one is refused;
 - nothing is published: `--expose` and `env expose` are refused (`env unexpose` still works);
 - nothing outlives its TTL: `--protect` and `env protect` are refused (`env protect --off` still works), and an env's ttl, once counting, cannot be renewed;
@@ -347,7 +347,7 @@ A published app is reachable by anyone, so assume it can be compromised and keep
 }
 ```
 
-No grant has `tag:dev` as its `src`, so a guest cannot open connections to your devices or your hosts over the tailnet (replies to your own connections still flow). If envs must talk to each other, add only `{ "src": ["tag:dev"], "dst": ["tag:dev"], "ip": ["*"] }`. This covers the tailnet only: the guest also sits on the LAN through its bridge or network and can reach your hosts' LAN addresses there. On an Incus host, `isolated: true` stops that: the host drops the env's traffic to private and link-local addresses, the host's own included, and the env's sudo user cannot undo it (see [Isolated envs](docs/incus.md#isolated-envs)). On Proxmox hosts province does not set this up yet; use a separate VLAN or firewall.
+No grant has `tag:dev` as its `src`, so a guest cannot open connections to your devices or your hosts over the tailnet (replies to your own connections still flow). If envs must talk to each other, add only `{ "src": ["tag:dev"], "dst": ["tag:dev"], "ip": ["*"] }`. This covers the guest's own tailnet identity only: the guest also sits on the LAN through its bridge or network and can reach your hosts' LAN addresses there, and if its host runs Tailscale, a packet the guest sends to a tailnet address can leave through the host's tailnet connection, under the host's identity and grants. On an Incus host, `isolated: true` stops both: the host drops the env's traffic to private and link-local addresses, the host's own included, and to the tailnet ranges, and the env's sudo user cannot undo it (see [Isolated envs](docs/incus.md#isolated-envs)). On Proxmox hosts province does not set this up yet; use a separate VLAN or firewall.
 
 ## Commands
 

@@ -37,7 +37,8 @@ type Incus struct {
 	// TunDevice passes /dev/net/tun through for tailscale.tun: device.
 	TunDevice bool
 	// Isolated attaches a network ACL to eth0 that lets traffic out to
-	// anything but the LAN (see IsolatedLAN). Needs Network. Gateways
+	// anything but the LAN and the tailnet ranges (see IsolatedLAN and
+	// TailnetRanges). Needs Network. Gateways
 	// are the network's own addresses (the bridge's ipv4.address and
 	// ipv6.address, without prefix length): DNS and DHCP to them stay
 	// allowed.
@@ -64,19 +65,25 @@ const IncusACLAddress = "incus_network_acl.isolated"
 // before any ACL rule.
 var IsolatedLAN = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"}
 
-// TailnetRanges are the tailnet's addresses, allowed explicitly. They lie
-// outside IsolatedLAN except fd7a:115c:a1e0::/48, which is inside fc00::/7.
+// TailnetRanges are the tailnet's addresses, which an isolated env cannot
+// reach on eth0 either: on an Incus host that runs Tailscale, the host
+// routes such a packet into its own tailnet connection, where it travels
+// under the host's identity and grants, not the guest's. The guest's own
+// tailscaled needs none of it: it reaches control, DERP and its peers on
+// their public addresses, and its tailnet traffic goes through its own
+// tunnel, not eth0. fd7a:115c:a1e0::/48 is already inside fc00::/7.
 var TailnetRanges = []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}
 
-// isolatedAllowed is every address outside IsolatedLAN, as IP ranges.
-// Incus orders ACL rules drop, reject, allow, whatever the list order, so
-// a drop rule for the LAN would beat any allow rule for the gateway's DNS.
-// The ACL is therefore an allowlist with a default drop: these ranges,
-// TailnetRanges and DNS/DHCP to the gateways. TestIsolatedAllowedIsComplement
-// checks it against IsolatedLAN.
+// isolatedAllowed is every address outside IsolatedLAN and TailnetRanges,
+// as IP ranges. Incus orders ACL rules drop, reject, allow, whatever the
+// list order, so a drop rule for the LAN would beat any allow rule for the
+// gateway's DNS. The ACL is therefore an allowlist with a default drop:
+// these ranges and DNS/DHCP to the gateways. TestIsolatedAllowedIsComplement
+// checks it against IsolatedLAN and TailnetRanges.
 var isolatedAllowed = []string{
 	"0.0.0.0-9.255.255.255",
-	"11.0.0.0-169.253.255.255",
+	"11.0.0.0-100.63.255.255",
+	"100.128.0.0-169.253.255.255",
 	"169.255.0.0-172.15.255.255",
 	"172.32.0.0-192.167.255.255",
 	"192.169.0.0-255.255.255.255",
@@ -217,19 +224,19 @@ func GenerateIncus(i Incus) ([]byte, error) {
 func IncusACLName(name string) string { return "province-" + name }
 
 // isolatedACL is the egress allowlist of an isolated env: everything but
-// the LAN, the tailnet, and DNS and DHCP to the network's own addresses.
+// the LAN and the tailnet ranges, and DNS and DHCP to the network's own
+// addresses.
 // Ingress is left open (the NIC's default ingress action is allow).
 func isolatedACL(i Incus) networkACL {
 	gw := lit(strings.Join(i.Gateways, ","))
 	return networkACL{
 		Name:        lit(IncusACLName(i.Name)),
-		Description: lit("Managed by province: env " + i.Name + " reaches the internet and the tailnet, not the LAN"),
+		Description: lit("Managed by province: env " + i.Name + " reaches the internet, not the LAN or the tailnet through the host"),
 		Remote:      lit(i.Remote),
 		Project:     lit(i.Project),
 		Egress: []aclRule{
-			{Description: "internet: everything outside the LAN ranges", Action: "allow", State: "enabled",
+			{Description: "internet: everything outside the LAN and tailnet ranges", Action: "allow", State: "enabled",
 				Destination: lit(strings.Join(isolatedAllowed, ","))},
-			{Description: "tailnet", Action: "allow", State: "enabled", Destination: lit(strings.Join(TailnetRanges, ","))},
 			{Description: "DNS and DHCP to the network's gateway", Action: "allow", State: "enabled", Protocol: "udp",
 				Destination: gw, DestinationPort: "53,67,547"},
 			{Description: "DNS over TCP to the network's gateway", Action: "allow", State: "enabled", Protocol: "tcp",

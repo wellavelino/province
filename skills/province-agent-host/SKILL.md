@@ -45,7 +45,7 @@ ls /dev/kvm                           # must exist, or VMs will not start
 incus config set core.https_address :8443
 ```
 
-Join the Incus VM to the tailnet, so the agent-host env can reach its API by MagicDNS name. The owner runs this in their own terminal on the VM; it prints a login URL, and no key is typed or printed. Tag it (for example `tag:incus`; the tag needs an owner in the tailnet policy) and grant only the agent-host's tag access to its port 8443. Keep the VM's own tailnet grants narrow too: an isolated env's packets to tailnet addresses can be routed into the VM's tailnet connection (see the Tailscale note under "Isolated envs" in docs/incus.md).
+Join the Incus VM to the tailnet, so the agent-host env can reach its API by MagicDNS name. The owner runs this in their own terminal on the VM; it prints a login URL, and no key is typed or printed. Tag it (for example `tag:incus`; the tag needs an owner in the tailnet policy) and grant only the agent-host's tag access to its port 8443. Keep the VM's own tailnet grants narrow too. An isolated env's ACL closes the tailnet ranges, so its packets cannot be routed into the VM's tailnet connection, but an env created by an older province keeps the ACL it was applied with, which did not (see the Tailscale note under "Isolated envs" in docs/incus.md).
 
 ```
 curl -fsSL https://tailscale.com/install.sh | sh
@@ -81,6 +81,8 @@ Created from the owner's laptop with province, in the default project (not `task
 province env create agent-host --host <incus-host> --recipe <agent-recipe> --protect --json
 province env create agent-host --host <incus-host> --recipe <agent-recipe> --protect --apply --json
 ```
+
+`<incus-host>` must be a host entry without `isolated: true`: with `tun: userspace` (the default), an isolated env's ACL drops packets to tailnet addresses on its eth0, so the agent-host env could not reach the Incus API at its MagicDNS name, and it cannot reach the Incus VM's bridge or LAN address either. The agent-host runs trusted code; the task envs are the isolated ones.
 
 The recipe should install `tmux`, `git`, `incus` (the client), `tofu`, `province` and Claude Code. `--protect` makes `env destroy` and `env gc` refuse it, so it cannot be destroyed by mistake; only the owner removes it, with `province env protect agent-host --off`. Never give it a `--ttl`.
 

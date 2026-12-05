@@ -56,20 +56,14 @@
     "incus_network_acl": {
       "isolated": {
         "name": "province-demo",
-        "description": "Managed by province: env demo reaches the internet and the tailnet, not the LAN",
+        "description": "Managed by province: env demo reaches the internet, not the LAN or the tailnet through the host",
         "remote": "box",
         "egress": [
           {
-            "description": "internet: everything outside the LAN ranges",
+            "description": "internet: everything outside the LAN and tailnet ranges",
             "action": "allow",
             "state": "enabled",
-            "destination": "0.0.0.0-9.255.255.255,11.0.0.0-169.253.255.255,169.255.0.0-172.15.255.255,172.32.0.0-192.167.255.255,192.169.0.0-255.255.255.255,::-fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff,fe00::-fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff,fec0::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
-          },
-          {
-            "description": "tailnet",
-            "action": "allow",
-            "state": "enabled",
-            "destination": "100.64.0.0/10,fd7a:115c:a1e0::/48"
+            "destination": "0.0.0.0-9.255.255.255,11.0.0.0-100.63.255.255,100.128.0.0-169.253.255.255,169.255.0.0-172.15.255.255,172.32.0.0-192.167.255.255,192.169.0.0-255.255.255.255,::-fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff,fe00::-fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff,fec0::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
           },
           {
             "description": "DNS and DHCP to the network's gateway",
