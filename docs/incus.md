@@ -154,7 +154,7 @@ The image is a cache, not the source of truth: bootstrap still runs on every cre
 
 ## Free page reporting
 
-A VM's QEMU process keeps every page the guest has touched: when the guest frees memory, the host does not get it back until the VM stops. `free_page_reporting: true` on an Incus host turns on virtio-balloon free page reporting in its VMs: the guest reports the pages it frees and QEMU drops them, so a long-lived VM's host memory falls back after a spike (on a test host, a 2 GiB VM went from about 1.9 GiB back to about 0.4 GiB within 30 s of freeing 1.5 GiB). It is off by default and does nothing for containers. Turn it on for a host of long-lived agent VMs.
+A VM's QEMU process keeps every page the guest has touched: when the guest frees memory, the host does not get it back until the VM stops. `free_page_reporting: true` on an Incus host turns on virtio-balloon free page reporting in its VMs: the guest reports the pages it frees and QEMU drops them, so a long-lived VM's host memory falls back after a spike (on a test host, a 2 GiB VM went from about 1.9 GiB back to about 0.4 GiB within 30 s of freeing 1.5 GiB). It is off by default and does nothing for containers. Turn it on for a host of long-lived agent VMs. An env records the setting when it is planned and keeps it: turning it on or off changes envs planned after that, not existing ones (destroy one and plan it again to change it).
 
 Incus has no config key for it, so province sets `raw.qemu.conf` on Incus' own balloon device:
 

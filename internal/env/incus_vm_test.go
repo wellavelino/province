@@ -3,6 +3,7 @@ package env
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -16,6 +17,7 @@ import (
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/incus"
+	"github.com/wellavelino/province/internal/run"
 )
 
 // withSleeps records the rig's sleeps instead of sleeping, each moving
@@ -320,8 +322,13 @@ func TestWaitAgentLogsEachNewProbeError(t *testing.T) {
 	r := newRig(t)
 	withSleeps(t, r)
 	r.m.AgentTimeout = time.Minute
-	booting := errors.New("Error: VM agent isn't currently running")
-	g := &seqPinger{errs: []error{booting, booting, booting, errors.New("Error: Instance is not running"), booting}}
+	// Shaped like CLI.Ping's errors: the reason is guest output, which
+	// Error() leaves out.
+	guestErr := func(stderr string) error {
+		return fmt.Errorf("incus exec in api on remote box: %w", run.MarkGuest(&run.ExitError{Cmd: "incus exec", Code: 1, Stderr: stderr}))
+	}
+	booting := guestErr("Error: VM agent isn't currently running")
+	g := &seqPinger{errs: []error{booting, booting, booting, guestErr("Error: Instance is not running"), booting}}
 	if err := r.m.waitAgent(ctx, g, &Metadata{Name: "api"}, config.Host{Remote: "box"}); err != nil {
 		t.Fatal(err)
 	}
