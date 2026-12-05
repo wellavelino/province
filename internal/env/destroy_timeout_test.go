@@ -57,11 +57,17 @@ type hangingHost struct {
 	*hostopstest.Fake
 	h    *hangs
 	hang map[int]bool
+	// after, if set, runs once a hanging exec's context has ended, before
+	// it returns.
+	after func()
 }
 
 func (g hangingHost) Exec(ctx context.Context, vmid int, stdin io.Reader, stdout io.Writer, argv ...string) error {
 	if g.hang[vmid] {
 		g.h.hang(ctx, argv)
+		if g.after != nil {
+			g.after()
+		}
 	}
 	return g.Fake.Exec(ctx, vmid, stdin, stdout, argv...)
 }
@@ -145,24 +151,30 @@ func TestDestroyLogoutInTimeLeavesNoWarning(t *testing.T) {
 	}
 }
 
-// Cancelling destroy itself (Ctrl-C) is not reported as a guest timeout.
+// Destroy itself cancelled (Ctrl-C) while the limit also ran out is not
+// reported as a guest timeout: the warning is the exec's failure.
 func TestDestroyCancelledIsNotATimeout(t *testing.T) {
 	r := newRig(t)
 	bootstrapped(t, r)
 	h := newHangs()
-	r.m.Sleep = func(ctx context.Context, _ time.Duration) error { <-ctx.Done(); return ctx.Err() }
-	r.m.Host = func(c config.Host) hostops.Host {
-		return hangingHost{Fake: r.hosts[c.Name], h: h, hang: map[int]bool{105: true}}
-	}
+	r.m.Sleep = h.clock // the limit runs out once the logout hangs
 	cctx, cancel := context.WithCancel(ctx)
-	go func() { <-h.started; cancel() }()
+	defer cancel()
+	r.m.Host = func(c config.Host) hostops.Host {
+		return hangingHost{Fake: r.hosts[c.Name], h: h, hang: map[int]bool{105: true}, after: cancel}
+	}
 	var res *DestroyResult
-	destroyBounded(t, func() { res, _ = r.m.Destroy(cctx, "demo", true) })
-	if res != nil {
-		for _, w := range res.Warnings {
-			if strings.Contains(w, "timed out") {
-				t.Fatalf("cancel reported as a timeout: %q", w)
-			}
+	var err error
+	destroyBounded(t, func() { res, err = r.m.Destroy(cctx, "demo", true) })
+	if res == nil {
+		t.Fatalf("err = %v", err)
+	}
+	if len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0], "tailscale logout in demo failed") {
+		t.Fatalf("warnings = %q", res.Warnings)
+	}
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "timed out") {
+			t.Fatalf("cancel reported as a timeout: %q", w)
 		}
 	}
 }

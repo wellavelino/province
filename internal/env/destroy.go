@@ -158,8 +158,9 @@ var errGuestExecTimeout = errors.New("guest exec timed out")
 // passed, as m.Sleep counts it. timedOut reports that the limit, not ctx,
 // ended it. Exec stays synchronous: both clients run their process with
 // exec.CommandContext, which kills it on cancel and bounds the wait for
-// its output (run.Local's WaitDelay), so nothing is left running when this
-// returns.
+// its output (run.Local's WaitDelay), so no local process or goroutine is
+// left running when this returns. What the guest (or, on Proxmox, the
+// host's `pct exec`) still runs ends when tofu destroy stops the guest.
 func (m *Manager) boundedExec(ctx context.Context, g guest, argv ...string) (timedOut bool, err error) {
 	sleep := m.Sleep
 	if sleep == nil {
