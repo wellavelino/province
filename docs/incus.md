@@ -124,7 +124,7 @@ Give the host a `tag` of its own when the site has other hosts (the config refus
 
 ## Pre-baked images
 
-Most of a VM's bootstrap installs the same packages every time: base packages, Tailscale and, with `--docker`, Docker. A pre-baked image already has them, and bootstrap skips whatever is installed; on a nested-KVM test host it took bootstrap from about 18 s to 2 to 3 s. Bake one per kind: an image made from a VM serves VMs only. The image's disk is its size (`--disk`, 4 GiB by default): an env from it needs at least that much `--disk`, and Incus refuses a smaller one.
+Most of a VM's bootstrap installs the same packages every time: base packages, Tailscale and, with `--docker`, Docker. A pre-baked image already has them, and bootstrap skips whatever is installed; on a nested-KVM test host it took bootstrap from about 18 s to under 5 s. Bake one per kind: an image made from a VM serves VMs only. The image's disk is its size (`--disk`, 4 GiB by default): an env from it needs at least that much `--disk`, and Incus refuses a smaller one.
 
 ```sh
 # on a machine with the incus CLI and the province repo; --remote is the host's remote
