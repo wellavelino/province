@@ -271,7 +271,7 @@ export PROVINCE_TOKEN_PVE2='province@pve!cli=…'   # from pve2
 For code nobody vouches for, such as AI agents, give them an Incus host with `untrusted: true`. The site config enforces the rules for every env on that host, so an agent creating envs there cannot opt out of them with a flag:
 
 - every env is a VM (`--kind lxc` is refused), with its own kernel;
-- the host must be `isolated: true`, so envs reach the internet but not the LAN, nor the tailnet through the host (only through their own Tailscale, under their own tag);
+- the host must be `isolated: true`, so envs reach the internet but not the LAN, and tailnet addresses only through their own Tailscale, under their own tag;
 - every env has a TTL: no `--ttl` means `max_ttl` (default `24h`), and a longer one is refused;
 - nothing is published: `--expose` and `env expose` are refused (`env unexpose` still works);
 - nothing outlives its TTL: `--protect` and `env protect` are refused (`env protect --off` still works), and an env's ttl, once counting, cannot be renewed;

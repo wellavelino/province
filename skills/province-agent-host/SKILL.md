@@ -82,7 +82,7 @@ province env create agent-host --host <incus-host> --recipe <agent-recipe> --pro
 province env create agent-host --host <incus-host> --recipe <agent-recipe> --protect --apply --json
 ```
 
-`<incus-host>` must be a host entry without `isolated: true`: an isolated env's ACL drops packets to tailnet addresses on its eth0, so the agent-host env could not reach the Incus API at its MagicDNS name, and it cannot reach the Incus VM's bridge or LAN address either. The agent-host runs trusted code; the task envs are the isolated ones.
+`<incus-host>` must be a host entry without `isolated: true`: with `tun: userspace` (the default), an isolated env's ACL drops packets to tailnet addresses on its eth0, so the agent-host env could not reach the Incus API at its MagicDNS name, and it cannot reach the Incus VM's bridge or LAN address either. The agent-host runs trusted code; the task envs are the isolated ones.
 
 The recipe should install `tmux`, `git`, `incus` (the client), `tofu`, `province` and Claude Code. `--protect` makes `env destroy` and `env gc` refuse it, so it cannot be destroyed by mistake; only the owner removes it, with `province env protect agent-host --off`. Never give it a `--ttl`.
 
