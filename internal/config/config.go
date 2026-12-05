@@ -113,9 +113,9 @@ type Host struct {
 	// sets restricted.virtual-machines.lowlevel=allow.
 	FreePageReporting bool `yaml:"free_page_reporting"`
 
-	// Isolated: envs on this host reach the internet and the tailnet but
-	// not the LAN (private and link-local ranges, the host included),
-	// enforced on the host. Incus hosts only for now; needs network.
+	// Isolated: envs on this host reach the internet but not the LAN
+	// (private and link-local ranges, the host included) or the tailnet
+	// ranges through the host, enforced on the host. Incus hosts only for now; needs network.
 	Isolated bool `yaml:"isolated"`
 
 	// Untrusted: for code nobody vouches for, such as AI agents. Envs on

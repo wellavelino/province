@@ -45,7 +45,7 @@ ls /dev/kvm                           # must exist, or VMs will not start
 incus config set core.https_address :8443
 ```
 
-Join the Incus VM to the tailnet, so the agent-host env can reach its API by MagicDNS name. The owner runs this in their own terminal on the VM; it prints a login URL, and no key is typed or printed. Tag it (for example `tag:incus`; the tag needs an owner in the tailnet policy) and grant only the agent-host's tag access to its port 8443. Keep the VM's own tailnet grants narrow too: an isolated env's packets to tailnet addresses can be routed into the VM's tailnet connection (see the Tailscale note under "Isolated envs" in docs/incus.md).
+Join the Incus VM to the tailnet, so the agent-host env can reach its API by MagicDNS name. The owner runs this in their own terminal on the VM; it prints a login URL, and no key is typed or printed. Tag it (for example `tag:incus`; the tag needs an owner in the tailnet policy) and grant only the agent-host's tag access to its port 8443. Keep the VM's own tailnet grants narrow too. An isolated env's ACL closes the tailnet ranges, so its packets cannot be routed into the VM's tailnet connection, but an env created by an older province keeps the ACL it was applied with, which did not (see the Tailscale note under "Isolated envs" in docs/incus.md).
 
 ```
 curl -fsSL https://tailscale.com/install.sh | sh
