@@ -70,7 +70,7 @@ Today every env can reach the LAN it sits on, including the hosts themselves. An
 
 Long-lived is already the default: an env stays until it is destroyed and starts with its host.
 
-- [x] `--ttl 24h`: recorded with the env; `env list` shows what has expired and `env gc --yes` destroys it. No daemon: run `env gc` from cron or an agent.
+- [x] `--ttl 24h`: recorded with the env; `env list` shows what has expired and `env gc --yes` destroys it. No daemon: run `env gc` from a timer ([agent host](incus.md#agent-host)).
 - [x] `--protect`: `env destroy` refuses until the flag is removed.
 - [x] A per-env lock shared by `env create` (plan and `--apply`), `env destroy`/`env gc` and `env protect`: a non-blocking `flock` on `<state_dir>/.locks/<name>.lock`, outside the env's dir so destroy can remove that dir under a waiter. Decision: a busy env is refused (exit 2) by create, destroy and protect, and skipped (`reason: "busy"`) by gc; nothing waits.
 - [ ] The lock does not cover `env expose`, `env unexpose`, `env provision`, or the re-home after `guest move`; they still write `province.json` without it.
