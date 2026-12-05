@@ -296,6 +296,12 @@ func TestIsolatedAllowedIsComplement(t *testing.T) {
 				t.Errorf("%s is in the LAN ranges (%s)", keep, c)
 			}
 		}
+		if !slices.ContainsFunc(isolatedAllowed, func(r string) bool {
+			lo, hi := parseDest(t, r)
+			return !a.Less(lo) && !hi.Less(a)
+		}) {
+			t.Errorf("%s is not in isolatedAllowed", keep)
+		}
 	}
 }
 

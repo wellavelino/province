@@ -233,6 +233,8 @@ if [ -n "${TS_AUTHKEY:-}" ]; then
   if sudo -n ip addr add 100.127.255.1/32 dev lo 2>/dev/null; then
     tsaddr=100.127.255.1
     targets+=("$tsaddr")
+  elif [ -n "${GITHUB_ACTIONS:-}" ]; then
+    fail "could not put a tailnet-range address on the runner's loopback, so the tailnet probe would not run"
   else
     skip "probe of a tailnet-range address on the host: no passwordless sudo, or the address is taken"
   fi
@@ -247,7 +249,7 @@ if [ -n "${TS_AUTHKEY:-}" ]; then
     rc=$(probe "$c" "http://$ip:$port/")
     case "$rc" in
     7 | 28) echo "ok: C cannot reach $ip:$port (curl exit $rc)" ;;
-    0) fail "isolated C reached $ip:$port on the LAN" ;;
+    0) fail "isolated C reached $ip:$port (LAN or tailnet range)" ;;
     *) fail "probe of $ip:$port from C failed oddly (exit $rc): not a network refusal" ;;
     esac
   done
@@ -284,14 +286,15 @@ YAML
       rc=$(probe "$w" "http://$ip:$port/")
       case "$rc" in
       7 | 28) echo "ok: W cannot reach $ip:$port (curl exit $rc)" ;;
-      0) fail "untrusted W reached $ip:$port on the LAN" ;;
+      0) fail "untrusted W reached $ip:$port (LAN or tailnet range)" ;;
       *) fail "probe of $ip:$port from W failed oddly (exit $rc)" ;;
       esac
     done
     rc=$(probe "$w" "https://www.debian.org/")
     [ "$rc" = 0 ] || fail "W cannot reach https://www.debian.org (curl exit $rc)"
-    # Its own Tailscale still works: closing the tailnet ranges on eth0
-    # leaves the guest's tailscaled its public paths to control and DERP.
+    # Its own Tailscale still reaches the coordination server (a
+    # control-plane check: the CI tag may not see a peer to ping). Closing
+    # the tailnet ranges on eth0 leaves tailscaled its public paths.
     incus exec "local:$w" -- tailscale status --json | jq -e '.BackendState == "Running" and .Self.Online' >/dev/null ||
       fail "W's own Tailscale is not connected"
     echo "ok: W's own Tailscale is running and online"
