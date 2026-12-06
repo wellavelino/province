@@ -74,14 +74,10 @@ func New(r run.Runner, lookPath func(string) (string, error), baseEnv []string, 
 	if now == nil {
 		now = time.Now
 	}
-	drop := map[string]bool{"TF_IN_AUTOMATION": true}
-	for _, n := range secrets.Names {
-		drop[n] = true
-	}
 	var env []string
 	for _, kv := range baseEnv {
 		k, _, _ := strings.Cut(kv, "=")
-		if !drop[k] {
+		if k != "TF_IN_AUTOMATION" && !secrets.IsName(k) {
 			env = append(env, kv)
 		}
 	}

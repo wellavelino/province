@@ -625,3 +625,48 @@ func TestEnvCreateApplyRefusesTofuOutOfSync(t *testing.T) {
 		t.Fatalf("%d %+v", o.code, doc)
 	}
 }
+
+// withAuthKeyEnv gives pve2 its own auth key variable, TS_AUTHKEY_PVE2.
+func withAuthKeyEnv(t *testing.T, w *world) {
+	t.Helper()
+	b, err := os.ReadFile(w.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := strings.Replace(string(b), "token_env: PROVINCE_TOKEN_PVE2 }", "token_env: PROVINCE_TOKEN_PVE2, auth_key_env: TS_AUTHKEY_PVE2 }", 1)
+	if err := os.WriteFile(w.cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestEveryAuthKeyRedactedAndUnset: every host's auth key is scrubbed and
+// removed from the environment, whichever host the command uses.
+func TestEveryAuthKeyRedactedAndUnset(t *testing.T) {
+	const key2 = "tskey-auth-pve2-only"
+	w := newWorld(t)
+	withAuthKeyEnv(t, w)
+	w.env["TS_AUTHKEY_PVE2"] = key2
+	w.api["pve1"].Err = errors.New("echo " + authKey + " and " + key2)
+	o := w.run("--json", "env", "create", "demo")
+	if strings.Contains(o.stdout+o.stderr, authKey) || strings.Contains(o.stdout+o.stderr, key2) {
+		t.Fatalf("auth key printed: %s %s", o.stdout, o.stderr)
+	}
+	if strings.Count(o.stdout, "[redacted]") != 2 {
+		t.Fatalf("redactions: %s", o.stdout)
+	}
+	// TS_AUTHKEY itself is removed at start, by DefaultDeps.
+	if !slices.Contains(w.unset, "TS_AUTHKEY_PVE2") {
+		t.Errorf("TS_AUTHKEY_PVE2 not removed from the environment (unset %v)", w.unset)
+	}
+}
+
+func TestCreateApplyRefusalNamesHostAuthKeyEnv(t *testing.T) {
+	w := newWorld(t)
+	withAuthKeyEnv(t, w) // TS_AUTHKEY is set, TS_AUTHKEY_PVE2 is not
+	o := w.run("--json", "env", "create", "demo", "--host", "pve2", "--apply")
+	var doc errorDoc
+	decodeOne(t, o.stdout, &doc)
+	if o.code != 2 || doc.Code != "refused" || !strings.Contains(doc.Error, "TS_AUTHKEY_PVE2 is not set") {
+		t.Fatalf("%d %+v", o.code, doc)
+	}
+}

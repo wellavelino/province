@@ -619,3 +619,42 @@ func TestCreateUsesTheNamedDirectory(t *testing.T) {
 		t.Fatalf("record in %s = %+v", dir, md)
 	}
 }
+
+// TestCreateSendsTheHostsAuthKey: each host's auth_key_env picks the key
+// its guests join with, whatever the tag is called.
+func TestCreateSendsTheHostsAuthKey(t *testing.T) {
+	const ciKey = "tskey-auth-ci-runner"
+	r := newRig(t)
+	r.m.Cfg.Hosts[1].AuthKeyEnv = "TS_AUTHKEY_CI_RUNNER_7"
+	r.m.Cfg.Hosts[1].Tag = "tag:ci-runner-7"
+	r.m.Secrets.AuthKeys = map[string]string{"TS_AUTHKEY_CI_RUNNER_7": ciKey}
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "pve2", Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo2", Host: "pve1", Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	pve2, pve1 := r.hosts["pve2"].ExecStdins(), r.hosts["pve1"].ExecStdins()
+	if len(pve2) != 1 || !strings.Contains(pve2[0], "TS_AUTHKEY="+ciKey+"\n") || !strings.Contains(pve2[0], "P_TAG=tag:ci-runner-7\n") || strings.Contains(pve2[0], authKey) {
+		t.Fatalf("pve2 bootstrap did not get its own key and tag")
+	}
+	if len(pve1) != 1 || !strings.Contains(pve1[0], "TS_AUTHKEY="+authKey+"\n") || strings.Contains(pve1[0], ciKey) {
+		t.Fatalf("pve1 bootstrap did not get the default key")
+	}
+}
+
+func TestCreateApplyRefusalNamesTheHostsKeyVar(t *testing.T) {
+	r := newRig(t)
+	r.m.Cfg.Hosts[1].AuthKeyEnv = "TS_AUTHKEY_X" // not set; TS_AUTHKEY is
+	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "pve2", Apply: true})
+	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "TS_AUTHKEY_X is not set") || !strings.Contains(err.Error(), "pve2") {
+		t.Fatalf("err = %v", err)
+	}
+	if r.mutations() != 0 {
+		t.Fatalf("calls made: %v", r.j.Entries())
+	}
+	// A plan needs no key.
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "pve2"}); err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+}

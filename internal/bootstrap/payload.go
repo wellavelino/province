@@ -42,7 +42,7 @@ func (p Params) validate() error {
 	case p.Tun != "userspace" && p.Tun != "device":
 		return fmt.Errorf("bootstrap: tun %q must be userspace or device", p.Tun)
 	case p.AuthKey == "" && !p.Joined:
-		return errors.New("bootstrap: TS_AUTHKEY is not set")
+		return errors.New("bootstrap: no Tailscale auth key")
 	}
 	return nil
 }

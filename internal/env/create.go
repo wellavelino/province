@@ -113,9 +113,6 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	if err := config.ValidName(o.Name); err != nil {
 		return nil, &errs.Error{Kind: errs.Refused, Err: err}
 	}
-	if o.Apply && m.Secrets.AuthKey == "" {
-		return nil, errs.Refusedf("TS_AUTHKEY is not set: --apply needs a Tailscale auth key for the new guest")
-	}
 	if o.CPU < 0 || o.RAM < 0 || o.Disk < 0 {
 		return nil, errs.Refusedf("--cpu, --ram and --disk must be positive")
 	}
@@ -138,6 +135,9 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	md, host, recipe, err := m.resolve(o)
 	if err != nil {
 		return nil, err
+	}
+	if v := host.AuthKeyVar(); o.Apply && m.Secrets.AuthKeyFor(v) == "" {
+		return nil, errs.Refusedf("%s is not set: --apply needs a Tailscale auth key for the new guest on host %s (its auth_key_env)", v, host.Name)
 	}
 	b := m.backendFor(host)
 	dir := m.dir(o.Name)
@@ -508,7 +508,7 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 	// the bootstrap itself will then report, means not joined: send the key.
 	var probe strings.Builder
 	joined := !fresh && g.Exec(ctx, nil, &probe, bootstrap.ProbeArgv()...) == nil && bootstrap.Joined(probe.String())
-	authKey := m.Secrets.AuthKey
+	authKey := m.Secrets.AuthKeyFor(h.AuthKeyVar())
 	if joined {
 		m.logf("%s is already on the tailnet; not sending the auth key again", md.Name)
 		authKey = ""
