@@ -29,8 +29,10 @@
 # --packages lists extra Debian packages to install, space-separated:
 # bake in a recipe's `packages` (an agent host's rsync and git, say) so
 # bootstrap finds them installed instead of running apt for every env.
-# Names only: a version pin (name=1.2-3) is refused, because bootstrap
-# checks for the bare name and would then never install the pinned one.
+# Names only: a version pin (name=1.2-3) is refused. Leave a package the
+# recipe pins out of --packages altogether: the recipe skips a package
+# once any version is installed, so baking the bare name would keep the
+# pinned version from ever being installed.
 #
 # The image is a cache, not a source of truth: bootstrap still runs and
 # installs anything missing. It does not update itself the way images:
@@ -67,7 +69,7 @@ done
 # One array, split on blanks only and never glob-expanded; the payload is
 # built from the checked names, never from the raw string.
 read -r -a pkgs <<<"${packages//$'\n'/ }"
-for pkg in "${pkgs[@]}"; do
+for pkg in ${pkgs[@]+"${pkgs[@]}"}; do
   [[ $pkg =~ ^[a-z0-9][a-z0-9.+-]+$ ]] || die "--packages: $pkg is not a package name"
 done
 

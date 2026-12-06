@@ -140,7 +140,7 @@ func TestBakePackages(t *testing.T) {
 		cmd := exec.Command("bash", "incus-bake-image.sh", "--print-payload", "--packages", bad)
 		cmd.Env = []string{"PATH=/usr/bin:/bin"}
 		out, err := cmd.CombinedOutput()
-		if err == nil || !strings.Contains(string(out), "not a package name") {
+		if err == nil || !strings.Contains(string(out), "--packages: "+strings.Fields(bad)[0]+" is not a package name") {
 			t.Errorf("--packages %q accepted: err=%v\n%s", bad, err, out)
 		}
 	}
