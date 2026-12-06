@@ -29,6 +29,8 @@
 # --packages lists extra Debian packages to install, space-separated:
 # bake in a recipe's `packages` (an agent host's rsync and git, say) so
 # bootstrap finds them installed instead of running apt for every env.
+# Names only: a version pin (name=1.2-3) is refused, because bootstrap
+# checks for the bare name and would then never install the pinned one.
 #
 # The image is a cache, not a source of truth: bootstrap still runs and
 # installs anything missing. It does not update itself the way images:
@@ -62,8 +64,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-for p in $packages; do
-  [[ $p =~ ^[a-z0-9][a-z0-9.+-]+$ ]] || die "--packages: $p is not a package name"
+# One array, split on blanks only and never glob-expanded; the payload is
+# built from the checked names, never from the raw string.
+read -r -a pkgs <<<"${packages//$'\n'/ }"
+for pkg in "${pkgs[@]}"; do
+  [[ $pkg =~ ^[a-z0-9][a-z0-9.+-]+$ ]] || die "--packages: $pkg is not a package name"
 done
 
 payload() {
@@ -83,8 +88,8 @@ install_base
 setup_locales
 install_tailscale
 STEPS
-  if [ -n "${packages// /}" ]; then
-    echo "apt_install $(tr -s ' ' <<<"$packages" | sed 's/^ //; s/ $//')"
+  if [ "${#pkgs[@]}" -gt 0 ]; then
+    echo "apt_install ${pkgs[*]}"
   fi
   if [ "$docker" = 1 ]; then
     cat <<'STEPS'

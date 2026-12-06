@@ -124,16 +124,24 @@ func TestBakePackages(t *testing.T) {
 	if !strings.Contains(steps, "apt_install rsync git xz-utils\n") {
 		t.Errorf("steps do not install --packages:\n%s", steps)
 	}
-	if !strings.Contains(steps, "install_base\n") || strings.Index(steps, "apt_install rsync") < strings.Index(steps, "install_base\n") {
-		t.Errorf("--packages not installed after install_base:\n%s", steps)
+	i := strings.Index(steps, "apt_install rsync")
+	if i < strings.Index(steps, "install_tailscale\n") || i > strings.Index(steps, "apt-get clean") {
+		t.Errorf("--packages not installed between install_tailscale and the seal:\n%s", steps)
+	}
+	// One name per line (as yq prints a list) is the same list, never a
+	// second command; a glob is a name, checked as written.
+	if _, steps := bakePayload(t, "--packages", "rsync\ngit"); !strings.Contains(steps, "apt_install rsync git\n") || strings.Contains(steps, "\ngit\n") {
+		t.Errorf("multi-line --packages:\n%s", steps)
 	}
 	if _, steps := bakePayload(t); strings.Contains(steps, "apt_install") {
 		t.Errorf("steps install packages without --packages:\n%s", steps)
 	}
-	cmd := exec.Command("bash", "incus-bake-image.sh", "--print-payload", "--packages", "rsync; rm -rf /")
-	cmd.Env = []string{"PATH=/usr/bin:/bin"}
-	out, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "not a package name") {
-		t.Errorf("bad package name accepted: err=%v\n%s", err, out)
+	for _, bad := range []string{"rsync; rm -rf /", "*", "postgresql-16=16.4-1"} {
+		cmd := exec.Command("bash", "incus-bake-image.sh", "--print-payload", "--packages", bad)
+		cmd.Env = []string{"PATH=/usr/bin:/bin"}
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "not a package name") {
+			t.Errorf("--packages %q accepted: err=%v\n%s", bad, err, out)
+		}
 	}
 }
