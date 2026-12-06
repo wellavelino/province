@@ -118,6 +118,27 @@ func (m *Manager) tagOf(md *Metadata) string {
 	return m.Cfg.Tailscale.Tag
 }
 
+// untrusted reports whether env md is untrusted: recorded so, or on a
+// host that is untrusted now.
+func (m *Manager) untrusted(md *Metadata) bool {
+	if md.Untrusted {
+		return true
+	}
+	h, err := m.Cfg.HostByName(md.Host)
+	return err == nil && h.Untrusted
+}
+
+// sshHint is how to reach env name once it is on the tailnet.
+func (m *Manager) sshHint(name string) string { return "ssh " + m.Cfg.User + "@" + name }
+
+// sleep is m.Sleep, or a real sleep that returns early with ctx's error.
+func (m *Manager) sleep(ctx context.Context, d time.Duration) error {
+	if m.Sleep == nil {
+		return sleepCtx(ctx, d)
+	}
+	return m.Sleep(ctx, d)
+}
+
 // Manager runs environment operations against one site.
 type Manager struct {
 	Cfg     *config.Config

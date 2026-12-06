@@ -28,7 +28,7 @@ type View struct {
 func (m *Manager) view(md *Metadata) View {
 	v := View{Metadata: *md, Expired: md.expired(m.Now())}
 	if md.Status == StatusBootstrapped {
-		v.SSH = "ssh " + m.Cfg.User + "@" + md.Name
+		v.SSH = m.sshHint(md.Name)
 	}
 	if !md.created() {
 		v.LiveStatus = LiveNotCreated

@@ -322,7 +322,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		}
 	}
 	res.Status, res.VMID, res.Instance, res.TailscaleIP, res.PublicURL, res.Changes = md.Status, md.VMID, md.Instance, ip, md.PublicURL, true
-	res.SSH = fmt.Sprintf("ssh %s@%s", m.Cfg.User, o.Name)
+	res.SSH = m.sshHint(o.Name)
 	return res, nil
 }
 
@@ -484,27 +484,19 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 	if timeout <= 0 {
 		timeout = DefaultAgentTimeout
 	}
-	sleep := m.Sleep
-	if sleep == nil {
-		sleep = sleepCtx
-	}
-	now := m.Now
-	if now == nil {
-		now = time.Now
-	}
 	// An Incus guest probes quietly: a booting VM fails many tries, and
 	// each would print the same error.
 	probe := func(ctx context.Context) error { return g.Exec(ctx, nil, nil, "true") }
 	if p, ok := g.(agentPinger); ok {
 		probe = p.ping
 	}
-	deadline := now().Add(timeout)
+	deadline := m.Now().Add(timeout)
 	m.logf("waiting for the guest agent in %s (%s)", md.Name, md.guestRef(h))
 	// No exec starts at or after the deadline, and each one may run only
 	// for the time left, so the wait ends within timeout.
 	last := ""
 	for {
-		execCtx, cancel := context.WithTimeout(ctx, deadline.Sub(now()))
+		execCtx, cancel := context.WithTimeout(ctx, deadline.Sub(m.Now()))
 		err := probe(execCtx)
 		cancel()
 		if err == nil {
@@ -523,12 +515,12 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 			m.logf("the guest agent in %s does not answer yet: %s", md.Name, why)
 			last = why
 		}
-		left := deadline.Sub(now())
+		left := deadline.Sub(m.Now())
 		if left > 0 {
-			if err := sleep(ctx, min(agentPoll, left)); err != nil {
+			if err := m.sleep(ctx, min(agentPoll, left)); err != nil {
 				return err
 			}
-			left = deadline.Sub(now())
+			left = deadline.Sub(m.Now())
 		}
 		if left <= 0 {
 			return fmt.Errorf("the guest agent in VM %s did not answer within %s (is it running? see `incus info %s:%s`): %w", md.Name, timeout, h.Remote, md.Name, err)

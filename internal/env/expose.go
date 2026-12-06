@@ -56,16 +56,18 @@ func (m *Manager) Expose(ctx context.Context, name string, port int, yes bool) (
 	if !yes {
 		return nil, errs.Refusedf("env expose %s publishes port %d to the public internet (Tailscale Funnel): pass --yes", name, port)
 	}
-	if md, err := m.load(name); err != nil {
-		return nil, err
-	} else if h, herr := m.Cfg.HostByName(md.Host); md.Untrusted || (herr == nil && h.Untrusted) {
-		return nil, errs.Refusedf("env %s is on an untrusted host (%s): untrusted envs are never published to the internet", name, md.Host)
-	}
-	md, host, err := m.runningEnv(ctx, name, "expose")
+	md, err := m.load(name)
 	if err != nil {
 		return nil, err
 	}
-	url, err := m.funnelOn(ctx, host, md, port)
+	if m.untrusted(md) {
+		return nil, errs.Refusedf("env %s is on an untrusted host (%s): untrusted envs are never published to the internet", name, md.Host)
+	}
+	g, err := m.runningGuest(ctx, md, "expose")
+	if err != nil {
+		return nil, err
+	}
+	url, err := m.funnelOn(ctx, g, md, port)
 	if err != nil {
 		return nil, err
 	}
@@ -103,33 +105,43 @@ func (m *Manager) runningEnv(ctx context.Context, name, verb string) (*Metadata,
 	if err != nil {
 		return nil, nil, err
 	}
+	g, err := m.runningGuest(ctx, md, verb)
+	if err != nil {
+		return nil, nil, err
+	}
+	return md, g, nil
+}
+
+// runningGuest is runningEnv for a record already loaded.
+func (m *Manager) runningGuest(ctx context.Context, md *Metadata, verb string) (guest, error) {
+	name := md.Name
 	if md.Status != StatusBootstrapped || !md.created() {
-		return nil, nil, errs.Refusedf("env %s is %s, not bootstrapped: finish `province env create %s --apply` before env %s", name, md.Status, name, verb)
+		return nil, errs.Refusedf("env %s is %s, not bootstrapped: finish `province env create %s --apply` before env %s", name, md.Status, name, verb)
 	}
 	h, err := m.hostOf(md)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	b := m.backendFor(h)
 	switch found, err := b.verify(ctx, md); {
 	case err != nil:
-		return nil, nil, err
+		return nil, err
 	case !found:
-		return nil, nil, errs.Preflightf("env %s's container (%s) is not on %s", name, md.guestRef(h), md.Host)
+		return nil, errs.Preflightf("env %s's container (%s) is not on %s", name, md.guestRef(h), md.Host)
 	}
 	g, err := b.guest(md)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	st, err := g.Status(ctx)
 	if err != nil {
-		return nil, nil, &errs.Error{Kind: errs.Preflight, Err: err}
+		return nil, &errs.Error{Kind: errs.Preflight, Err: err}
 	}
 	if st != "running" {
-		return nil, nil, errs.Refusedf("env %s (%s on %s) is %s; start it first (%s), then re-run env %s",
+		return nil, errs.Refusedf("env %s (%s on %s) is %s; start it first (%s), then re-run env %s",
 			name, md.guestRef(h), md.Host, st, g.StartHint(), verb)
 	}
-	return md, g, nil
+	return g, nil
 }
 
 // funnelOn checks that the guest's node may use Funnel, publishes port and

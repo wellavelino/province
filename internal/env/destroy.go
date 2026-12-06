@@ -162,15 +162,11 @@ var errGuestExecTimeout = errors.New("guest exec timed out")
 // left running when this returns. What the guest (or, on Proxmox, the
 // host's `pct exec`) still runs ends when tofu destroy stops the guest.
 func (m *Manager) boundedExec(ctx context.Context, g guest, argv ...string) (timedOut bool, err error) {
-	sleep := m.Sleep
-	if sleep == nil {
-		sleep = sleepCtx
-	}
 	execCtx, cancel := context.WithCancelCause(ctx)
 	timer := make(chan struct{})
 	go func() {
 		defer close(timer)
-		if sleep(execCtx, guestExecTimeout) == nil {
+		if m.sleep(execCtx, guestExecTimeout) == nil {
 			cancel(errGuestExecTimeout)
 		}
 	}()
