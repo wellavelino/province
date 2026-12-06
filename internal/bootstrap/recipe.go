@@ -35,9 +35,22 @@ func Tools(r config.Recipe) []string {
 	return out
 }
 
-// RecipePayload renders the recipe's assignments followed by the recipe
-// script, for `bash -s` on stdin. No secret goes into it.
-func RecipePayload(p RecipeParams) ([]byte, error) {
+// BakeHostname is the P_HOSTNAME of a recipe run at image bake time.
+const BakeHostname = "province-bake"
+
+// BakeParams returns the part of recipe r that may go into a shared image:
+// its packages and tools, for user. Dotfiles are personal and run commands
+// use the env's hostname and enable services, so neither is ever baked.
+func BakeParams(user string, r config.Recipe) RecipeParams {
+	return RecipeParams{User: user, Hostname: BakeHostname, Recipe: config.Recipe{
+		Packages: r.Packages,
+		Tools:    r.Tools,
+	}}
+}
+
+// RecipeAssignments renders the shell-quoted P_* lines that precede the
+// recipe script. No secret goes into them.
+func RecipeAssignments(p RecipeParams) ([]byte, error) {
 	if p.User == "" || p.Hostname == "" {
 		return nil, errors.New("recipe: user and hostname are required")
 	}
@@ -56,5 +69,15 @@ func RecipePayload(p RecipeParams) ([]byte, error) {
 	for _, kv := range kvs {
 		fmt.Fprintf(&b, "%s=%s\n", kv[0], sshx.Quote(kv[1]))
 	}
-	return append([]byte(b.String()), recipeScript...), nil
+	return []byte(b.String()), nil
+}
+
+// RecipePayload renders the recipe's assignments followed by the recipe
+// script, for `bash -s` on stdin. No secret goes into it.
+func RecipePayload(p RecipeParams) ([]byte, error) {
+	a, err := RecipeAssignments(p)
+	if err != nil {
+		return nil, err
+	}
+	return append(a, recipeScript...), nil
 }
