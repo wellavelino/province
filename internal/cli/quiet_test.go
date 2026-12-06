@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -264,5 +265,73 @@ func TestGCShowsLogoutGuestOutput(t *testing.T) {
 	want := "guest output:\n  logout: \\x1b[2Kbackend error key [redacted]\n"
 	if o.code != 0 || !strings.Contains(o.stdout, want) || strings.Contains(o.stdout+o.stderr, authKey) {
 		t.Fatalf("gc: %+v", o)
+	}
+}
+
+// twentyLines is a logout stderr long enough for its tail to be cut.
+func twentyLines() string {
+	var b strings.Builder
+	for i := range 20 {
+		fmt.Fprintf(&b, "logout step %d\n", i)
+	}
+	return b.String()
+}
+
+// A destroyed env's guest output never brings the --verbose hint, and
+// stdout is the same with and without -v.
+func TestDestroyedEnvNoHintAndSameStdout(t *testing.T) {
+	var outs [2]string
+	for i, flags := range [][]string{nil, {"-v"}} {
+		w := newWorld(t)
+		if o := w.run("env", "create", "demo", "--apply"); o.code != 0 {
+			t.Fatalf("create: %+v", o)
+		}
+		failLogout(w, twentyLines())
+		o := w.run(append([]string{"env", "destroy", "demo", "--yes"}, flags...)...)
+		if o.code != 0 || !strings.Contains(o.stdout, "guest output:\n  (5 earlier stderr lines omitted)\n") || strings.Contains(o.stdout+o.stderr, "--verbose") {
+			t.Fatalf("%v: %+v", flags, o)
+		}
+		outs[i] = strings.ReplaceAll(o.stdout, w.stateDir, "<state>")
+	}
+	if outs[0] != outs[1] {
+		t.Fatalf("stdout differs:\n%s\n---\n%s", outs[0], outs[1])
+	}
+}
+
+// A failed logout and then a failed tofu destroy: the guest output reaches
+// writeError and gc's FAILED entry; the hint goes to stderr only.
+func TestFailedDestroyKeepsLogoutGuestOutput(t *testing.T) {
+	const hint = "province: re-run with --verbose to see the guest's full output\n"
+	setup := func(t0 time.Time) *world {
+		w := newWorld(t)
+		if o := w.runAt(t0, "env", "create", "demo", "--apply", "--ttl", "1h"); o.code != 0 {
+			t.Fatalf("create: %+v", o)
+		}
+		failLogout(w, twentyLines())
+		w.tofu.Fail = func(c string) error {
+			if strings.HasPrefix(c, "Destroy ") {
+				return errors.New("tofu destroy failed")
+			}
+			return nil
+		}
+		return w
+	}
+	t0 := time.Date(2026, 11, 8, 10, 15, 0, 0, time.UTC)
+	w := setup(t0)
+	o := w.runAt(t0, "env", "destroy", "demo", "--yes")
+	if o.code != 1 || o.stdout != "" || !strings.Contains(o.stderr, "guest output:\n  (5 earlier stderr lines omitted)\n") || !strings.HasSuffix(o.stderr, "logout step 19\n"+hint) {
+		t.Fatalf("destroy: %+v", o)
+	}
+	w = setup(t0)
+	o = w.runAt(t0.Add(2*time.Hour), "env", "gc", "--yes")
+	if o.code != 1 || !strings.Contains(o.stdout, "FAILED demo") || !strings.Contains(o.stdout, "guest output:\n  (5 earlier stderr lines omitted)\n") ||
+		strings.Contains(o.stdout, "--verbose") || !strings.Contains(o.stderr, hint) {
+		t.Fatalf("gc: %+v", o)
+	}
+	o = w.runAt(t0.Add(2*time.Hour), "--json", "env", "gc", "--yes")
+	var res struct{ Envs []map[string]any }
+	decodeOne(t, o.stdout, &res)
+	if g, _ := res.Envs[0]["guest_output"].(string); !strings.HasSuffix(g, "logout step 19") {
+		t.Fatalf("gc json: %+v", res)
 	}
 }

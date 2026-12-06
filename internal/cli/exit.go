@@ -42,19 +42,20 @@ func (a *app) writeError(err error) {
 		return
 	}
 	fmt.Fprintf(a.stderr, "province: %s\n", escapeControl(msg))
-	a.writeGuestOutput(a.stderr, escapeControl(guest))
+	a.writeGuestOutput(a.stderr, escapeControl(guest), true)
 }
 
 // writeGuestOutput writes guest, text a guest produced, labelled and
-// indented, if any; the caller escapes it (emit does for a result). If
-// its stderr tail was cut and was not streamed (no --verbose), a hint
-// says a re-run with --verbose shows all of it.
-func (a *app) writeGuestOutput(w io.Writer, guest string) {
+// indented, if any; the caller escapes it (emit does for a result). With
+// hint (a failure the operator will re-run), if the guest's output was
+// cut and was not streamed (no --verbose), a line on stderr, never on
+// stdout, says a re-run with --verbose shows all of it.
+func (a *app) writeGuestOutput(w io.Writer, guest string, hint bool) {
 	if guest == "" {
 		return
 	}
 	fmt.Fprintf(w, "guest output:\n  %s\n", strings.ReplaceAll(guest, "\n", "\n  "))
-	if !a.verbose && run.TailCut(guest) {
-		fmt.Fprintln(w, "province: re-run with --verbose to see the guest's full output")
+	if hint && !a.verbose && run.TailCut(guest) {
+		fmt.Fprintln(a.stderr, "province: re-run with --verbose to see the guest's full output")
 	}
 }
