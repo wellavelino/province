@@ -304,3 +304,31 @@ func TestVerboseStreamsRawOutput(t *testing.T) {
 		t.Fatalf("log = %q, want %q", got, want)
 	}
 }
+
+// The capture keeps the last captureMax bytes, cut at a byte offset; a cut
+// inside a secret would leave a fragment the redactor cannot match. The
+// dump starts at the first whole line instead (secrets hold no newline).
+func TestQuietDumpOfOversizedOutputStartsAtALine(t *testing.T) {
+	const cut = 10
+	line := strings.Repeat("x", 99) + "\n"
+	filler := strings.Repeat(line, (captureMax-len(token)-1+cut)/len(line))
+	filler += strings.Repeat("y", captureMax-len(token)-1+cut-len(filler)-1) + "\n"
+	stdout := token + "\n" + filler
+	if len(stdout) != captureMax+cut {
+		t.Fatalf("setup: len = %d", len(stdout))
+	}
+	f := &runtest.Fake{T: t}
+	f.On([]string{"/usr/bin/tofu", "apply"}, runtest.Response{Code: 1, Stdout: stdout})
+	e, log := newQuiet(t, f, false)
+	if err := e.Apply(context.Background(), "/d"); err == nil {
+		t.Fatal("no error")
+	}
+	got := log.String()
+	if strings.Contains(got, token[cut:]) {
+		t.Fatalf("dump holds a token fragment: %q", got[:200])
+	}
+	want := "province: tofu apply… failed (7.2s)\n(earlier output omitted)\n" + line
+	if !strings.HasPrefix(got, want) || !strings.HasSuffix(got, "y\n") {
+		t.Fatalf("dump starts %q", got[:min(len(got), 200)])
+	}
+}

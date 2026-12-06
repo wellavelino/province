@@ -15,7 +15,9 @@ import (
 	"github.com/wellavelino/province/internal/secrets"
 )
 
-// Tofu is the subset of OpenTofu province uses.
+// Tofu is the subset of OpenTofu province uses. Exec implements it; how it
+// reports progress (one line per command, or tofu's own stream) is set by
+// Options, not by callers.
 type Tofu interface {
 	Init(ctx context.Context, dir string) error
 	Plan(ctx context.Context, dir string) (text string, changes bool, err error)
@@ -134,6 +136,13 @@ func (e *Exec) exec(ctx context.Context, dir string, stdout io.Writer, ok func(e
 	}
 	fmt.Fprintf(e.log, "failed (%s)\n", took)
 	if out := capture.String(); out != "" {
+		if len(out) >= captureMax {
+			// The capture was cut at a byte offset, maybe inside a
+			// secret the redactor could then not match; secrets hold no
+			// newline, so start at the first whole line.
+			_, rest, _ := strings.Cut(out, "\n")
+			out = "(earlier output omitted)\n" + rest
+		}
 		if !strings.HasSuffix(out, "\n") {
 			out += "\n"
 		}
