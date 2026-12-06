@@ -302,6 +302,10 @@ func (m *Manager) writePlan(ctx context.Context, b backend, md *Metadata, host c
 // the guest's tailnet IP; a device lookup warning goes on res.
 func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend, host config.Host, md *Metadata, keys []string, res *CreateResult) (string, error) {
 	dir, timings := m.dir(md.Name), res.Timings
+	// A planned env's guest comes from this apply (or one that failed
+	// before it was recorded): province never bootstrapped it, so it has
+	// not joined the tailnet.
+	fresh := md.Status == StatusPlanned
 	m.logf("applying %s on %s", md.Name, host.Name)
 	if err := m.timed(timings, "tofu_apply", func() error { return tf.Apply(ctx, dir) }); err != nil {
 		return "", fmt.Errorf("%w; fix the cause and re-run `province env create %s --apply`", err, md.Name)
@@ -318,7 +322,7 @@ func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend
 		return "", err
 	}
 
-	ip, err := m.bootstrap(ctx, host, md, keys, timings)
+	ip, err := m.bootstrap(ctx, host, md, keys, fresh, timings)
 	if err != nil {
 		md.Status = StatusBootstrapFailed
 		if werr := m.writeMetadata(dir, md); werr != nil {
@@ -487,11 +491,11 @@ func (m *Manager) readKeys() ([]string, error) {
 }
 
 // bootstrap applies what tofu could not set, then runs the bootstrap
-// script in the container. The auth key travels only on the script's
-// stdin, and only to a guest that has not joined the tailnet yet: a re-run
-// on a joined guest (one whose bootstrap failed after `tailscale up`)
-// sends none.
-func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, keys []string, timings map[string]int64) (string, error) {
+// script in the guest. The auth key travels only on the script's stdin,
+// and only to a guest that has not joined the tailnet yet: a re-run on a
+// joined guest (one whose bootstrap failed after `tailscale up`) sends
+// none. A fresh guest, never bootstrapped, is not probed.
+func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, keys []string, fresh bool, timings map[string]int64) (string, error) {
 	b := m.backendFor(h)
 	if err := m.timed(timings, "prepare", func() error { return b.prepare(ctx, md) }); err != nil {
 		return "", err
@@ -505,7 +509,7 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 	// No address (no tailscale yet, not logged in) or a failed exec, which
 	// the bootstrap itself will then report, means not joined: send the key.
 	var probe strings.Builder
-	joined := g.Exec(ctx, nil, &probe, bootstrap.ProbeArgv()...) == nil && bootstrap.Joined(probe.String())
+	joined := !fresh && g.Exec(ctx, nil, &probe, bootstrap.ProbeArgv()...) == nil && bootstrap.Joined(probe.String())
 	authKey := m.Secrets.AuthKey
 	if joined {
 		m.logf("%s is already on the tailnet; not sending the auth key again", md.Name)
