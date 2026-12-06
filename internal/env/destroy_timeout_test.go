@@ -114,7 +114,7 @@ func TestDestroyTimesOutAHangingLogoutAndCarriesOn(t *testing.T) {
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
 	var res *DestroyResult
 	var err error
-	destroyBounded(t, func() { res, err = r.m.Destroy(ctx, "demo", true) })
+	destroyBounded(t, func() { res, err = r.m.Destroy(ctx, "demo") })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestDestroyLogoutInTimeLeavesNoWarning(t *testing.T) {
 	h := newHangs()
 	r.m.Sleep = h.clock
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
-	res, err := r.m.Destroy(ctx, "demo", true)
+	res, err := r.m.Destroy(ctx, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestDestroyCancelledIsNotATimeout(t *testing.T) {
 	}
 	var res *DestroyResult
 	var err error
-	destroyBounded(t, func() { res, err = r.m.Destroy(cctx, "demo", true) })
+	destroyBounded(t, func() { res, err = r.m.Destroy(cctx, "demo") })
 	if res == nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -193,7 +193,7 @@ func TestIncusDestroyTimesOutAHangingLogout(t *testing.T) {
 	r.m.Tailnet = &fakeTailnet{j: r.j}
 	var res *DestroyResult
 	var err error
-	destroyBounded(t, func() { res, err = r.m.Destroy(ctx, "api", true) })
+	destroyBounded(t, func() { res, err = r.m.Destroy(ctx, "api") })
 	if err != nil {
 		t.Fatal(err)
 	}

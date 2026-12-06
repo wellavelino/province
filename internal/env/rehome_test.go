@@ -108,7 +108,7 @@ func TestRehomeImportFailureMarksOutOfSyncAndDestroyRefuses(t *testing.T) {
 	}
 
 	before := len(r.j.Entries())
-	_, err := r.m.Destroy(ctx, "demo", true)
+	_, err := r.m.Destroy(ctx, "demo")
 	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "tofu import proxmox_virtual_environment_container.env pve2/900") {
 		t.Fatalf("destroy: %v", err)
 	}

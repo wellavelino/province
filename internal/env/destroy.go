@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"time"
-
-	"github.com/wellavelino/province/internal/errs"
 )
 
 // DestroyResult is the outcome of env destroy.
@@ -21,16 +19,13 @@ type DestroyResult struct {
 }
 
 // Destroy removes the environment's tailnet node (best effort), its guest
-// (tofu destroy) and finally its state directory. Without yes it refuses
-// before touching anything.
-func (m *Manager) Destroy(ctx context.Context, name string, yes bool) (*DestroyResult, error) {
-	if !yes {
-		return nil, errs.Refusedf("env destroy %s deletes its guest (container or VM) and disk: pass --yes", name)
-	}
+// (tofu destroy) and finally its state directory. The caller has the
+// operator's confirmation (the CLI's --yes).
+func (m *Manager) Destroy(ctx context.Context, name string) (*DestroyResult, error) {
 	return m.destroy(ctx, name, nil)
 }
 
-// destroy is Destroy with yes. A non-nil check runs on the env's record as
+// destroy is Destroy with a check. A non-nil check runs on the env's record as
 // loaded, before anything is changed; its error stops the destroy.
 func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata) error) (*DestroyResult, error) {
 	unlock, err := m.lock(name, false)

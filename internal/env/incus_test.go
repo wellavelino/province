@@ -114,7 +114,7 @@ func TestIncusDestroy(t *testing.T) {
 	seed(t, r, Metadata{Name: "api", Backend: "incus", Host: "box", Instance: "api", Status: StatusBootstrapped, TailscaleIP: "100.64.0.9"})
 	box.List = []incus.Instance{{Name: "api", Type: "container", Status: "running", Env: "api"}}
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
-	res, err := r.m.Destroy(ctx, "api", true)
+	res, err := r.m.Destroy(ctx, "api")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestEnvOnHostThatChangedBackendIsRefused(t *testing.T) {
 	r := newRig(t)
 	withIncus(t, r)
 	seed(t, r, Metadata{Name: "api", Host: "box", VMID: 105, Status: StatusBootstrapped}) // recorded as proxmox
-	if _, err := r.m.Destroy(ctx, "api", true); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "backend incus") {
+	if _, err := r.m.Destroy(ctx, "api"); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "backend incus") {
 		t.Fatalf("destroy: %v", err)
 	}
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "api"}); err == nil {
@@ -240,7 +240,7 @@ func TestIncusExposeResultNamesTheInstance(t *testing.T) {
 	seed(t, r, Metadata{Name: "api", Backend: "incus", Host: "box", Instance: "api", Status: StatusBootstrapped, TailscaleIP: "100.64.0.9"})
 	box.List = []incus.Instance{{Name: "api", Type: "container", Status: "running", Env: "api"}}
 	box.ExecOuts = map[string]string{statusCmd: strings.ReplaceAll(statusFunnelOK, "demo", "api")}
-	res, err := r.m.Expose(ctx, "api", 3000, true)
+	res, err := r.m.Expose(ctx, "api", 3000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +248,7 @@ func TestIncusExposeResultNamesTheInstance(t *testing.T) {
 	if !strings.Contains(string(b), `"instance":"api"`) || strings.Contains(string(b), `"vmid"`) {
 		t.Fatalf("expose JSON = %s", b)
 	}
-	un, err := r.m.Unexpose(ctx, "api", true)
+	un, err := r.m.Unexpose(ctx, "api")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,10 +262,10 @@ func TestVMEnvMessagesSayVM(t *testing.T) {
 	r := newRig(t)
 	withIncus(t, r)
 	seed(t, r, Metadata{Name: "api", Backend: "incus", Kind: KindVM, Host: "box", Instance: "api", Status: StatusBootstrapped})
-	if _, err := r.m.Unexpose(ctx, "api", true); errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), "env api's VM (") {
+	if _, err := r.m.Unexpose(ctx, "api"); errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), "env api's VM (") {
 		t.Fatalf("unexpose of a missing VM: %v", err)
 	}
-	if _, err := r.m.Destroy(ctx, "api", true); err != nil {
+	if _, err := r.m.Destroy(ctx, "api"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(r.log.String(), "api's VM is gone from box") {

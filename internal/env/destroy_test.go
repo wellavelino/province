@@ -43,26 +43,11 @@ func bootstrapped(t *testing.T, r *rig) {
 	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
 }
 
-func TestDestroyWithoutYesTouchesNothing(t *testing.T) {
-	r := newRig(t)
-	bootstrapped(t, r)
-	_, err := r.m.Destroy(ctx, "demo", false)
-	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "--yes") {
-		t.Fatalf("err = %v", err)
-	}
-	if r.mutations() != 0 || r.apiCalls() != 0 {
-		t.Fatalf("calls: %v", r.j.Entries())
-	}
-	if _, err := os.Stat(r.dir("demo")); err != nil {
-		t.Fatal("state removed")
-	}
-}
-
 func TestDestroyOrder(t *testing.T) {
 	r := newRig(t)
 	bootstrapped(t, r)
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
-	res, err := r.m.Destroy(ctx, "demo", true)
+	res, err := r.m.Destroy(ctx, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +74,7 @@ func TestDestroyTailscaleStepsAreBestEffort(t *testing.T) {
 		return nil
 	}
 	// No TS_API_KEY: no API call, a warning instead.
-	res, err := r.m.Destroy(ctx, "demo", true)
+	res, err := r.m.Destroy(ctx, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +85,7 @@ func TestDestroyTailscaleStepsAreBestEffort(t *testing.T) {
 	r = newRig(t)
 	bootstrapped(t, r)
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: false}
-	res, err = r.m.Destroy(ctx, "demo", true)
+	res, err = r.m.Destroy(ctx, "demo")
 	if err != nil || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "NOT revoked") {
 		t.Fatalf("not found: %+v, %v", res, err)
 	}
@@ -115,7 +100,7 @@ func TestDestroyFailureKeepsState(t *testing.T) {
 		}
 		return nil
 	}
-	_, err := r.m.Destroy(ctx, "demo", true)
+	_, err := r.m.Destroy(ctx, "demo")
 	if err == nil || errs.ExitCode(err) != 1 || !strings.Contains(err.Error(), "is kept") {
 		t.Fatalf("err = %v", err)
 	}
@@ -128,7 +113,7 @@ func TestDestroyPlannedSkipsTailscale(t *testing.T) {
 	r := newRig(t)
 	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", Status: StatusPlanned})
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
-	if _, err := r.m.Destroy(ctx, "demo", true); err != nil {
+	if _, err := r.m.Destroy(ctx, "demo"); err != nil {
 		t.Fatal(err)
 	}
 	dir := r.dir("demo")
@@ -139,7 +124,7 @@ func TestDestroyPlannedSkipsTailscale(t *testing.T) {
 
 func TestDestroyUnknownEnv(t *testing.T) {
 	r := newRig(t)
-	_, err := r.m.Destroy(ctx, "ghost", true)
+	_, err := r.m.Destroy(ctx, "ghost")
 	if err == nil || errs.ExitCode(err) != 1 || r.mutations() != 0 {
 		t.Fatalf("err = %v, calls = %v", err, r.j.Entries())
 	}
@@ -150,7 +135,7 @@ func TestDestroyStoppedGuestSkipsLogoutButDeletesNode(t *testing.T) {
 	bootstrapped(t, r)
 	r.hosts["pve1"].State = "stopped"
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
-	res, err := r.m.Destroy(ctx, "demo", true)
+	res, err := r.m.Destroy(ctx, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}

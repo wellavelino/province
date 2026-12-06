@@ -259,6 +259,36 @@ func TestYesRequiredBeforeAnyCall(t *testing.T) {
 	}
 }
 
+// The CLI is the only --yes check of destroy, expose and unexpose: on a
+// live env it still refuses before any call.
+func TestYesRequiredOnALiveEnv(t *testing.T) {
+	w := newWorld(t)
+	if o := w.run("--json", "env", "create", "demo", "--apply"); o.code != 0 {
+		t.Fatalf("apply: %d %s", o.code, o.stderr)
+	}
+	w.api["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: "lxc"}}
+	w.hosts["pve1"].State = "running"
+	before := w.calls()
+	for _, args := range [][]string{
+		{"--json", "env", "destroy", "demo"},
+		{"--json", "env", "expose", "demo", "--port", "3000"},
+		{"--json", "env", "unexpose", "demo"},
+	} {
+		o := w.run(args...)
+		var doc errorDoc
+		decodeOne(t, o.stdout, &doc)
+		if o.code != 2 || doc.Code != "refused" || !strings.Contains(doc.Error, "--yes") {
+			t.Errorf("%v: %d %+v", args, o.code, doc)
+		}
+	}
+	if w.calls() != before {
+		t.Fatalf("calls made: %v", w.j.Entries())
+	}
+	if _, err := os.Stat(filepath.Join(w.stateDir, "demo", "province.json")); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+}
+
 func TestSecretsRedactedInBothModes(t *testing.T) {
 	w := newWorld(t)
 	w.api["pve1"].Err = errors.New("proxy said: Authorization PVEAPIToken=" + apiToken + " rejected, key " + authKey)

@@ -49,13 +49,11 @@ func validPort(p int) error {
 }
 
 // Expose publishes port of env name to the internet through Tailscale
-// Funnel and records it. Without yes it refuses before touching anything.
-func (m *Manager) Expose(ctx context.Context, name string, port int, yes bool) (*ExposeResult, error) {
+// Funnel and records it. The caller has the operator's confirmation (the
+// CLI's --yes).
+func (m *Manager) Expose(ctx context.Context, name string, port int) (*ExposeResult, error) {
 	if err := validPort(port); err != nil {
 		return nil, err
-	}
-	if !yes {
-		return nil, errs.Refusedf("env expose %s publishes port %d to the public internet (Tailscale Funnel): pass --yes", name, port)
 	}
 	md, err := m.load(name)
 	if err != nil {
@@ -79,11 +77,9 @@ func (m *Manager) Expose(ctx context.Context, name string, port int, yes bool) (
 	return &ExposeResult{Name: name, Host: md.Host, VMID: md.VMID, Instance: md.Instance, Port: port, PublicURL: url, Exposed: true}, nil
 }
 
-// Unexpose turns Funnel off in env name and clears the record.
-func (m *Manager) Unexpose(ctx context.Context, name string, yes bool) (*ExposeResult, error) {
-	if !yes {
-		return nil, errs.Refusedf("env unexpose %s turns off its public URL: pass --yes", name)
-	}
+// Unexpose turns Funnel off in env name and clears the record. The caller
+// has the operator's confirmation (the CLI's --yes).
+func (m *Manager) Unexpose(ctx context.Context, name string) (*ExposeResult, error) {
 	md, g, err := m.runningEnv(ctx, name, "unexpose")
 	if err != nil {
 		return nil, err

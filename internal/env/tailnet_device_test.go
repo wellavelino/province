@@ -39,7 +39,7 @@ func destroyWithDevices(t *testing.T, md Metadata, devices string) (*DestroyResu
 	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
 	c, reqs := tailnetServer(t, devices)
 	r.m.Tailnet = c
-	res, err := r.m.Destroy(ctx, "demo", true)
+	res, err := r.m.Destroy(ctx, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}

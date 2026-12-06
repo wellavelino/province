@@ -272,7 +272,7 @@ func TestProtectRefusesDestroy(t *testing.T) {
 	if res, err := r.m.Protect("demo", true); err != nil || !res.Protected {
 		t.Fatalf("protect: %+v, %v", res, err)
 	}
-	_, err := r.m.Destroy(ctx, "demo", true)
+	_, err := r.m.Destroy(ctx, "demo")
 	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "province env protect demo --off") {
 		t.Fatalf("destroy: %v", err)
 	}
@@ -282,7 +282,7 @@ func TestProtectRefusesDestroy(t *testing.T) {
 	if res, err := r.m.Protect("demo", false); err != nil || res.Protected || r.metadata(t, "demo").Protected {
 		t.Fatalf("unprotect: %+v, %v", res, err)
 	}
-	if _, err := r.m.Destroy(ctx, "demo", true); err != nil {
+	if _, err := r.m.Destroy(ctx, "demo"); err != nil {
 		t.Fatalf("destroy after --off: %v", err)
 	}
 	if _, err := r.m.Protect("nope", true); err == nil || !strings.Contains(err.Error(), "not found") {

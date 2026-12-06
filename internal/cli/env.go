@@ -251,7 +251,7 @@ func (a *app) envDestroyCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := m.Destroy(cmd.Context(), args[0], yes)
+			res, err := m.Destroy(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -285,7 +285,7 @@ func (a *app) envExposeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := m.Expose(cmd.Context(), args[0], port, yes)
+			res, err := m.Expose(cmd.Context(), args[0], port)
 			if err != nil {
 				return err
 			}
@@ -313,7 +313,7 @@ func (a *app) envUnexposeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := m.Unexpose(cmd.Context(), args[0], yes)
+			res, err := m.Unexpose(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
