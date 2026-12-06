@@ -67,7 +67,7 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 		b := m.backendFor(h)
 		// Before any change: tofu destroy and the logout act on whatever
 		// guest has the env's VMID (or name), so it must be the env's own.
-		found, err := b.verify(ctx, md)
+		st, err := verify(ctx, b, md)
 		if err != nil {
 			return nil, err
 		}
@@ -75,12 +75,10 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 		if err != nil {
 			return nil, err
 		}
-		// exec fails on a stopped container, so only log out a running one.
-		switch st, err := g.Status(ctx); {
-		case !found:
+		// exec fails on a stopped guest, so only log out a running one.
+		switch {
+		case st == LiveMissing:
 			m.logf("info: %s's %s is gone from %s; skipping tailscale logout", name, md.guestNoun(), md.Host)
-		case err != nil:
-			warn("skipped tailscale logout in %s: status check failed: %v", name, err)
 		case st != "running":
 			m.logf("info: %s is %s; skipping tailscale logout", name, st)
 		default:

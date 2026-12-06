@@ -35,7 +35,7 @@ func TestExposePublishesAndRecordsURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"pve1 Status lxc 105", "pve1 Exec 105 " + statusCmd, "pve1 Exec 105 " + funnelCmd}
+	want := []string{"pve1 Exec 105 " + statusCmd, "pve1 Exec 105 " + funnelCmd}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -74,7 +74,7 @@ func TestExposeRefusalsTouchNothing(t *testing.T) {
 	for name, c := range cases {
 		r := newRig(t)
 		exposable(t, r)
-		r.hosts["pve1"].State = c.state
+		r.clients["pve1"].Guests[0].Status = c.state
 		_, err := r.m.Expose(ctx, "demo", c.port)
 		if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v", name, err)
@@ -175,11 +175,11 @@ func TestUnexpose(t *testing.T) {
 	}
 
 	// Stopped: refused, record kept (the funnel config comes back on start).
-	r.hosts["pve1"].State = "stopped"
+	r.clients["pve1"].Guests[0].Status = "stopped"
 	if _, err := r.m.Unexpose(ctx, "demo"); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "pct start 105") {
 		t.Fatalf("stopped: err = %v", err)
 	}
-	r.hosts["pve1"].State = "running"
+	r.clients["pve1"].Guests[0].Status = "running"
 
 	// A failure keeps the record.
 	r.hosts["pve1"].Fail = func(call string) error {

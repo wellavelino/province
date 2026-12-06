@@ -35,7 +35,6 @@ func destroyWithDevices(t *testing.T, md Metadata, devices string) (*DestroyResu
 	t.Helper()
 	r := newRig(t)
 	seed(t, r, md)
-	r.hosts["pve1"].State = "running"
 	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
 	c, reqs := tailnetServer(t, devices)
 	r.m.Tailnet = c
@@ -221,7 +220,6 @@ func TestRecordedTagIsFrozenOnceApplied(t *testing.T) {
 	r.m.Cfg.Hosts[0].Tag = "tag:new"
 	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapFailed, Tag: "tag:old"},
 		Metadata{Name: "plan", Host: "pve1", Node: "pve1", Status: StatusPlanned, Tag: "tag:old"})
-	r.hosts["pve1"].State = "running"
 	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 		t.Fatal(err)

@@ -39,7 +39,6 @@ func (f *fakeTailnet) DeleteDeviceByHostname(_ context.Context, h, _, _ string) 
 func bootstrapped(t *testing.T, r *rig) {
 	t.Helper()
 	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapped, TailscaleIP: "100.64.0.7"})
-	r.hosts["pve1"].State = "running"
 	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
 }
 
@@ -52,7 +51,7 @@ func TestDestroyOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := r.dir("demo")
-	want := []string{"pve1 Status lxc 105", "pve1 Exec 105 tailscale logout", "tailnet delete demo", "tofu Init " + dir, "tofu Destroy " + dir}
+	want := []string{"pve1 Exec 105 tailscale logout", "tailnet delete demo", "tofu Init " + dir, "tofu Destroy " + dir}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -133,14 +132,14 @@ func TestDestroyUnknownEnv(t *testing.T) {
 func TestDestroyStoppedGuestSkipsLogoutButDeletesNode(t *testing.T) {
 	r := newRig(t)
 	bootstrapped(t, r)
-	r.hosts["pve1"].State = "stopped"
+	r.clients["pve1"].Guests[0].Status = "stopped"
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
 	res, err := r.m.Destroy(ctx, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := r.dir("demo")
-	want := []string{"pve1 Status lxc 105", "tailnet delete demo", "tofu Init " + dir, "tofu Destroy " + dir}
+	want := []string{"tailnet delete demo", "tofu Init " + dir, "tofu Destroy " + dir}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls = %v", got)
 	}

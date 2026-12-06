@@ -61,7 +61,7 @@ func (m *Manager) List(ctx context.Context) ([]View, error) {
 		h, err := m.hostOf(mds[0])
 		var lv []live
 		if err == nil {
-			lv, err = m.backendFor(h).statuses(ctx, mds)
+			lv, err = statuses(ctx, m.backendFor(h), mds)
 		}
 		for k, i := range idx {
 			if err != nil {

@@ -36,7 +36,7 @@ func (m *Manager) Show(ctx context.Context, name string) (*View, error) {
 	h, err := m.hostOf(md)
 	var lv live
 	if err == nil {
-		lv, err = m.backendFor(h).status(ctx, md)
+		lv, err = status(ctx, m.backendFor(h), md)
 	}
 	if err == nil {
 		v.LiveStatus, err = lv.Status, lv.Err

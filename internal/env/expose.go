@@ -120,19 +120,16 @@ func (m *Manager) runningGuest(ctx context.Context, md *Metadata, verb string) (
 		return nil, err
 	}
 	b := m.backendFor(h)
-	switch found, err := b.verify(ctx, md); {
+	st, err := verify(ctx, b, md)
+	switch {
 	case err != nil:
 		return nil, err
-	case !found:
+	case st == LiveMissing:
 		return nil, errs.Preflightf("env %s's %s (%s) is not on %s", name, md.guestNoun(), md.guestRef(h), md.Host)
 	}
 	g, err := b.guest(md)
 	if err != nil {
 		return nil, err
-	}
-	st, err := g.Status(ctx)
-	if err != nil {
-		return nil, &errs.Error{Kind: errs.Preflight, Err: err}
 	}
 	if st != "running" {
 		return nil, errs.Refusedf("env %s (%s on %s) is %s; start it first (%s), then re-run env %s",

@@ -33,17 +33,20 @@ type backend interface {
 	adopt(out map[string]json.RawMessage, md *Metadata) error
 	// prepare applies what tofu cannot set, before the bootstrap.
 	prepare(ctx context.Context, md *Metadata) error
-	// guest returns the env's container for exec and status.
+	// guest returns the env's guest for exec.
 	guest(md *Metadata) (guest, error)
-	// verify checks, read-only, that the guest at the env's recorded
-	// address is the env's own container. found is false when nothing is
-	// there; another guest there is a Preflight error naming it.
-	verify(ctx context.Context, md *Metadata) (found bool, err error)
-	// status is one created env's live status, or LiveMissing.
-	status(ctx context.Context, md *Metadata) (live, error)
-	// statuses is the live status of several created envs on this host,
-	// in order, with one listing call.
-	statuses(ctx context.Context, mds []*Metadata) ([]live, error)
+	// lookup lists the host's guests, with one call, and returns how to
+	// find a created env's guest in that listing.
+	lookup(ctx context.Context) (func(md *Metadata) found, error)
+}
+
+// found is what one listing shows at env md's recorded address (VMID or
+// instance name).
+type found struct {
+	Present  bool   // a guest is there
+	SameType bool   // it is of the env's kind (container or VM)
+	Status   string // its status (running, stopped, ...)
+	Err      error  // set when it is not the env's guest
 }
 
 // live is what a host reports for one env's guest. Err is set (and Status
@@ -51,6 +54,54 @@ type backend interface {
 type live struct {
 	Status string
 	Err    error
+}
+
+// verify checks, read-only, that the guest at env md's recorded address
+// is the env's own, and returns its live status: LiveMissing when nothing
+// is there; another guest there is a Preflight error naming it.
+func verify(ctx context.Context, b backend, md *Metadata) (string, error) {
+	find, err := b.lookup(ctx)
+	if err != nil {
+		return "", &errs.Error{Kind: errs.Preflight, Err: err}
+	}
+	switch f := find(md); {
+	case !f.Present:
+		return LiveMissing, nil
+	case f.Err != nil:
+		return "", f.Err
+	default:
+		return f.Status, nil
+	}
+}
+
+// statuses is the live status of several created envs on b's host, in
+// order, with one listing call. A guest of another kind counts as missing.
+func statuses(ctx context.Context, b backend, mds []*Metadata) ([]live, error) {
+	find, err := b.lookup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]live, len(mds))
+	for i, md := range mds {
+		switch f := find(md); {
+		case !f.Present, !f.SameType: // the env's guest is gone
+			out[i] = live{Status: LiveMissing}
+		case f.Err != nil:
+			out[i] = live{Status: LiveUnknown, Err: f.Err}
+		default:
+			out[i] = live{Status: f.Status}
+		}
+	}
+	return out, nil
+}
+
+// status is one created env's live status, or LiveMissing.
+func status(ctx context.Context, b backend, md *Metadata) (live, error) {
+	st, err := statuses(ctx, b, []*Metadata{md})
+	if err != nil {
+		return live{}, err
+	}
+	return st[0], nil
 }
 
 // notOurs is the error for a guest that sits where env md's guest should
@@ -201,65 +252,35 @@ func (b pveBackend) guest(md *Metadata) (guest, error) {
 	return pveGuest{host: b.m.Host(b.h), name: b.h.Name, vmid: md.VMID}, nil
 }
 
-// identify finds env md's guest in guests by VMID. g is nil when no guest
-// has the VMID; err is set when the guest there is not an LXC named after
-// the env (tofu sets the hostname, which PVE reports as the name).
-func (b pveBackend) identify(guests []proxmox.Guest, md *Metadata) (g *proxmox.Guest, err error) {
+// identify finds env md's guest in guests by VMID. It is not the env's
+// unless it is an LXC named after the env (tofu sets the hostname, which
+// PVE reports as the name).
+func (b pveBackend) identify(guests []proxmox.Guest, md *Metadata) found {
 	i := slices.IndexFunc(guests, func(g proxmox.Guest) bool { return g.VMID == md.VMID })
 	if i < 0 {
-		return nil, nil
+		return found{}
 	}
-	g = &guests[i]
-	if g.Type == proxmox.TypeLXC && g.Name == md.Name {
-		return g, nil
+	g := guests[i]
+	f := found{Present: true, SameType: g.Type == proxmox.TypeLXC, Status: g.Status}
+	if f.SameType && g.Name == md.Name {
+		return f
 	}
-	return g, notOurs(md, b.h, fmt.Sprintf("%s %q", g.Type, g.Name), fmt.Sprintf(
+	f.Err = notOurs(md, b.h, fmt.Sprintf("%s %q", g.Type, g.Name), fmt.Sprintf(
 		"if it is %s's container renamed, rename it back (`pct set %d --hostname %s` on %s); if %s's container is gone, remove %s by hand",
 		md.Name, md.VMID, md.Name, b.h.Name, md.Name, b.m.dir(md.Name)))
+	return f
 }
 
-func (b pveBackend) list(ctx context.Context) ([]proxmox.Guest, error) {
+func (b pveBackend) lookup(ctx context.Context) (func(*Metadata) found, error) {
 	c, err := b.m.Client(b.h)
 	if err != nil {
 		return nil, err
 	}
-	return c.ListGuests(ctx, b.h.Node)
-}
-
-func (b pveBackend) verify(ctx context.Context, md *Metadata) (bool, error) {
-	guests, err := b.list(ctx)
-	if err != nil {
-		return false, &errs.Error{Kind: errs.Preflight, Err: err}
-	}
-	g, err := b.identify(guests, md)
-	return g != nil, err
-}
-
-func (b pveBackend) status(ctx context.Context, md *Metadata) (live, error) {
-	st, err := b.statuses(ctx, []*Metadata{md})
-	if err != nil {
-		return live{}, err
-	}
-	return st[0], nil
-}
-
-func (b pveBackend) statuses(ctx context.Context, mds []*Metadata) ([]live, error) {
-	guests, err := b.list(ctx)
+	guests, err := c.ListGuests(ctx, b.h.Node)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]live, len(mds))
-	for i, md := range mds {
-		switch g, err := b.identify(guests, md); {
-		case g == nil, g.Type != proxmox.TypeLXC: // the env's container is gone
-			out[i] = live{Status: LiveMissing}
-		case err != nil:
-			out[i] = live{Status: LiveUnknown, Err: err}
-		default:
-			out[i] = live{Status: g.Status}
-		}
-	}
-	return out, nil
+	return func(md *Metadata) found { return b.identify(guests, md) }, nil
 }
 
 // incusBackend is an Incus server reached through the operator's incus
@@ -395,32 +416,25 @@ func (b incusBackend) guest(md *Metadata) (guest, error) {
 	if err != nil {
 		return nil, err
 	}
-	return incusGuest{c: c, remote: b.h.Remote, name: md.Name, vm: md.vm()}, nil
+	return incusGuest{c: c, remote: b.h.Remote, name: md.Name}, nil
 }
 
-func (b incusBackend) list(ctx context.Context) ([]incus.Instance, error) {
-	c, err := b.client()
-	if err != nil {
-		return nil, err
-	}
-	return c.Instances(ctx)
-}
-
-// identify finds env md's instance in list by name. in is nil when there
-// is none; err is set when it is not of the env's recorded kind (container
-// or VM) or does not carry the env's name in user.province.env (which
-// province's tofu config sets).
-func (b incusBackend) identify(list []incus.Instance, md *Metadata) (in *incus.Instance, err error) {
+// identify finds env md's instance in list by name. It is not the env's
+// unless it is of the env's recorded kind (container or VM) and carries
+// the env's name in user.province.env (which province's tofu config sets).
+func (b incusBackend) identify(list []incus.Instance, md *Metadata) found {
 	i := slices.IndexFunc(list, func(in incus.Instance) bool { return in.Name == md.Name })
 	if i < 0 {
-		return nil, nil
+		return found{}
 	}
-	in = &list[i]
-	if in.Type == incusType(md) && in.Env == md.Name {
-		return in, nil
+	in := list[i]
+	f := found{Present: true, SameType: in.Type == incusType(md), Status: in.Status}
+	if f.SameType && in.Env == md.Name {
+		return f
 	}
-	return in, notOurs(md, b.h, fmt.Sprintf("a %s with %s=%q", in.Type, incus.EnvKey, in.Env),
+	f.Err = notOurs(md, b.h, fmt.Sprintf("a %s with %s=%q", in.Type, incus.EnvKey, in.Env),
 		fmt.Sprintf("if %s's %s is gone, remove %s by hand", md.Name, md.guestNoun(), b.m.dir(md.Name)))
+	return f
 }
 
 // incusType is the Incus instance type of env md's guest.
@@ -431,38 +445,14 @@ func incusType(md *Metadata) string {
 	return incus.TypeContainer
 }
 
-func (b incusBackend) verify(ctx context.Context, md *Metadata) (bool, error) {
-	list, err := b.list(ctx)
-	if err != nil {
-		return false, &errs.Error{Kind: errs.Preflight, Err: err}
-	}
-	in, err := b.identify(list, md)
-	return in != nil, err
-}
-
-func (b incusBackend) status(ctx context.Context, md *Metadata) (live, error) {
-	st, err := b.statuses(ctx, []*Metadata{md})
-	if err != nil {
-		return live{}, err
-	}
-	return st[0], nil
-}
-
-func (b incusBackend) statuses(ctx context.Context, mds []*Metadata) ([]live, error) {
-	list, err := b.list(ctx)
+func (b incusBackend) lookup(ctx context.Context) (func(*Metadata) found, error) {
+	c, err := b.client()
 	if err != nil {
 		return nil, err
 	}
-	out := make([]live, len(mds))
-	for i, md := range mds {
-		switch in, err := b.identify(list, md); {
-		case in == nil, in.Type != incusType(md): // the env's guest is gone
-			out[i] = live{Status: LiveMissing}
-		case err != nil:
-			out[i] = live{Status: LiveUnknown, Err: err}
-		default:
-			out[i] = live{Status: in.Status}
-		}
+	list, err := c.Instances(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return func(md *Metadata) found { return b.identify(list, md) }, nil
 }

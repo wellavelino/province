@@ -256,9 +256,9 @@ func TestIncusIdentifyByRecordedKind(t *testing.T) {
 	}
 	b := incusBackend{m: r.m, h: r.m.Cfg.Hosts[2]}
 	for name, ours := range map[string]bool{"vm": true, "ct": true, "old": false, "vm2": false} {
-		found, err := b.verify(ctx, r.metadata(t, name))
-		if !found || (err == nil) != ours {
-			t.Errorf("%s: found=%v err=%v", name, found, err)
+		st, err := verify(ctx, b, r.metadata(t, name))
+		if (err == nil) != ours || (ours && st != "running") {
+			t.Errorf("%s: status=%q err=%v", name, st, err)
 		}
 		if !ours && errs.KindOf(err) != errs.Preflight {
 			t.Errorf("%s: kind %v", name, errs.KindOf(err))
@@ -266,16 +266,6 @@ func TestIncusIdentifyByRecordedKind(t *testing.T) {
 	}
 	if v, err := r.m.Show(ctx, "vm"); err != nil || v.LiveStatus != "running" || v.Kind != KindVM {
 		t.Fatalf("show = %+v, %v", v, err)
-	}
-	// Provision and expose ask the guest itself.
-	for name, want := range map[string]string{"vm": "running", "ct": "running", "old": LiveMissing, "vm2": LiveMissing} {
-		g, err := b.guest(r.metadata(t, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if st, err := g.Status(ctx); err != nil || st != want {
-			t.Errorf("%s: guest status = %q, %v; want %q", name, st, err, want)
-		}
 	}
 }
 
