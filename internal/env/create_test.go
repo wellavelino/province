@@ -210,7 +210,8 @@ func TestCreateRerunOnJoinedGuestSendsNoKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	stdins := r.hosts["pve1"].ExecStdins()
-	if len(stdins) != 2 || strings.Contains(stdins[1], authKey) || !strings.Contains(stdins[1], "\nTS_AUTHKEY=''\n") {
+	// The probe gets no stdin; the bootstrap gets an empty key.
+	if len(stdins) != 2 || stdins[0] != "" || strings.Contains(stdins[1], authKey) || !strings.Contains(stdins[1], "\nTS_AUTHKEY=''\n") {
 		t.Fatalf("bootstrap stdin for a joined guest carries the auth key or no empty TS_AUTHKEY")
 	}
 	if !strings.Contains(r.log.String(), "already on the tailnet; not sending the auth key") {
@@ -234,7 +235,7 @@ func TestCreateFailedProbeSendsKey(t *testing.T) {
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
-	if stdins := r.hosts["pve1"].ExecStdins(); len(stdins) != 2 || !strings.Contains(stdins[1], "TS_AUTHKEY="+authKey+"\n") {
+	if stdins := r.hosts["pve1"].ExecStdins(); len(stdins) != 2 || stdins[0] != "" || !strings.Contains(stdins[1], "TS_AUTHKEY="+authKey+"\n") {
 		t.Fatal("auth key not sent after a failed probe")
 	}
 }
