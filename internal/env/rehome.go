@@ -2,10 +2,7 @@ package env
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,24 +14,11 @@ import (
 
 // FindByGuest returns the name of the env recorded with vmid on host, or "".
 func (m *Manager) FindByGuest(host string, vmid int) (string, error) {
-	entries, err := os.ReadDir(m.Cfg.StateDir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
+	mds, err := m.allMetadata()
 	if err != nil {
 		return "", err
 	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		md, err := readMetadata(filepath.Join(m.Cfg.StateDir, e.Name()))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
+	for _, md := range mds {
 		if md.Host == host && md.VMID == vmid && md.VMID != 0 {
 			return md.Name, nil
 		}
