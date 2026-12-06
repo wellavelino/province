@@ -316,6 +316,10 @@ func (c *Config) DefaultHost() (Host, error) {
 	return Host{}, errors.New("several hosts configured and no defaults.host: pass --host")
 }
 
+// UserFromOS says user: was not set in the site config, so User is the
+// OS user that ran province.
+func (c *Config) UserFromOS() bool { return c.userFromOS }
+
 // ProxmoxHosts returns the Proxmox hosts, in config order.
 func (c *Config) ProxmoxHosts() []Host {
 	var hs []Host

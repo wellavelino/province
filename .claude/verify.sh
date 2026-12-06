@@ -6,6 +6,16 @@ cd "$(git rev-parse --show-toplevel)"
 
 step() { printf '== %s\n' "$*"; }
 
+step "tools"
+missing=""
+for c in go bash jq shellcheck; do
+  command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
+done
+if [ -n "$missing" ]; then
+  echo "verify: missing:$missing (see Development in README.md)" >&2
+  exit 1
+fi
+
 step "gofmt"
 unformatted=$(gofmt -l .)
 if [ -n "$unformatted" ]; then
@@ -26,7 +36,7 @@ step "go test -race"
 CGO_ENABLED=1 go test -race -count=1 ./...
 
 step "shellcheck"
-for f in internal/bootstrap/bootstrap.sh internal/bootstrap/recipe.sh scripts/tofu-validate.sh scripts/e2e-incus.sh scripts/incus-bake-image.sh .claude/verify.sh; do
+for f in internal/bootstrap/bootstrap.sh internal/bootstrap/recipe.sh scripts/tofu-validate.sh scripts/e2e-incus.sh scripts/incus-bake-image.sh scripts/measure-bake.sh .claude/verify.sh; do
   if [ -f "$f" ]; then
     shellcheck -s bash "$f"
   elif [ "$f" = internal/bootstrap/bootstrap.sh ] && [ -d internal/bootstrap ]; then

@@ -464,6 +464,7 @@ Every command also takes `-v` / `--verbose`. Without it stderr stays short, with
 | `env destroy <name> --yes` | `tailscale logout` in the guest (given 30 s; a guest that does not answer, or a failed logout, gets a warning and the destroy goes on; a failed logout's stderr is in `guest_output`), deletes the env's tailnet node by its recorded device ID (with `TS_API_KEY`; see [Tailscale setup](#tailscale-setup)), `tofu destroy`, removes the state dir. Refuses (exit 2) a protected env. JSON: `timings_ms`, the milliseconds each phase took (`logout` and `revoke` when they ran, `tofu_init`, `tofu_destroy`, and `total`); the same line goes to stderr as `province: timings of <name>: …`, also on failure. |
 | `env gc [--yes]` | Destroys every expired env through `env destroy`. Without `--yes` it changes nothing: it refuses (exit 2), naming the envs it would destroy, or exits 0 when there is nothing to destroy (expired protected envs are listed as `skipped`). With `--yes` it goes on past a failure and returns `{"envs":[{"name","host","expires_at","outcome":"destroyed\|failed\|skipped","error","code","guest_output","warnings"}],"failed":n}` (`guest_output`, data from the guest: a failed destroy's, or a failed logout's); exit 1 if any destroy failed. Protected envs are `skipped` (`reason: "protected"`); so is an env renewed (or protected) after `env gc` listed it, which it rechecks right before each destroy (`reason: "not expired"` or `"protected"`). |
 | `env protect <name> [--off]` | Sets (or with `--off` clears) `protected`; only the env's record changes. Returns `{"name","protected"}`. |
+| `recipe bake-vars <recipe>` | Prints the recipe's packages and tools, includes merged, as the `P_*` lines `scripts/incus-bake-image.sh --recipe` bakes into an image: never its dotfiles or `run` commands. Reads only the site config. JSON: `{"recipe","user","packages","tools"}`. See [Bake an image per project](docs/incus.md#bake-an-image-per-project). |
 | `-v`, `--verbose` | On any command: stream tofu's and the guest's output to stderr instead of one line per tofu command (see above). `-v` is no longer short for `--version`. |
 | `--version` | Prints province's version, as plain text (also with `--json`): the module version a release binary or `go install …@version` recorded (the tag), else `devel` and the commit it was built from. |
 | `guest move <vmid> --from h1 --to h2 [--to-vmid n] [--storage s] [--start] --yes` | Proxmox hosts only. Moves any container or VM between standalone hosts. See [Moving guests](#moving-guests-proxmox). |
@@ -510,6 +511,14 @@ Incus hosts add no secret: the incus remote's client certificate lives in your I
 
 ## Development
 
+Requirements for `.claude/verify.sh` and the unit tests:
+
+- Go 1.27.4 or later (see `go.mod`), with cgo (a C compiler) for the race tests;
+- `bash`, [`jq`](https://jqlang.org/download/) and [`shellcheck`](https://github.com/koalaman/shellcheck#installing);
+- `staticcheck` and `govulncheck`, the versions CI pins: `go install honnef.co/go/tools/cmd/staticcheck@v0.8.2` and `go install golang.org/x/vuln/cmd/govulncheck@v1.9.0` (verify.sh skips each one that is not on `PATH`; CI does not).
+
+On Debian or Ubuntu: `sudo apt-get install -y build-essential jq shellcheck`. On macOS: `brew install jq shellcheck`. verify.sh stops first thing, naming what is missing. The tests against real systems below also need OpenTofu, Docker or Incus.
+
 `bash .claude/verify.sh` runs gofmt, vet, build, `go mod tidy -diff`, race tests, shellcheck, and staticcheck and govulncheck (each when installed). Unit tests use fakes only; none talk to a real host.
 
 `bash scripts/tofu-validate.sh` runs `tofu init` and `tofu validate` on every generated config in `internal/tfgen/testdata` (the golden files the tfgen tests compare against), so the real `lxc/incus` and `bpg/proxmox` providers check each attribute. It needs `tofu` and access to the OpenTofu registry, but no credentials or host. After changing a generator, refresh the golden files with `go test ./internal/tfgen -update`, then run it.
@@ -523,7 +532,7 @@ CI (`.github/workflows/ci.yml`) runs all four on every push and pull request.
 
 Releasing: tag `vX.Y.Z` on `main` and push the tag. `.github/workflows/release.yml` refuses a tag that is not on `main`, runs `go test ./...`, then GoReleaser (`.goreleaser.yaml`) builds the binaries into a draft GitHub release with `checksums.txt` and a changelog; the workflow attests the archives and then publishes the release. CI's `goreleaser` job checks the config and builds a snapshot on every push and pull request; `goreleaser release --snapshot --clean` does the same locally, in `dist/`.
 
-Pre-baked VM images: [docs/incus.md](docs/incus.md#pre-baked-images).
+Pre-baked VM images, and an image per project with its recipe and a warm dependency cache: [docs/incus.md](docs/incus.md#pre-baked-images).
 
 Design history: [docs/brief.md](docs/brief.md) and [docs/plan-v1.md](docs/plan-v1.md), the notes the first version was built from.
 

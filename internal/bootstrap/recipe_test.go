@@ -89,3 +89,50 @@ func TestRecipeScriptStopsAtFailingCommand(t *testing.T) {
 		t.Fatal("commands after the failing one ran")
 	}
 }
+
+func TestRecipeAssignments(t *testing.T) {
+	p := RecipeParams{User: "dev", Hostname: "api", Recipe: config.Recipe{
+		Packages: []string{"git"},
+		Tools:    map[string]string{"go": "1.24"},
+		Run:      []string{"true"},
+	}}
+	a, err := RecipeAssignments(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := RecipePayload(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(full, append(a, recipeScript...)) {
+		t.Fatalf("RecipePayload is not RecipeAssignments plus the script:\n%s", full)
+	}
+	if _, err := RecipeAssignments(RecipeParams{Hostname: "api"}); err == nil {
+		t.Fatal("no user accepted")
+	}
+}
+
+// A baked image carries a recipe's packages and tools only: never the
+// dotfiles (personal) and never the run commands (they use the env's
+// hostname and enable services).
+func TestBakeParamsDropsDotfilesAndRun(t *testing.T) {
+	p := BakeParams("dev", config.Recipe{
+		Include:  []string{"base"},
+		Packages: []string{"git", "postgresql-16=16.4-1"},
+		Tools:    map[string]string{"node": "22", "go": "1.24"},
+		Dotfiles: "https://github.com/you/dotfiles",
+		Run:      []string{"systemctl enable --now postgresql"},
+	})
+	a, err := RecipeAssignments(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "P_USER=dev\nP_HOSTNAME=province-bake\nP_PACKAGES='git\npostgresql-16=16.4-1'\nP_TOOLS='go@1.24\nnode@22'\n" +
+		"P_DOTFILES=''\nP_RUN_N=0\n"
+	if string(a) != want {
+		t.Fatalf("bake assignments:\n%s\nwant:\n%s", a, want)
+	}
+	if strings.Contains(string(a), "P_RUN_0") {
+		t.Fatal("bake assignments carry a run command")
+	}
+}

@@ -67,6 +67,7 @@ Each of these was considered and set aside. Reopen one only with a concrete need
 
 - [x] Generated tofu configs against the real providers: `scripts/tofu-validate.sh`, CI job `tofu-validate`.
 - [x] Recipes in a real Debian 13 container: `internal/bootstrap/recipe_container_test.go` (`-tags integration`), CI job `recipe-container`.
+- [x] An image per project: `scripts/incus-bake-image.sh --recipe/--script/--input` bakes a recipe's packages and tools (from `province recipe bake-vars`) and a warm dependency cache; `scripts/bake_container_test.go` proves in a real Debian 13 container that the recipe at create finds the baked tools and installs nothing again (CI job `recipe-container`). Its effect on a real create is measured by the owner with `scripts/measure-bake.sh`.
 - [x] Plan and full lifecycle on a real Incus: `scripts/e2e-incus.sh`, CI job `incus` (Incus 6.0 LTS from the Zabbly repo, nftables). Without the Tailscale secrets it runs the plans, the refusals, `env list`/`show`/`gc` and the lock check; with them, create, bootstrap, recipe, provision, isolation probes from inside the env, `env gc` and destroy, for a container, a VM and an untrusted VM. The job runs on every push and pull request; the secrets reach only its e2e step, and only on pushes to `main` and pull requests from this repo's own branches. It needs the Actions secrets `TS_AUTHKEY` and `TS_API_KEY` and, if the key's tag is not `tag:dev`, the variable `TS_TAG`.
 - [x] `govulncheck`, staticcheck and shellcheck in `.claude/verify.sh` and CI; actions pinned by commit SHA.
 

@@ -114,4 +114,15 @@ func TestIncusDocSiteConfigsLoad(t *testing.T) {
 	if h, err := c.HostByName("agent"); err != nil || h.Image != "province/debian-13" {
 		t.Errorf("pre-baked images host = %+v, %v", h, err)
 	}
+
+	c, err = Load(writeYAML(t, base+docYAML(t, doc, "### Bake an image per project")))
+	if err != nil {
+		t.Fatalf("bake an image per project: %v", err)
+	}
+	if h, err := c.DefaultHost(); err != nil || !h.Untrusted || h.Image != "province/web" {
+		t.Errorf("bake an image per project host = %+v, %v", h, err)
+	}
+	if r, err := c.ResolveRecipe(c.Defaults.Recipe); err != nil || len(r.Tools) == 0 {
+		t.Errorf("bake an image per project defaults.recipe = %+v, %v", r, err)
+	}
 }
