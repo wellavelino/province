@@ -203,13 +203,21 @@ func (md *Metadata) refuseOutOfSync(op string) error {
 		md.Name, op, strings.Join(md.TofuFix, "\n  "))
 }
 
-// guestLabel names the env's guest without its host: "vmid 105" or
-// "instance api".
+// GuestRef names a guest without its host, for messages: "instance api"
+// when instance is set, else "vmid 105".
+func GuestRef(vmid int, instance string) string {
+	if instance != "" {
+		return "instance " + instance
+	}
+	return fmt.Sprintf("vmid %d", vmid)
+}
+
+// guestLabel is GuestRef for env md, also before an Incus guest exists.
 func (md *Metadata) guestLabel() string {
 	if md.backend() == config.BackendIncus {
-		return "instance " + md.Name
+		return GuestRef(0, md.Name)
 	}
-	return fmt.Sprintf("vmid %d", md.VMID)
+	return GuestRef(md.VMID, "")
 }
 
 // guestRef names the env's guest for messages: "vmid 105" or

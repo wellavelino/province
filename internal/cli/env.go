@@ -20,9 +20,9 @@ func (a *app) envCmd() *cobra.Command {
 	return c
 }
 
-// guestLabel names a guest in human output: its VMID on Proxmox, its
+// guestColumn names a guest in a table cell: its VMID on Proxmox, its
 // instance name on Incus, "-" before it exists.
-func guestLabel(vmid int, instance string) string {
+func guestColumn(vmid int, instance string) string {
 	switch {
 	case instance != "":
 		return instance
@@ -30,14 +30,6 @@ func guestLabel(vmid int, instance string) string {
 		return fmt.Sprint(vmid)
 	}
 	return "-"
-}
-
-// guestRef is "vmid 105" or "instance api".
-func guestRef(vmid int, instance string) string {
-	if instance != "" {
-		return "instance " + instance
-	}
-	return fmt.Sprintf("vmid %d", vmid)
 }
 
 func printRecipe(w io.Writer, r *env.Recipe) {
@@ -96,7 +88,7 @@ func (a *app) envCreateCmd() *cobra.Command {
 					fmt.Fprintf(w, "warning: %s\n", s)
 				}
 				if res.Status == env.StatusBootstrapped {
-					fmt.Fprintf(w, "Created %s on %s (%s), tailnet IP %s\n%s\n", res.Name, res.Host, guestRef(res.VMID, res.Instance), res.TailscaleIP, res.SSH)
+					fmt.Fprintf(w, "Created %s on %s (%s), tailnet IP %s\n%s\n", res.Name, res.Host, env.GuestRef(res.VMID, res.Instance), res.TailscaleIP, res.SSH)
 					if res.Recipe != nil {
 						fmt.Fprintf(w, "Applied recipe %s\n", res.Recipe.Name)
 					}
@@ -107,9 +99,9 @@ func (a *app) envCreateCmd() *cobra.Command {
 				}
 				fmt.Fprintf(w, "%s\n", strings.TrimRight(res.Plan, "\n"))
 				printRecipe(w, res.Recipe)
-				as := fmt.Sprintf("vmid %d", res.VMID)
-				if res.Backend == "incus" {
-					as = "instance " + res.Name
+				as := env.GuestRef(res.VMID, "")
+				if res.Backend == config.BackendIncus {
+					as = env.GuestRef(0, res.Name)
 				}
 				fmt.Fprintf(w, "Planned %s on %s as %s (state in %s). Re-run with --apply to create it.\n", res.Name, res.Host, as, res.Dir)
 			})
@@ -175,7 +167,7 @@ func (a *app) envListCmd() *cobra.Command {
 				tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 				fmt.Fprintln(tw, "NAME\tHOST\tGUEST\tSTATUS\tLIVE\tRECIPE\tTAILNET IP\tPUBLIC URL\tEXPIRES")
 				for _, v := range views {
-					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.Host, guestLabel(v.VMID, v.Instance), v.Status, v.LiveStatus, v.Recipe, v.TailscaleIP, v.PublicURL, expiry(v))
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.Host, guestColumn(v.VMID, v.Instance), v.Status, v.LiveStatus, v.Recipe, v.TailscaleIP, v.PublicURL, expiry(v))
 				}
 				tw.Flush()
 				for _, v := range views {
@@ -203,9 +195,9 @@ func (a *app) envShowCmd() *cobra.Command {
 				return err
 			}
 			return a.emit(v, func(w io.Writer) {
-				if v.Instance != "" || v.Backend == "incus" {
+				if v.Instance != "" || v.Backend == config.BackendIncus {
 					fmt.Fprintf(w, "name:         %s\nhost:         %s (incus)\ninstance:     %s\nstatus:       %s\nlive:         %s\n",
-						v.Name, v.Host, guestLabel(0, v.Instance), v.Status, v.LiveStatus)
+						v.Name, v.Host, guestColumn(0, v.Instance), v.Status, v.LiveStatus)
 				} else {
 					fmt.Fprintf(w, "name:         %s\nhost:         %s (node %s)\nvmid:         %d\nstatus:       %s\nlive:         %s\n",
 						v.Name, v.Host, v.Node, v.VMID, v.Status, v.LiveStatus)
@@ -264,7 +256,7 @@ func (a *app) envDestroyCmd() *cobra.Command {
 				return err
 			}
 			return a.emit(res, func(w io.Writer) {
-				fmt.Fprintf(w, "Destroyed %s (%s on %s)\n", res.Name, guestRef(res.VMID, res.Instance), res.Host)
+				fmt.Fprintf(w, "Destroyed %s (%s on %s)\n", res.Name, env.GuestRef(res.VMID, res.Instance), res.Host)
 				for _, s := range res.Warnings {
 					fmt.Fprintf(w, "warning: %s\n", s)
 				}
@@ -409,7 +401,7 @@ func (a *app) envGCCmd() *cobra.Command {
 				for _, e := range res.Envs {
 					switch e.Outcome {
 					case env.GCDestroyed:
-						fmt.Fprintf(w, "Destroyed %s (%s on %s), expired %s\n", e.Name, guestRef(e.VMID, e.Instance), e.Host, e.ExpiresAt.Format(time.RFC3339))
+						fmt.Fprintf(w, "Destroyed %s (%s on %s), expired %s\n", e.Name, env.GuestRef(e.VMID, e.Instance), e.Host, e.ExpiresAt.Format(time.RFC3339))
 						for _, s := range e.Warnings {
 							fmt.Fprintf(w, "warning: %s: %s\n", e.Name, s)
 						}
