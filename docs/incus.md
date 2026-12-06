@@ -121,7 +121,7 @@ Limits:
 
 `untrusted: true` makes a host for code nobody vouches for, such as AI agents; the rules live in the site config, not in flags an agent could leave out. On such a host every env is a VM, the host must be `isolated: true`, every env gets a TTL (`max_ttl`, default `24h`, is both the default and the cap), and `--expose`, `env expose`, `--protect` and `env protect` are refused; a ttl that is counting cannot be renewed. `env show` reports `"untrusted": true` and the env's `tailscale_tag`. Docker is allowed: a VM needs none of the container `security.*` keys for it (see the `incus-vm-isolated` golden config in `internal/tfgen/testdata`).
 
-Give the host a `tag` of its own when the site has other hosts (the config refuses a shared one), grant that tag nothing as a source and no `funnel` nodeAttr in the tailnet policy, and give the agent an auth key tagged with it only. Root in the guest can run `tailscale funnel` itself; only the tag's policy stops it. See [Untrusted hosts](../README.md#untrusted-hosts) for the policy snippet and the limits.
+Give the host a `tag` of its own when the site has other hosts (the config refuses a shared one), grant that tag nothing as a source and no `funnel` nodeAttr in the tailnet policy, and give the host an auth key tagged with it only, in its own `auth_key_env` (the config refuses a trusted host's). Root in the guest can run `tailscale funnel` itself; only the tag's policy stops it. See [Untrusted hosts](../README.md#untrusted-hosts) for the policy snippet and the limits.
 
 ## Agent host
 
@@ -144,6 +144,7 @@ hosts:
     isolated: true
     untrusted: true
     tag: "tag:agent"
+    auth_key_env: TS_AUTHKEY_AGENT  # a key tagged tag:agent only, kept apart from TS_AUTHKEY
     max_ttl: 72h                # default and longest --ttl
     free_page_reporting: true   # long-lived VMs give freed memory back
 
@@ -162,7 +163,7 @@ Tailnet policy: `tag:agent` gets no grants as a source and no `funnel` nodeAttr,
 "ssh": [ { "action": "accept", "src": ["tag:agent-host"], "dst": ["tag:agent"], "users": ["dev"] } ]
 ```
 
-The agent's `TS_AUTHKEY` is reusable, ephemeral, pre-approved and tagged `tag:agent` only (see [Tailscale setup](../README.md#tailscale-setup)). Ephemeral matters here: do not give the agent a `TS_API_KEY`, which could delete other devices. Without it, `env destroy` logs the VM out of the tailnet, so its ephemeral node goes, but still warns `NOT revoked (TS_API_KEY is not set)`: that warning is expected here. Only a VM whose logout failed stays listed offline until Tailscale removes it.
+The agent's auth key, in `TS_AUTHKEY_AGENT` (the host's `auth_key_env`), is reusable, ephemeral, pre-approved and tagged `tag:agent` only (see [Tailscale setup](../README.md#tailscale-setup)); `tag:agent` owns no other tag. Its own variable keeps it apart from a `TS_AUTHKEY` for your trusted tag in the same shell, and on a site that also lists trusted hosts the config refuses an untrusted host that shares their key. Ephemeral matters here: do not give the agent a `TS_API_KEY`, which could delete other devices. Without it, `env destroy` logs the VM out of the tailnet, so its ephemeral node goes, but still warns `NOT revoked (TS_API_KEY is not set)`: that warning is expected here. Only a VM whose logout failed stays listed offline until Tailscale removes it.
 
 A TTL only marks an env as expired. Remove expired envs with a daily systemd user timer for the agent's user. It needs no secrets. Change the paths to match your host:
 
