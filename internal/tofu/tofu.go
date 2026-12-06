@@ -44,7 +44,7 @@ type Options struct {
 	Log io.Writer
 	// Verbose streams tofu's stdout and stderr to Log as they come.
 	// Otherwise each command prints one line, "province: tofu apply…
-	// done (7.2s)", and its whole output reaches Log only if it fails.
+	// done (7.2s)", and its output (the last 1 MiB) reaches Log only if it fails.
 	Verbose bool
 	// Now is the clock for the durations; nil means time.Now.
 	Now func() time.Time
@@ -58,7 +58,7 @@ const captureMax = 1 << 20
 // way (never argv, never a file); an empty token (Incus hosts, which
 // authenticate through the operator's incus remote) sets none. o.Log
 // receives the progress output: one line per command and a failed
-// command's whole output, or with o.Verbose everything tofu prints. Log
+// command's output (the last 1 MiB), or with o.Verbose everything tofu prints. Log
 // should redact secrets (the CLI's stderr writer does): a failure dump is
 // tofu's raw output.
 func New(r run.Runner, lookPath func(string) (string, error), baseEnv []string, token string, o Options) (*Exec, error) {
