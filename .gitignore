@@ -12,3 +12,6 @@ province.yml
 .terraform/
 .env
 .env.*
+
+# GoReleaser output.
+/dist/

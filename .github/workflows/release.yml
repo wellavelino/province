@@ -1,0 +1,81 @@
+name: release
+
+# A pushed tag vX.Y.Z on main builds the binaries with GoReleaser, attests
+# them, and publishes them, with checksums.txt, as a GitHub release.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Releases come from main only: refuse a tag on any other commit.
+      # fetch-depth: 0 already fetched every branch, so origin/main is here
+      # without a second fetch (which would need the credentials that
+      # persist-credentials: false removed).
+      - name: Tag is on main
+        run: |
+          git rev-parse --verify --quiet origin/main >/dev/null || { echo "origin/main was not fetched" >&2; exit 1; }
+          commit=$(git rev-parse "$GITHUB_SHA^{commit}")
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "tag $GITHUB_REF_NAME ($commit) is not on main" >&2
+            exit 1
+          fi
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+
+  release:
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the release and upload its assets
+      id-token: write # sign the build provenance attestation (keyless)
+      attestations: write # store the attestation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the changelog needs the previous tag
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false # no build cache shared with other refs in a release
+      - name: Build the commit the test job checked
+        env:
+          WANT: ${{ github.sha }}
+        run: |
+          have=$(git rev-parse HEAD)
+          want=$(git rev-parse "$WANT^{commit}")
+          [ "$have" = "$want" ] || { echo "checked out $have, but the tag was tested at $want" >&2; exit 1; }
+      # .goreleaser.yaml makes a draft release; it is published below,
+      # once the attestation exists.
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.5
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Anyone can then check an archive: gh attestation verify <archive> --repo wellavelino/province
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
+      - name: Publish the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release edit "$TAG" --draft=false
