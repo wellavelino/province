@@ -144,13 +144,14 @@ func TestTailConcurrentWritesStayCapped(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 1000 {
-				tl.Write([]byte(strings.Repeat(s, 7)))
+				tl.Write([]byte(strings.Repeat(s, 6) + "\n"))
 			}
 		}()
 	}
 	wg.Wait()
-	if got := tl.String(); len(got) != 64 {
-		t.Fatalf("len = %d, want 64: %q", len(got), got)
+	kept, ok := strings.CutPrefix(tl.String(), CutMarker+"\n")
+	if !ok || len(kept) == 0 || len(kept) > 64 || !strings.HasSuffix(kept, "\n") {
+		t.Fatalf("String = %q, want the marker then at most 64 bytes of whole lines", tl.String())
 	}
 }
 
@@ -165,5 +166,39 @@ func TestTailCut(t *testing.T) {
 		if got := TailCut(s); got != want {
 			t.Errorf("TailCut(%q) = %v, want %v", s, got, want)
 		}
+	}
+}
+
+// A Tail that dropped bytes starts at a whole line under a marker, so a
+// secret cut at the byte boundary leaves no fragment (secrets hold no
+// newline) and the cut shows even when the tail has few lines.
+func TestTailCutStartsAtALineWithMarker(t *testing.T) {
+	const max, cut = 8 << 10, 10
+	const secret = "province@pve!cli=FAKE-EXAMPLE-0000-1111-222233334444"
+	big := strings.Repeat("x", 999) + "\n"
+	rest := max + cut - len(secret) - 1
+	body := strings.Repeat(big, rest/len(big))
+	body += strings.Repeat("y", rest-len(body)-1) + "\n"
+	tl := NewTail(max)
+	tl.Write([]byte(secret + "\n"))
+	tl.Write([]byte(body))
+	got := tl.String()
+	if strings.Count(got, "\n") > ErrorLines {
+		t.Fatalf("setup: %d lines", strings.Count(got, "\n"))
+	}
+	if strings.Contains(got, secret[cut:]) || strings.Contains(got, secret[cut+5:]) {
+		t.Fatalf("secret fragment kept: %q", got[:100])
+	}
+	if !strings.HasPrefix(got, "(earlier output omitted)\n"+big) {
+		t.Fatalf("starts %q", got[:100])
+	}
+	if g := (&ExitError{Stderr: got, Guest: true}).GuestOutput(); !TailCut(g) {
+		t.Fatalf("TailCut false for %q", g[:100])
+	}
+
+	small := NewTail(max)
+	small.Write([]byte("a\nb\n"))
+	if small.String() != "a\nb\n" {
+		t.Fatalf("uncut tail = %q", small.String())
 	}
 }

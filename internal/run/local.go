@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 )
@@ -88,12 +89,19 @@ func wrap(ctx context.Context, c Cmd, err error, t *Tail) error {
 }
 
 // Tail keeps the last max bytes written to it. It is safe for concurrent
-// use, so one Tail can capture both streams of a process.
+// use, so one Tail can capture both streams of a process. Once it has
+// dropped bytes, String starts at the first whole line kept, under
+// CutMarker: a cut inside a secret would leave a fragment the redactor
+// cannot match, and secrets hold no newline.
 type Tail struct {
 	mu  sync.Mutex
 	max int
 	b   []byte
+	cut bool
 }
+
+// CutMarker is the first line of a Tail that dropped bytes.
+const CutMarker = "(earlier output omitted)"
 
 // NewTail returns a Tail that keeps the last max bytes.
 func NewTail(max int) *Tail { return &Tail{max: max} }
@@ -104,13 +112,19 @@ func (t *Tail) Write(p []byte) (int, error) {
 	t.b = append(t.b, p...)
 	if over := len(t.b) - t.max; over > 0 {
 		t.b = append(t.b[:0], t.b[over:]...)
+		t.cut = true
 	}
 	return len(p), nil
 }
 
-// String returns the bytes kept.
+// String returns the bytes kept, from the first whole line under
+// CutMarker if any were dropped.
 func (t *Tail) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return string(t.b)
+	if !t.cut {
+		return string(t.b)
+	}
+	_, rest, _ := strings.Cut(string(t.b), "\n")
+	return CutMarker + "\n" + rest
 }

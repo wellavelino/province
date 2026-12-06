@@ -136,13 +136,7 @@ func (e *Exec) exec(ctx context.Context, dir string, stdout io.Writer, ok func(e
 	}
 	fmt.Fprintf(e.log, "failed (%s)\n", took)
 	if out := capture.String(); out != "" {
-		if len(out) >= captureMax {
-			// The capture was cut at a byte offset, maybe inside a
-			// secret the redactor could then not match; secrets hold no
-			// newline, so start at the first whole line.
-			_, rest, _ := strings.Cut(out, "\n")
-			out = "(earlier output omitted)\n" + rest
-		}
+		// A cut capture already starts at a whole line (run.Tail).
 		if !strings.HasSuffix(out, "\n") {
 			out += "\n"
 		}
