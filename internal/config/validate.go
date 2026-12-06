@@ -194,6 +194,10 @@ func (c *Config) validateRecipes(add func(string, ...any)) {
 	}
 }
 
+// authKeyEnvRE is an auth_key_env: TS_AUTHKEY or TS_AUTHKEY_<SUFFIX>, so
+// it cannot name an unrelated variable.
+var authKeyEnvRE = regexp.MustCompile(`^TS_AUTHKEY(_[A-Z0-9]+)*$`)
+
 // tagRE is one tailnet tag; a comma list would advertise several.
 var tagRE = regexp.MustCompile(`^tag:[A-Za-z0-9][A-Za-z0-9-]*$`)
 
@@ -206,6 +210,9 @@ func (c *Config) validateUntrusted(add func(string, ...any)) {
 		where := fmt.Sprintf("hosts[%d]", i)
 		if h.Tag != "" && !tagRE.MatchString(h.Tag) {
 			add("%s: tag must look like tag:<name>, got %q", where, h.Tag)
+		}
+		if h.AuthKeyEnv != "" && !authKeyEnvRE.MatchString(h.AuthKeyEnv) {
+			add("%s: auth_key_env must be TS_AUTHKEY or TS_AUTHKEY_<SUFFIX> (A-Z, 0-9, _), got %q", where, h.AuthKeyEnv)
 		}
 		if h.MaxTTL != "" {
 			if !h.Untrusted {
@@ -236,6 +243,14 @@ func (c *Config) validateUntrusted(add func(string, ...any)) {
 		}
 		if shared {
 			add("untrusted host %s needs a tag of its own (tag: on the host, not tailscale.tag %s nor a trusted host's), one the tailnet policy grants nothing and no funnel", h.Name, c.Tailscale.Tag)
+		}
+		// The auth key is handed to the guest; a trusted host's key there
+		// could join other nodes with the trusted tag.
+		for _, o := range c.Hosts {
+			if !o.Untrusted && o.AuthKeyVar() == h.AuthKeyVar() {
+				add("untrusted host %s needs an auth key of its own (auth_key_env, a key tagged with its tag only), not %s, which trusted host %s uses", h.Name, h.AuthKeyVar(), o.Name)
+				break
+			}
 		}
 	}
 }

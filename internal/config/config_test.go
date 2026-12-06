@@ -266,9 +266,57 @@ func TestUntrustedHost(t *testing.T) {
 	if _, err := Load(writeYAML(t, allUntrusted)); err != nil {
 		t.Fatalf("untrusted-only site: %v", err)
 	}
-	// Distinct tags: the untrusted host has its own.
-	if _, err := Load(writeYAML(t, strings.Replace(twoHosts(""), "untrusted: true", `untrusted: true, tag: "tag:agent"`, 1))); err != nil {
+	// Distinct tags and auth keys: the untrusted host has its own.
+	if _, err := Load(writeYAML(t, strings.Replace(twoHosts(""), "untrusted: true", `untrusted: true, tag: "tag:agent", auth_key_env: TS_AUTHKEY_AGENT`, 1))); err != nil {
 		t.Fatalf("distinct tags: %v", err)
+	}
+}
+
+func TestAuthKeyEnv(t *testing.T) {
+	two := func(first, second string) string {
+		return strings.Replace(incusSite, "remote: box }", "remote: box"+first+" }", 1) +
+			"  - { name: other, backend: incus, remote: other" + second + " }\n"
+	}
+	// Any tag name, each host with its own key variable; unset is TS_AUTHKEY.
+	c, err := Load(writeYAML(t, two(`, tag: "tag:ci-runner-7", auth_key_env: TS_AUTHKEY_CI_RUNNER_7`, `, tag: "tag:lxc"`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := c.Hosts[0]; h.AuthKeyVar() != "TS_AUTHKEY_CI_RUNNER_7" || c.TagFor(h) != "tag:ci-runner-7" {
+		t.Errorf("host 0: key %s, tag %s", h.AuthKeyVar(), c.TagFor(h))
+	}
+	if h := c.Hosts[1]; h.AuthKeyVar() != "TS_AUTHKEY" || h.AuthKeyVar() != DefaultAuthKeyEnv {
+		t.Errorf("host 1: key %s", h.AuthKeyVar())
+	}
+	// A Proxmox host takes it too.
+	if _, err := Load(writeYAML(t, strings.Replace(mustRead(t, "testdata/site.yaml"), "ssh: pve1,", "ssh: pve1, auth_key_env: TS_AUTHKEY_PVE,", 1))); err != nil {
+		t.Errorf("proxmox auth_key_env: %v", err)
+	}
+
+	for _, bad := range []string{"PATH", "TS_API_KEY", "TS_AUTHKEYX", "TS_AUTHKEY_", "TS_AUTHKEY_lower", "ts_authkey", "TS_AUTHKEY_A-B", "PROXMOX_VE_API_TOKEN"} {
+		if _, err := Load(writeYAML(t, two(", auth_key_env: "+bad, ""))); err == nil || !strings.Contains(err.Error(), "auth_key_env") {
+			t.Errorf("%s: err = %v, want an auth_key_env refusal", bad, err)
+		}
+	}
+
+	// An untrusted host must not share a trusted host's auth key: the key
+	// is handed to the guest, and could join nodes with the trusted tag.
+	untrusted := ", network: incusbr0, isolated: true, untrusted: true, tag: \"tag:agent\""
+	for name, body := range map[string]string{
+		"both default":    two(untrusted, ""),
+		"same named key":  two(untrusted+", auth_key_env: TS_AUTHKEY_A", ", auth_key_env: TS_AUTHKEY_A"),
+		"default spelled": two(untrusted+", auth_key_env: TS_AUTHKEY", ""),
+	} {
+		if _, err := Load(writeYAML(t, body)); err == nil || !strings.Contains(err.Error(), "auth key of its own") {
+			t.Errorf("%s: err = %v, want an auth key refusal", name, err)
+		}
+	}
+	if _, err := Load(writeYAML(t, two(untrusted+", auth_key_env: TS_AUTHKEY_A", ""))); err != nil {
+		t.Errorf("own key: %v", err)
+	}
+	// Untrusted hosts only: sharing among them is fine.
+	if _, err := Load(writeYAML(t, two(untrusted, untrusted))); err != nil {
+		t.Errorf("untrusted-only site: %v", err)
 	}
 }
 
