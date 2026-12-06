@@ -82,10 +82,23 @@ func runInstall(t *testing.T, root, fakeBin string, env ...string) (string, erro
 	return string(out), err
 }
 
+// fakeUname writes a uname that reports system and machine, so the tests
+// do not depend on the host running them (install.sh refuses macOS).
+func fakeUname(t *testing.T, system, machine string) string {
+	t.Helper()
+	fakeBin := t.TempDir()
+	uname := "#!/bin/sh\ncase \"$1\" in -s) echo " + system + " ;; -m) echo " + machine + " ;; *) exit 1 ;; esac\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "uname"), []byte(uname), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return fakeBin
+}
+
 func TestInstallLatest(t *testing.T) {
 	root := fakeReleases(t)
+	linux := fakeUname(t, "Linux", "x86_64")
 	dir := filepath.Join(t.TempDir(), "bin")
-	out, err := runInstall(t, root, "", "PROVINCE_INSTALL_DIR="+dir)
+	out, err := runInstall(t, root, linux, "PROVINCE_INSTALL_DIR="+dir)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -106,8 +119,9 @@ func TestInstallLatest(t *testing.T) {
 
 func TestInstallVersion(t *testing.T) {
 	root := fakeReleases(t)
+	linux := fakeUname(t, "Linux", "x86_64")
 	dir := t.TempDir()
-	out, err := runInstall(t, root, "", "PROVINCE_INSTALL_DIR="+dir, "PROVINCE_VERSION=v1.2.3")
+	out, err := runInstall(t, root, linux, "PROVINCE_INSTALL_DIR="+dir, "PROVINCE_VERSION=v1.2.3")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -115,7 +129,7 @@ func TestInstallVersion(t *testing.T) {
 		t.Errorf("PROVINCE_VERSION=v1.2.3 did not install v1.2.3:\n%s", out)
 	}
 	for _, bad := range []string{"1.2.3", "v1.2.3/../x", "latest"} {
-		out, err := runInstall(t, root, "", "PROVINCE_INSTALL_DIR="+t.TempDir(), "PROVINCE_VERSION="+bad)
+		out, err := runInstall(t, root, linux, "PROVINCE_INSTALL_DIR="+t.TempDir(), "PROVINCE_VERSION="+bad)
 		if err == nil {
 			t.Errorf("PROVINCE_VERSION=%q accepted:\n%s", bad, out)
 		}
@@ -124,6 +138,7 @@ func TestInstallVersion(t *testing.T) {
 
 func TestInstallChecksumMismatch(t *testing.T) {
 	root := fakeReleases(t)
+	linux := fakeUname(t, "Linux", "x86_64")
 	dl := filepath.Join(root, "latest", "download")
 	for _, target := range installTargets {
 		f, err := os.OpenFile(filepath.Join(dl, "province_"+target+".tar.gz"), os.O_APPEND|os.O_WRONLY, 0)
@@ -136,7 +151,7 @@ func TestInstallChecksumMismatch(t *testing.T) {
 		f.Close()
 	}
 	dir := t.TempDir()
-	out, err := runInstall(t, root, "", "PROVINCE_INSTALL_DIR="+dir)
+	out, err := runInstall(t, root, linux, "PROVINCE_INSTALL_DIR="+dir)
 	if err == nil {
 		t.Fatalf("a tampered archive installed:\n%s", out)
 	}
@@ -150,11 +165,7 @@ func TestInstallChecksumMismatch(t *testing.T) {
 
 func TestInstallUnknownArch(t *testing.T) {
 	root := fakeReleases(t)
-	fakeBin := t.TempDir()
-	uname := "#!/bin/sh\ncase \"$1\" in -s) echo Linux ;; -m) echo riscv64 ;; *) exit 1 ;; esac\n"
-	if err := os.WriteFile(filepath.Join(fakeBin, "uname"), []byte(uname), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	fakeBin := fakeUname(t, "Linux", "riscv64")
 	dir := t.TempDir()
 	out, err := runInstall(t, root, fakeBin, "PROVINCE_INSTALL_DIR="+dir)
 	if err == nil {
@@ -171,11 +182,7 @@ func TestInstallUnknownArch(t *testing.T) {
 // macOS has no release build yet: the installer says so and installs nothing.
 func TestInstallRefusesMacOS(t *testing.T) {
 	root := fakeReleases(t)
-	fakeBin := t.TempDir()
-	uname := "#!/bin/sh\ncase \"$1\" in -s) echo Darwin ;; -m) echo arm64 ;; *) exit 1 ;; esac\n"
-	if err := os.WriteFile(filepath.Join(fakeBin, "uname"), []byte(uname), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	fakeBin := fakeUname(t, "Darwin", "arm64")
 	dir := t.TempDir()
 	out, err := runInstall(t, root, fakeBin, "PROVINCE_INSTALL_DIR="+dir)
 	if err == nil {
