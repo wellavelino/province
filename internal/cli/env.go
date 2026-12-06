@@ -112,7 +112,7 @@ func (a *app) envCreateCmd() *cobra.Command {
 	fl.IntVar(&o.CPU, "cpu", 0, "CPU cores (default: defaults.cpu)")
 	fl.IntVar(&o.RAM, "ram", 0, "memory in MiB (default: defaults.ram)")
 	fl.IntVar(&o.Disk, "disk", 0, "root disk in GiB (default: defaults.disk)")
-	fl.BoolVar(&o.Docker, "docker", false, "install Docker and enable keyctl")
+	fl.BoolVar(&o.Docker, "docker", false, "install Docker in the guest (on a Proxmox container this also sets keyctl, over SSH)")
 	fl.IntVar(&o.Expose, "expose", 0, "publish this guest port on the public internet through Tailscale Funnel (https://<name>.<tailnet>.ts.net/); refused on untrusted hosts")
 	fl.StringVar(&o.Recipe, "recipe", "", "recipe from the site config to apply after bootstrap (default: the recorded one, then defaults.recipe; none for none)")
 	fl.BoolVar(&o.Apply, "apply", false, "apply the plan and bootstrap the guest")
