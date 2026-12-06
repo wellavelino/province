@@ -265,3 +265,28 @@ func TestDestroyKeepsLogoutGuestOutput(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 }
+
+// A failed logout followed by a failed tofu step: the error carries the
+// guest's stderr, since no result is returned to hold it.
+func TestDestroyFailureKeepsLogoutGuestOutput(t *testing.T) {
+	for _, step := range []string{"Init", "Destroy"} {
+		r := newRig(t)
+		bootstrapped(t, r)
+		r.hosts["pve1"].Fail = func(c string) error {
+			if strings.Contains(c, "tailscale logout") {
+				return fmt.Errorf("pct exec 105 on pve1: %w", run.MarkGuest(&run.ExitError{Cmd: "ssh pve1 pct exec", Code: 1, Stderr: "logout: not logged in\n"}))
+			}
+			return nil
+		}
+		r.tofu.Fail = func(c string) error {
+			if strings.HasPrefix(c, step+" ") {
+				return errors.New("tofu " + step + " failed")
+			}
+			return nil
+		}
+		_, err := r.m.Destroy(ctx, "demo")
+		if err == nil || errs.GuestOutput(err) != "logout: not logged in" || strings.Contains(err.Error(), "not logged in") {
+			t.Fatalf("%s: err = %v, guest output = %q", step, err, errs.GuestOutput(err))
+		}
+	}
+}
