@@ -39,6 +39,10 @@
 # installs that exited 0, how many runs each counts, and the image sizes
 # with --remote).
 #
+# It exits 1, saying why in summary.txt and on stderr, if any create
+# failed or was refused, any install failed (the --offline one included)
+# or an image has no counted runs: the medians then do not count.
+#
 # It worked if the --offline install succeeds (the store is complete),
 # the median `recipe` is a few seconds, the median install is well below
 # base's, and `total` and `tofu_apply` are no worse than base by more than
@@ -206,3 +210,31 @@ median() {
     done
   fi
 } | tee "$out/summary.txt"
+
+# The measurement counts only if every run bootstrapped and installed, the
+# offline install worked and each image has runs: otherwise say why, in
+# summary.txt and on stderr, and exit non-zero.
+problems=$(awk -F'\t' 'NR > 1 {
+  r = "run " $1 ", " $2 ": "
+  if ($3 == "refused" || $3 == "preflight" || $3 == "failed" || $3 == "unknown") print r "create " $3
+  else if ($3 != "bootstrapped") print r $3
+  else if ($10 != "0") print r "install exited " $10
+}' "$results")
+for img in base web; do
+  if [ "$(counted 4 "$img" | wc -l)" -eq 0 ]; then
+    problems+=$'\n'"no counted runs for $img"
+  fi
+done
+if ! awk -F'\t' '$1 == "offline" && $3 == "bootstrapped" && $10 == "0" {ok = 1} END {exit !ok}' "$results"; then
+  problems+=$'\n'"the offline install did not succeed: the store is incomplete, or the run failed"
+fi
+problems=$(sed '/^$/d' <<<"$problems")
+if [ -n "$problems" ]; then
+  mapfile -t lines <<<"$problems"
+  {
+    echo
+    echo "FAILED: the measurement is not valid:"
+    printf '  %s\n' "${lines[@]}"
+  } | tee -a "$out/summary.txt" >&2
+  exit 1
+fi
