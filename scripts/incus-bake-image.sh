@@ -112,6 +112,9 @@ done
 # Every refusal happens here, in this shell and before anything is
 # launched: a die in a pipe or a $(...) would only leave that subshell.
 [ -z "$config" ] || [ -n "$recipe" ] || die "--config is only for --recipe"
+mainline='main "$@" </dev/null'
+boot=$(cat "$src") || die "$src is missing"
+[ "${boot##*$'\n'}" = "$mainline" ] || die "$src no longer ends with its main line"
 vars=""
 if [ -n "$recipe" ]; then
   [ -f "$recipe_src" ] || die "$recipe_src is missing"
@@ -140,11 +143,8 @@ for f in ${inputs[@]+"${inputs[@]}"}; do
 done
 
 install_payload() {
-  local script mainline='main "$@" </dev/null'
-  script=$(cat "$src")
-  [ "${script##*$'\n'}" = "$mainline" ] || die "$src no longer ends with its main line"
   echo "# province bake: install"
-  printf '%s\n' "${script%"$mainline"}"
+  printf '%s\n' "${boot%"$mainline"}"
   echo "# province bake steps"
   echo 'P_TUN=userspace'
   printf 'P_LOCALES=%q\n' "$(tr ' ' '\n' <<<"$locales" | sed '/^$/d')"

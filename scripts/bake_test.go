@@ -379,3 +379,31 @@ func TestBakeFailedPhaseDoesNotPublish(t *testing.T) {
 		t.Fatalf("builder not deleted:\n%s", all)
 	}
 }
+
+// A bootstrap.sh that no longer ends with its main line is refused before
+// a builder is launched, not inside the first exec.
+func TestBakeBootstrapMainLineCheckedBeforeLaunch(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"scripts", "internal/bootstrap"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script, err := os.ReadFile("incus-bake-image.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(root, "scripts", "incus-bake-image.sh"), script, 0o644)
+	os.WriteFile(filepath.Join(root, "internal", "bootstrap", "bootstrap.sh"), []byte("#!/usr/bin/env bash\nmain\n"), 0o644)
+	dir := bakeStubs(t)
+	cmd := exec.Command("bash", filepath.Join(root, "scripts", "incus-bake-image.sh"))
+	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "T=" + dir}
+	out, err := cmd.CombinedOutput()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 2 || !strings.Contains(string(out), "no longer ends with its main line") {
+		t.Fatalf("err %v\n%s", err, out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "argv")); strings.Contains(string(b), "launch") {
+		t.Fatalf("a builder was launched:\n%s", b)
+	}
+}
