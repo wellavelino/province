@@ -327,3 +327,31 @@ func TestPruneImagesOnlyStaleAutoAliases(t *testing.T) {
 		t.Fatalf("deletes = %q, want %q", dels, want)
 	}
 }
+
+// Images live per remote and project, not per host: a second host on the
+// same remote (here without bake: auto, and one with another image:)
+// must not make box's current image stale, nor list it twice.
+func TestPruneImagesSharedRemote(t *testing.T) {
+	r := newRig(t)
+	box := withAutoBake(t, r)
+	cur := webAlias(t, r)
+	r.m.Cfg.Hosts = append(r.m.Cfg.Hosts,
+		config.Host{Name: "trusted", Backend: config.BackendIncus, Remote: "box", Image: config.DefaultIncusImage, StoragePool: "default"},
+		config.Host{Name: "other", Backend: config.BackendIncus, Remote: "box", Image: "images:debian/12", StoragePool: "default", Bake: config.BakeAuto})
+	r.m.Incus = func(config.Host) incus.Client { return box }
+	box.ImageList = []incus.Image{{Fingerprint: "fcur", Aliases: []string{cur}}}
+	list, err := r.m.Images(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || !list[0].Current {
+		t.Fatalf("list = %+v", list)
+	}
+	res, err := r.m.PruneImages(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Stale) != 0 || callsMatching(box.Calls(), "Delete") != 0 {
+		t.Fatalf("prune = %+v, calls = %q", res, box.Calls())
+	}
+}

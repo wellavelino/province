@@ -276,3 +276,18 @@ func TestStale(t *testing.T) {
 		t.Error("HasAlias")
 	}
 }
+
+// A launch that fails (a wrong image:) reports that, not a builder to
+// delete by hand.
+func TestBuildLaunchFailure(t *testing.T) {
+	f := &incustest.Fake{Name: "box", Fail: func(call string) error {
+		if strings.Contains(call, "LaunchVM") || strings.Contains(call, "DeleteInstance") {
+			return errors.New("not found")
+		}
+		return nil
+	}}
+	err := builder(f).Build(context.Background(), spec(), "province/auto/web-0123456789ab")
+	if err == nil || !strings.Contains(err.Error(), "launch builder") || strings.Contains(err.Error(), "delete builder") {
+		t.Fatalf("err = %v", err)
+	}
+}

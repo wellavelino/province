@@ -252,17 +252,20 @@ func (b Builder) Build(ctx context.Context, s Spec, alias string) (err error) {
 	}
 	base := LaunchRef(s.Remote, s.Base)
 	b.Logf("bake: launching builder VM %s from %s", name, base)
+	launched := false
 	defer func() {
 		// The command's context may be gone; the builder must not stay.
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
-		if derr := b.C.DeleteInstance(dctx, name); derr != nil {
+		// A launch that failed may have left an instance, or none to delete.
+		if derr := b.C.DeleteInstance(dctx, name); derr != nil && launched {
 			err = errors.Join(err, fmt.Errorf("delete builder %s (delete it with `incus delete --force %s:%s`): %w", name, s.Remote, name, derr))
 		}
 	}()
 	if err := b.C.LaunchVM(ctx, base, name, DiskGiB); err != nil {
 		return fmt.Errorf("bake: launch builder: %w", err)
 	}
+	launched = true
 	if err := b.waitAgent(ctx, name); err != nil {
 		return err
 	}

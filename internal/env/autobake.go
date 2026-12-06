@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -168,7 +169,8 @@ func (m *Manager) openBakeLock(alias string) (*os.File, error) {
 	return f, nil
 }
 
-// AutoImage is one province/auto/ image on an Incus host.
+// AutoImage is one province/auto/ image on an Incus remote and project,
+// named by the first host on it.
 type AutoImage struct {
 	Host        string    `json:"host"`
 	Alias       string    `json:"alias"`
@@ -176,9 +178,9 @@ type AutoImage struct {
 	Fingerprint string    `json:"fingerprint"`
 	Size        int64     `json:"size"`
 	CreatedAt   time.Time `json:"created_at"`
-	// Current: a create on the host would use it now (its recipe, as the
-	// config is now, with or without Docker). A host without bake: auto
-	// has no current image.
+	// Current: a create on a host of that remote and project would use it
+	// now (its recipe, as the config is now, with or without Docker). A
+	// host without bake: auto has no current image.
 	Current bool `json:"current"`
 	// DeleteImage (prune): the image goes, not only the alias; false when
 	// the image has other aliases.
@@ -209,15 +211,37 @@ func (m *Manager) currentHashes(h config.Host) (map[string]bool, error) {
 	return cur, nil
 }
 
-// autoImages lists the auto images of every Incus host, with the stale
-// ones' removals.
+// autoImages lists the auto images of every Incus remote and project
+// once, under the first host on it, with the stale ones' removals. An
+// image is current when a create on any host there would use it.
 func (m *Manager) autoImages(ctx context.Context) ([]AutoImage, map[string]bake.Client, error) {
-	var out []AutoImage
-	clients := map[string]bake.Client{}
+	type group struct {
+		first config.Host
+		cur   map[string]bool
+	}
+	var groups []*group
+	byStore := map[string]*group{}
 	for _, h := range m.Cfg.Hosts {
 		if !h.IsIncus() {
 			continue
 		}
+		cur, err := m.currentHashes(h)
+		if err != nil {
+			return nil, nil, err
+		}
+		key := h.Remote + "\x00" + h.Project
+		g := byStore[key]
+		if g == nil {
+			g = &group{first: h, cur: map[string]bool{}}
+			byStore[key] = g
+			groups = append(groups, g)
+		}
+		maps.Copy(g.cur, cur)
+	}
+	var out []AutoImage
+	clients := map[string]bake.Client{}
+	for _, g := range groups {
+		h := g.first
 		c, err := m.bakeClient(h)
 		if err != nil {
 			return nil, nil, err
@@ -227,12 +251,8 @@ func (m *Manager) autoImages(ctx context.Context) ([]AutoImage, map[string]bake.
 		if err != nil {
 			return nil, nil, &errs.Error{Kind: errs.Preflight, Err: err}
 		}
-		cur, err := m.currentHashes(h)
-		if err != nil {
-			return nil, nil, err
-		}
 		stale := map[string]bake.Removal{}
-		for _, r := range bake.Stale(imgs, cur) {
+		for _, r := range bake.Stale(imgs, g.cur) {
 			stale[r.Alias] = r
 		}
 		for _, img := range imgs {
