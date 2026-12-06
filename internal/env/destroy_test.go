@@ -191,7 +191,7 @@ func TestDestroyReportsPhaseTimings(t *testing.T) {
 	if !maps.Equal(res.Timings, want) {
 		t.Fatalf("timings = %v, want %v", res.Timings, want)
 	}
-	if !strings.Contains(r.log.String(), "province: timings: logout 1s, revoke 300ms, tofu_init 2s, tofu_destroy 5s, total 8.3s") {
+	if !strings.Contains(r.log.String(), "province: timings of demo: logout 1s, revoke 300ms, tofu_init 2s, tofu_destroy 5s, total 8.3s") {
 		t.Fatalf("log = %s", r.log.String())
 	}
 	if b, _ := json.Marshal(res); !strings.Contains(string(b), `"timings_ms":{`) {
@@ -210,4 +210,37 @@ func TestDestroyPlannedTimesOnlyTofu(t *testing.T) {
 	if got := slices.Sorted(maps.Keys(res.Timings)); !slices.Equal(got, []string{"tofu_destroy", "tofu_init", "total"}) {
 		t.Fatalf("timings = %v", res.Timings)
 	}
+}
+
+// revoke is timed only when a delete is attempted.
+func TestDestroyTimesRevokeOnlyWhenItDeletes(t *testing.T) {
+	for name, set := range map[string]func(r *rig){
+		"never joined":  func(r *rig) { seedFailed(t, r, Metadata{}) },
+		"no TS_API_KEY": func(r *rig) { bootstrapped(t, r); r.m.Tailnet = nil },
+		"nothing recorded": func(r *rig) {
+			bootstrapped(t, r)
+			seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapped})
+			r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
+		},
+	} {
+		r := newRig(t)
+		set(r)
+		res, err := r.m.Destroy(ctx, "demo")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, ok := res.Timings["revoke"]; ok {
+			t.Errorf("%s: revoke timed: %v", name, res.Timings)
+		}
+	}
+}
+
+// seedFailed seeds demo as a running guest whose bootstrap failed, with
+// md's tailnet fields.
+func seedFailed(t *testing.T, r *rig, md Metadata) {
+	t.Helper()
+	md.Name, md.Host, md.Node, md.VMID, md.Status = "demo", "pve1", "pve1", 105, StatusBootstrapFailed
+	seed(t, r, md)
+	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
+	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
 }

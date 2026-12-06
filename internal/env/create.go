@@ -84,8 +84,9 @@ func (m *Manager) timed(t map[string]int64, phase string, fn func() error) error
 	return err
 }
 
-// logTimings logs the phases in t on one line, in the order given.
-func (m *Manager) logTimings(t map[string]int64, order []string) {
+// logTimings logs the phases in t on one line after label, in the order
+// given.
+func (m *Manager) logTimings(label string, t map[string]int64, order []string) {
 	var parts []string
 	for _, p := range order {
 		if ms, ok := t[p]; ok {
@@ -93,7 +94,7 @@ func (m *Manager) logTimings(t map[string]int64, order []string) {
 		}
 	}
 	if len(parts) > 0 {
-		m.logf("timings: %s", strings.Join(parts, ", "))
+		m.logf("%s: %s", label, strings.Join(parts, ", "))
 	}
 }
 
@@ -148,7 +149,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	timings := map[string]int64{}
 	defer func() {
 		timings["total"] = m.Now().Sub(start).Milliseconds()
-		m.logTimings(timings, createPhases)
+		m.logTimings("timings", timings, createPhases)
 	}()
 	res := &CreateResult{Timings: timings, Name: o.Name, Host: host.Name, Backend: host.BackendName(), Kind: md.Kind, Dir: dir, VMID: p.VMID, Recipe: recipe,
 		ExposePort: md.ExposePort, Warnings: append([]string{}, p.Warnings...)}

@@ -18,7 +18,7 @@ type DestroyResult struct {
 	Warnings  []string `json:"warnings"`
 	// Timings is how long each phase that ran took, in milliseconds:
 	// logout (tailscale logout in a running guest), revoke (the tailnet
-	// node's deletion), tofu_init, tofu_destroy; total is the whole
+	// node's deletion, when one was attempted), tofu_init, tofu_destroy; total is the whole
 	// command, preflight included.
 	Timings map[string]int64 `json:"timings_ms"`
 }
@@ -84,7 +84,7 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 	res.Timings = timings
 	defer func() {
 		timings["total"] = m.Now().Sub(start).Milliseconds()
-		m.logTimings(timings, destroyPhases)
+		m.logTimings("timings of "+name, timings, destroyPhases)
 	}()
 	if hasGuest {
 		g, err := b.guest(md)
@@ -110,9 +110,7 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 				warn("tailscale logout in %s failed: %v", name, err)
 			}
 		}
-		revoke := m.Now()
-		m.revokeNode(ctx, md, warn)
-		timings["revoke"] = m.Now().Sub(revoke).Milliseconds()
+		m.revokeNode(ctx, md, warn, timings)
 	}
 
 	dir := m.dir(name)
@@ -132,8 +130,8 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 // revokeNode deletes env md's tailnet device: by the ID recorded at
 // bootstrap, else by name and tag only if the device so named holds the
 // recorded address. An env that never joined is skipped: a device of its
-// name is someone else's.
-func (m *Manager) revokeNode(ctx context.Context, md *Metadata, warn func(string, ...any)) {
+// name is someone else's. A delete it attempts is timed as revoke.
+func (m *Manager) revokeNode(ctx context.Context, md *Metadata, warn func(string, ...any), timings map[string]int64) {
 	name := md.Name
 	if md.Status != StatusBootstrapped && md.TailscaleDeviceID == "" && md.TailscaleIP == "" {
 		m.logf("info: %s never joined the tailnet; no tailnet node to delete", name)
@@ -146,13 +144,17 @@ func (m *Manager) revokeNode(ctx context.Context, md *Metadata, warn func(string
 	case m.Tailnet == nil:
 		notRevoked("TS_API_KEY is not set")
 	case md.TailscaleDeviceID != "":
-		if err := m.Tailnet.DeleteDevice(ctx, md.TailscaleDeviceID); err != nil {
+		if err := m.timed(timings, "revoke", func() error { return m.Tailnet.DeleteDevice(ctx, md.TailscaleDeviceID) }); err != nil {
 			notRevoked(fmt.Sprintf("deleting device %s: %v", md.TailscaleDeviceID, err))
 		}
 	case md.TailscaleIP == "":
 		notRevoked("no device ID or tailnet address recorded")
 	default:
-		deleted, err := m.Tailnet.DeleteDeviceByHostname(ctx, name, md.TailscaleIP, m.tagOf(md))
+		var deleted bool
+		err := m.timed(timings, "revoke", func() (err error) {
+			deleted, err = m.Tailnet.DeleteDeviceByHostname(ctx, name, md.TailscaleIP, m.tagOf(md))
+			return err
+		})
 		switch {
 		case err != nil:
 			notRevoked(err.Error())
