@@ -344,6 +344,7 @@ func TestFailedDestroyKeepsLogoutGuestOutput(t *testing.T) {
 // tofu destroy succeeded but the state dir could not be removed: the guest
 // is gone, so its output is shown without the re-run hint.
 func TestRemovalFailureShowsGuestOutputWithoutHint(t *testing.T) {
+	skipIfDirsWritable(t)
 	t0 := time.Date(2026, 11, 8, 10, 15, 0, 0, time.UTC)
 	setup := func() *world {
 		w := newWorld(t)
@@ -370,5 +371,19 @@ func TestRemovalFailureShowsGuestOutputWithoutHint(t *testing.T) {
 	o = setup().runAt(t0.Add(2*time.Hour), "env", "gc", "--yes")
 	if o.code != 1 || !strings.Contains(o.stdout, "FAILED demo") || !strings.Contains(o.stdout, "guest output:\n") || strings.Contains(o.stdout+o.stderr, "--verbose") {
 		t.Fatalf("gc: %+v", o)
+	}
+}
+
+// skipIfDirsWritable skips the test where a read-only directory is
+// writable anyway (root): it could not make a removal fail.
+func skipIfDirsWritable(t *testing.T) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	if err := os.WriteFile(filepath.Join(dir, "probe"), nil, 0o600); err == nil {
+		t.Skip("read-only directories are writable here (root?); cannot make the removal fail")
 	}
 }

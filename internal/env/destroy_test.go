@@ -292,6 +292,20 @@ func TestDestroyFailureKeepsLogoutGuestOutput(t *testing.T) {
 	}
 }
 
+// skipIfDirsWritable skips the test where a read-only directory is
+// writable anyway (root): it could not make a removal fail.
+func skipIfDirsWritable(t *testing.T) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	if err := os.WriteFile(filepath.Join(dir, "probe"), nil, 0o600); err == nil {
+		t.Skip("read-only directories are writable here (root?); cannot make the removal fail")
+	}
+}
+
 // lockStateDir makes dir impossible to remove: a read-only subdirectory
 // with a file in it. The cleanup restores it so TempDir can go.
 func lockStateDir(t *testing.T, dir string) {
@@ -313,6 +327,7 @@ func lockStateDir(t *testing.T, dir string) {
 // failure keeps the logout's guest output but is marked guest-gone, so no
 // re-run hint is offered for it. A tofu failure is not marked.
 func TestDestroyRemovalFailureIsGuestGone(t *testing.T) {
+	skipIfDirsWritable(t)
 	for _, removal := range []bool{true, false} {
 		r := newRig(t)
 		bootstrapped(t, r)
