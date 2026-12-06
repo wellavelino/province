@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -137,8 +138,7 @@ func TestInitAllChecksPassWritesAConfigTheLoaderAccepts(t *testing.T) {
 	}
 	// The next steps run as printed: --config names the file, since
 	// PROVINCE_CONFIG does not.
-	joined := strings.Join(d.Next, "\n")
-	if !strings.Contains(joined, "province --config "+w.cfgPath()+" env create demo --apply") {
+	if !slices.Contains(d.Next, "province --config "+w.cfgPath()+" env create demo --apply") {
 		t.Errorf("next = %q", d.Next)
 	}
 }
@@ -150,18 +150,9 @@ func TestInitNextStepsOmitConfigFlagWhenProvinceConfigNamesIt(t *testing.T) {
 	if o.code != 0 || d.Config.Path != w.cfgPath() || !d.Config.Written {
 		t.Fatalf("code = %d, config = %+v\n%s", o.code, d.Config, o.stderr)
 	}
-	if !slicesContain(d.Next, "province env create demo --apply") {
+	if !slices.Contains(d.Next, "province env create demo --apply") {
 		t.Errorf("next = %q", d.Next)
 	}
-}
-
-func slicesContain(s []string, sub string) bool {
-	for _, x := range s {
-		if strings.Contains(x, sub) {
-			return true
-		}
-	}
-	return false
 }
 
 func TestInitDefaultPathIsUnderXDGConfig(t *testing.T) {

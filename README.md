@@ -110,7 +110,7 @@ export TS_API_KEY='tskey-api-…'     # optional: lets env destroy remove the ta
 province init
 ```
 
-`province init` checks what an env needs and installs nothing; each check prints `ok`, or `missing` with the command that fixes it:
+`province init` checks what an env needs and installs nothing; each check prints `ok`, or `missing` (`advised` for a recommended one) with the command that fixes it:
 
 - [OpenTofu](https://opentofu.org/docs/intro/install/): `tofu` on `PATH`, and it runs;
 - [Incus](https://linuxcontainers.org/incus/docs/main/installing/): the `incus` client, its daemon answering you (your user in the `incus-admin` group; a group you just joined needs a new login, or `sg incus-admin -c 'province init'`), a storage pool and a bridge network (`incus admin init --minimal` creates both);

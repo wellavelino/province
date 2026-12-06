@@ -419,12 +419,15 @@ func (a *app) initNext(path string) []string {
 		p += " --config " + shellQuote(path)
 	}
 	return []string{
-		p + " env create demo           # shows the plan; changes nothing",
-		p + " env create demo --apply   # creates the env (a minute or more)",
+		p + " env create demo",
+		p + " env create demo --apply",
 		"ssh dev@demo",
 		p + " env destroy demo --yes",
 	}
 }
+
+// nextNotes are the text rendering's comments on the next steps, by index.
+var nextNotes = []string{"shows the plan; changes nothing", "creates the env (a minute or more)", "", ""}
 
 func samePath(a, b string) bool {
 	x, err1 := filepath.Abs(a)
@@ -460,7 +463,15 @@ func renderInit(w io.Writer, res initResult) {
 		return
 	}
 	fmt.Fprintf(w, "Wrote %s\n\nNext:\n", res.Config.Path)
+	width := 0
 	for _, n := range res.Next {
-		fmt.Fprintf(w, "  %s\n", n)
+		width = max(width, len(n))
+	}
+	for i, n := range res.Next {
+		if i < len(nextNotes) && nextNotes[i] != "" {
+			fmt.Fprintf(w, "  %-*s  # %s\n", width, n, nextNotes[i])
+		} else {
+			fmt.Fprintf(w, "  %s\n", n)
+		}
 	}
 }
