@@ -80,8 +80,9 @@ Then:
 ```
 export PROVINCE_CONFIG=~/infra/province.yaml
 export TS_AUTHKEY='tskey-auth-…'
+export TS_API_KEY='tskey-api-…'     # optional: lets env destroy remove the tailnet node
 province env create demo            # shows the tofu plan; changes nothing
-province env create demo --apply    # creates and bootstraps the container (about a minute on Incus)
+province env create demo --apply    # creates and bootstraps the container (a minute or more)
 ssh dev@demo
 province env destroy demo --yes
 ```
@@ -180,7 +181,7 @@ export PROXMOX_VE_API_TOKEN='province@pve!cli=…'   # Proxmox only
 
 ```
 province env create demo            # shows the tofu plan and the recipe; changes nothing
-province env create demo --apply    # creates, bootstraps and applies the recipe (about a minute on Incus)
+province env create demo --apply    # creates, bootstraps and applies the recipe (a few minutes; faster on Incus)
 ssh dev@demo
 ```
 

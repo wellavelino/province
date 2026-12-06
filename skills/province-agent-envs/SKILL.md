@@ -40,7 +40,9 @@ Every VM has a new host key, so accept it on first contact (`accept-new`). Probe
 timeout 30 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new dev@task-<id> true; echo "exit $?"
 ```
 
-If it hangs (exit 124) or prints a `login.tailscale.com` URL, the tailnet's SSH rule is in `check` mode, which needs a browser login you cannot give. Stop: destroy the env and tell the owner the tailnet policy needs an `accept` SSH rule for the agent tag (see `docs/incus.md`, [Agent host](../../docs/incus.md#agent-host)).
+Exit 0: go on. Anything else: stop, destroy the env, and report to the owner.
+- If the output has a `login.tailscale.com` URL, the tailnet's SSH rule is in `check` mode, which needs a browser login you cannot give: tell the owner the tailnet policy needs an `accept` SSH rule for the agent tag (see `docs/incus.md`, [Agent host](../../docs/incus.md#agent-host)).
+- Otherwise (a timeout with no URL, a name that does not resolve, a refused or denied connection) report the ssh output as it is; do not guess the cause.
 
 The host's recipe installs `rsync` in the VM. Copy code in from the host, and exclude dependencies, git internals and secrets:
 

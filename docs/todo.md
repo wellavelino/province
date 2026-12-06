@@ -33,10 +33,10 @@ Anything else belongs to the host platform (Proxmox, Incus) or to the user's rec
 
 Measure before changing anything: `timings_ms` from `env create --json`, at least five runs each, before and after alternated.
 
-- [x] **Timings for `env destroy`** (`timings_ms`: logout, revoke, tofu), so destroy can be measured at all (the env-cleanup PR).
+- [ ] **Timings for `env destroy`** (`timings_ms`: logout, revoke, tofu), so destroy can be measured at all.
 - [ ] **Explain the spread of `tofu_apply`.** On the test host it lands at either 4-7 s or 12-15 s. Time `incus init` and `incus start` directly against `tofu apply`, on a `dir` pool and on a copy-on-write pool (zfs, btrfs), to tell the provider from the storage.
 - [ ] **Trim the guest's boot in the baked image.** Waiting for the VM's agent is the largest part of a create, and most of it is the guest's own boot. Find what the agent waits on (`systemd-analyze critical-chain incus-agent.service`) and leave the rest out of the image.
-- [x] **Bake the default locale.** `scripts/incus-bake-image.sh` baked no locale unless `--locales` was given, while `guest_locales` defaults to `en_US.UTF-8` (the env-cleanup PR).
+- [ ] **Bake the default locale.** `scripts/incus-bake-image.sh` bakes no locale unless `--locales` is given, while `guest_locales` defaults to `en_US.UTF-8`.
 
 ### Later, if needed
 
