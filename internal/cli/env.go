@@ -410,7 +410,7 @@ func (a *app) envGCCmd() *cobra.Command {
 						fmt.Fprintf(w, "Skipped %s (%s), expired %s\n", e.Name, e.Reason, e.ExpiresAt.Format(time.RFC3339))
 					case env.GCFailed:
 						fmt.Fprintf(w, "FAILED %s: %s\n", e.Name, e.Error)
-						a.writeGuestOutput(w, e.GuestOutput, true)
+						a.writeGuestOutput(w, e.GuestOutput, !e.GuestGone)
 					}
 				}
 			})

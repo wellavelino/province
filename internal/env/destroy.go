@@ -135,7 +135,7 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 		return nil, keep(fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name))
 	}
 	if err := os.RemoveAll(dir); err != nil {
-		return nil, keep(fmt.Errorf("guest destroyed but %s could not be removed: %w", dir, err))
+		return nil, errs.GuestGone(keep(fmt.Errorf("guest destroyed but %s could not be removed: %w", dir, err)))
 	}
 	res.Destroyed = true
 	return res, nil

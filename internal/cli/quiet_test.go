@@ -3,6 +3,8 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -331,7 +333,42 @@ func TestFailedDestroyKeepsLogoutGuestOutput(t *testing.T) {
 	o = w.runAt(t0.Add(2*time.Hour), "--json", "env", "gc", "--yes")
 	var res struct{ Envs []map[string]any }
 	decodeOne(t, o.stdout, &res)
+	if o.code != 1 || len(res.Envs) != 1 || res.Envs[0]["outcome"] != "failed" {
+		t.Fatalf("gc json: %d %+v", o.code, res)
+	}
 	if g, _ := res.Envs[0]["guest_output"].(string); !strings.HasSuffix(g, "logout step 19") {
 		t.Fatalf("gc json: %+v", res)
+	}
+}
+
+// tofu destroy succeeded but the state dir could not be removed: the guest
+// is gone, so its output is shown without the re-run hint.
+func TestRemovalFailureShowsGuestOutputWithoutHint(t *testing.T) {
+	t0 := time.Date(2026, 11, 8, 10, 15, 0, 0, time.UTC)
+	setup := func() *world {
+		w := newWorld(t)
+		if o := w.runAt(t0, "env", "create", "demo", "--apply", "--ttl", "1h"); o.code != 0 {
+			t.Fatalf("create: %+v", o)
+		}
+		failLogout(w, twentyLines())
+		w.tofu.Fail = func(c string) error {
+			if strings.HasPrefix(c, "Destroy ") {
+				sub := filepath.Join(strings.TrimPrefix(c, "Destroy "), "locked")
+				os.MkdirAll(sub, 0o700)
+				os.WriteFile(filepath.Join(sub, "f"), nil, 0o600)
+				os.Chmod(sub, 0o500)
+				t.Cleanup(func() { os.Chmod(sub, 0o700) })
+			}
+			return nil
+		}
+		return w
+	}
+	o := setup().runAt(t0, "env", "destroy", "demo", "--yes")
+	if o.code != 1 || !strings.Contains(o.stderr, "could not be removed") || !strings.Contains(o.stderr, "guest output:\n  (5 earlier stderr lines omitted)\n") || strings.Contains(o.stderr, "--verbose") {
+		t.Fatalf("destroy: %+v", o)
+	}
+	o = setup().runAt(t0.Add(2*time.Hour), "env", "gc", "--yes")
+	if o.code != 1 || !strings.Contains(o.stdout, "FAILED demo") || !strings.Contains(o.stdout, "guest output:\n") || strings.Contains(o.stdout+o.stderr, "--verbose") {
+		t.Fatalf("gc: %+v", o)
 	}
 }

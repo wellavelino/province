@@ -54,6 +54,18 @@ func WithGuestOutput(err error, out string) error {
 	return &guestError{err: err, output: out}
 }
 
+// guestGone marks an error that came after the env's guest was destroyed.
+type guestGone struct{ error }
+
+func (e guestGone) Unwrap() error { return e.error }
+
+// GuestGone marks err as happening after the env's guest was destroyed:
+// re-running the command cannot show more of the guest's output.
+func GuestGone(err error) error { return guestGone{err} }
+
+// IsGuestGone reports whether err is marked by GuestGone.
+func IsGuestGone(err error) bool { return errors.As(err, new(guestGone)) }
+
 // GuestOutput returns the first non-empty guest-produced text in err's
 // chain (see WithGuestOutput and run.ExitError), or "".
 func GuestOutput(err error) string {

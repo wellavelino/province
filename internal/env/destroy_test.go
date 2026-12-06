@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -287,6 +288,53 @@ func TestDestroyFailureKeepsLogoutGuestOutput(t *testing.T) {
 		_, err := r.m.Destroy(ctx, "demo")
 		if err == nil || errs.GuestOutput(err) != "logout: not logged in" || strings.Contains(err.Error(), "not logged in") {
 			t.Fatalf("%s: err = %v, guest output = %q", step, err, errs.GuestOutput(err))
+		}
+	}
+}
+
+// lockStateDir makes dir impossible to remove: a read-only subdirectory
+// with a file in it. The cleanup restores it so TempDir can go.
+func lockStateDir(t *testing.T, dir string) {
+	t.Helper()
+	sub := filepath.Join(dir, "locked")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "f"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sub, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(sub, 0o700) })
+}
+
+// The guest is gone once tofu destroy succeeded: a state-dir removal
+// failure keeps the logout's guest output but is marked guest-gone, so no
+// re-run hint is offered for it. A tofu failure is not marked.
+func TestDestroyRemovalFailureIsGuestGone(t *testing.T) {
+	for _, removal := range []bool{true, false} {
+		r := newRig(t)
+		bootstrapped(t, r)
+		r.hosts["pve1"].Fail = func(c string) error {
+			if strings.Contains(c, "tailscale logout") {
+				return fmt.Errorf("pct exec 105 on pve1: %w", run.MarkGuest(&run.ExitError{Cmd: "ssh pve1 pct exec", Code: 1, Stderr: "logout: not logged in\n"}))
+			}
+			return nil
+		}
+		r.tofu.Fail = func(c string) error {
+			if !strings.HasPrefix(c, "Destroy ") {
+				return nil
+			}
+			if removal {
+				lockStateDir(t, strings.TrimPrefix(c, "Destroy "))
+				return nil
+			}
+			return errors.New("tofu destroy failed")
+		}
+		_, err := r.m.Destroy(ctx, "demo")
+		if err == nil || errs.GuestOutput(err) != "logout: not logged in" || errs.IsGuestGone(err) != removal {
+			t.Fatalf("removal=%v: err = %v, gone = %v", removal, err, errs.IsGuestGone(err))
 		}
 	}
 }

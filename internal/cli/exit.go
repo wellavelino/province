@@ -42,12 +42,12 @@ func (a *app) writeError(err error) {
 		return
 	}
 	fmt.Fprintf(a.stderr, "province: %s\n", escapeControl(msg))
-	a.writeGuestOutput(a.stderr, escapeControl(guest), true)
+	a.writeGuestOutput(a.stderr, escapeControl(guest), !errs.IsGuestGone(err))
 }
 
 // writeGuestOutput writes guest, text a guest produced, labelled and
 // indented, if any; the caller escapes it (emit does for a result). With
-// hint (a failure the operator will re-run), if the guest's output was
+// hint (a failure the operator will re-run while the guest still exists), if the guest's output was
 // cut and was not streamed (no --verbose), a line on stderr, never on
 // stdout, says a re-run with --verbose shows all of it.
 func (a *app) writeGuestOutput(w io.Writer, guest string, hint bool) {
