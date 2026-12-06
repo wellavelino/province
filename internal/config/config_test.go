@@ -145,14 +145,14 @@ func TestHostLookupErrors(t *testing.T) {
 
 func TestOSUserFallbackThatIsInvalidSaysToSetUser(t *testing.T) {
 	defer func(f func() (*user.User, error)) { currentUser = f }(currentUser)
-	currentUser = func() (*user.User, error) { return &user.User{Username: "Wellington"}, nil }
+	currentUser = func() (*user.User, error) { return &user.User{Username: "Alice"}, nil }
 	_, err := Load("testdata/minimal.yaml")
-	if err == nil || !strings.Contains(err.Error(), "OS user \"Wellington\"") || !strings.Contains(err.Error(), "set user: in the site config") {
+	if err == nil || !strings.Contains(err.Error(), "OS user \"Alice\"") || !strings.Contains(err.Error(), "set user: in the site config") {
 		t.Fatalf("err = %v", err)
 	}
 	// An explicit user is not blamed on the OS.
 	base, _ := os.ReadFile("testdata/minimal.yaml")
-	_, err = Load(writeYAML(t, "user: Wellington\n"+string(base)))
+	_, err = Load(writeYAML(t, "user: Alice\n"+string(base)))
 	if err == nil || strings.Contains(err.Error(), "OS user") {
 		t.Fatalf("explicit user: %v", err)
 	}

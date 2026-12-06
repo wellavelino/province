@@ -14,7 +14,8 @@ Each environment is an LXC container (or, on Incus, a VM) on your tailnet: your 
 
 - [How it works](#how-it-works)
 - [What you need](#what-you-need)
-- [Getting started](#getting-started)
+- [Quick start: Incus on this machine](#quick-start-incus-on-this-machine)
+- [Getting started](#getting-started) (Proxmox, or a remote Incus server)
 - [Proxmox host setup](#proxmox-host-setup)
 - [Tailscale setup](#tailscale-setup)
 - [Site config reference](#site-config-reference) ([untrusted hosts](#untrusted-hosts))
@@ -54,7 +55,72 @@ Status: v1. Containers on both backends; VMs (`--kind vm`) on Incus only, Proxmo
 
 **Your site config**, a YAML file in your own private repo. Province reads its path from `--config` or `PROVINCE_CONFIG`.
 
+## Quick start: Incus on this machine
+
+The shortest path: Incus on the machine that runs province, through its built-in `local` remote. You need:
+
+- Go 1.27.4 or later, then `go install github.com/wellavelino/province/cmd/province@latest`;
+- [OpenTofu](https://opentofu.org/docs/intro/install/) (`tofu` on `PATH`);
+- [Incus](https://linuxcontainers.org/incus/docs/main/installing/), initialised (`incus admin init --minimal`), with your user in the `incus-admin` group;
+- a Tailscale auth key for `tag:dev` in `TS_AUTHKEY` (steps 1 to 5 of [Tailscale setup](#tailscale-setup)).
+
+Save this as `~/infra/province.yaml`, in a private repo:
+
+```yaml
+state_dir: ~/province
+user: dev
+ssh_public_keys: [~/.ssh/id_ed25519.pub]
+tailscale: { tag: "tag:dev" }
+hosts:
+  - { name: local, backend: incus, remote: local }
+```
+
+Then:
+
+```
+export PROVINCE_CONFIG=~/infra/province.yaml
+export TS_AUTHKEY='tskey-auth-…'
+export TS_API_KEY='tskey-api-…'     # optional: lets env destroy remove the tailnet node
+province env create demo            # shows the tofu plan; changes nothing
+province env create demo --apply    # creates and bootstraps the container (a minute or more)
+ssh dev@demo
+province env destroy demo --yes
+```
+
+The plan run prints tofu's plan and where the env's state goes (shortened here):
+
+```
+OpenTofu will perform the following actions:
+
+  # incus_instance.env will be created
+  + resource "incus_instance" "env" {
+      + image   = "images:debian/13"
+      + name    = "demo"
+      + remote  = "local"
+      + running = true
+      + type    = "container"
+      …
+    }
+
+Plan: 1 to add, 0 to change, 0 to destroy.
+Planned demo on local as instance demo (state in /home/you/province/demo). Re-run with --apply to create it.
+```
+
+With `--apply`, progress goes to stderr, lines starting with `province:` between tofu's own output (left out here), and the result to stdout:
+
+```
+province: applying demo on local
+province: bootstrapping demo (instance demo on remote local); on a stock image this installs packages and takes a minute or more
+province: timings: tofu_init …, tofu_apply …, prepare …, bootstrap …, total …
+Created demo on local (instance demo), tailnet IP 100.64.0.10
+ssh dev@demo
+```
+
+Add `--json` to any command for one JSON document on stdout instead. To add a recipe, Docker, VMs or a second host, read on.
+
 ## Getting started
+
+This is the full path, for a Proxmox host or an Incus server on another machine. For Incus on this machine, the [quick start](#quick-start-incus-on-this-machine) above is enough.
 
 ### 1. Install
 
@@ -62,7 +128,7 @@ Status: v1. Containers on both backends; VMs (`--kind vm`) on Incus only, Proxmo
 go install github.com/wellavelino/province/cmd/province@latest
 ```
 
-Then install [OpenTofu](https://opentofu.org/docs/intro/install/) so `tofu` is on your `PATH`.
+This needs Go 1.27.4 or later (see `go.mod`). Then install [OpenTofu](https://opentofu.org/docs/intro/install/) so `tofu` is on your `PATH`.
 
 ### 2. Prepare Tailscale
 
@@ -115,7 +181,7 @@ export PROXMOX_VE_API_TOKEN='province@pve!cli=…'   # Proxmox only
 
 ```
 province env create demo            # shows the tofu plan and the recipe; changes nothing
-province env create demo --apply    # creates, bootstraps and applies the recipe (a few minutes)
+province env create demo --apply    # creates, bootstraps and applies the recipe (a few minutes; faster on Incus)
 ssh dev@demo
 ```
 
@@ -409,7 +475,7 @@ Incus hosts add no secret: the incus remote's client certificate lives in your I
 
 ## Development
 
-`bash .claude/verify.sh` runs gofmt, vet, build, `go mod tidy -diff`, race tests, shellcheck and staticcheck (when installed). Unit tests use fakes only; none talk to a real host.
+`bash .claude/verify.sh` runs gofmt, vet, build, `go mod tidy -diff`, race tests, shellcheck, and staticcheck and govulncheck (each when installed). Unit tests use fakes only; none talk to a real host.
 
 `bash scripts/tofu-validate.sh` runs `tofu init` and `tofu validate` on every generated config in `internal/tfgen/testdata` (the golden files the tfgen tests compare against), so the real `lxc/incus` and `bpg/proxmox` providers check each attribute. It needs `tofu` and access to the OpenTofu registry, but no credentials or host. After changing a generator, refresh the golden files with `go test ./internal/tfgen -update`, then run it.
 
