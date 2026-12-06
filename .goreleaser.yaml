@@ -1,4 +1,4 @@
-# GoReleaser v2: release binaries for tags v*, built by .github/workflows/release.yml.
+# GoReleaser v2: release binaries for tags vX.Y.Z on main, built by .github/workflows/release.yml.
 # Local dry run: goreleaser release --snapshot --clean (writes dist/, which
 # .gitignore must keep ignoring: an untracked dist/ marks the build dirty and
 # --version then reports vX.Y.Z+dirty).

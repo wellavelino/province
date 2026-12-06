@@ -50,6 +50,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false # no build cache shared with other refs in a release
+      - name: Build the commit the test job checked
+        env:
+          WANT: ${{ github.sha }}
+        run: |
+          have=$(git rev-parse HEAD)
+          want=$(git rev-parse "$WANT^{commit}")
+          [ "$have" = "$want" ] || { echo "checked out $have, but the tag was tested at $want" >&2; exit 1; }
       # .goreleaser.yaml makes a draft release; it is published below,
       # once the attestation exists.
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0

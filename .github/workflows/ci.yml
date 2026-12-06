@@ -61,6 +61,7 @@ jobs:
             test -s "dist/$f" || { echo "dist/$f is missing" >&2; ls dist >&2; exit 1; }
           done
           (cd dist && sha256sum -c checksums.txt)
+          tar -tzf dist/province_linux_amd64.tar.gz | grep -qx province
 
   tofu-validate:
     name: tofu validate (generated configs against the real providers)
