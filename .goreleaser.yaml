@@ -48,19 +48,9 @@ changelog:
     exclude:
       - '^Merge pull request'
       - '^Merge branch'
-  groups:
-    - title: Features
-      regexp: '(?i)^.*?feat(\(.+\))?!?:.+$'
-      order: 0
-    - title: Fixes
-      regexp: '(?i)^.*?fix(\(.+\))?!?:.+$'
-      order: 1
-    - title: Documentation
-      regexp: '(?i)^.*?docs?(\(.+\))?:.+$'
-      order: 2
-    - title: Other changes
-      order: 999
 
 release:
-  draft: false
+  # A draft: release.yml attests the archives, then publishes it.
+  draft: true
+  replace_existing_draft: true
   prerelease: auto

@@ -32,6 +32,36 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: bash .claude/verify.sh
 
+  goreleaser:
+    name: goreleaser (config check and a snapshot of the release archives)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.5
+          args: check
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.5
+          args: release --snapshot --clean --skip=publish
+      # The names the README's install steps download.
+      - name: Archives and checksums.txt exist
+        run: |
+          for f in province_linux_amd64.tar.gz province_linux_arm64.tar.gz \
+                   province_darwin_amd64.tar.gz province_darwin_arm64.tar.gz checksums.txt; do
+            test -s "dist/$f" || { echo "dist/$f is missing" >&2; ls dist >&2; exit 1; }
+          done
+          (cd dist && sha256sum -c checksums.txt)
+
   tofu-validate:
     name: tofu validate (generated configs against the real providers)
     runs-on: ubuntu-24.04

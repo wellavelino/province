@@ -61,12 +61,21 @@ Status: v1. Containers on both backends; VMs (`--kind vm`) on Incus only, Proxmo
 Download a release binary (Linux and macOS, amd64 and arm64) from [Releases](https://github.com/wellavelino/province/releases) and check it against the release's `checksums.txt`. On Linux:
 
 ```
-arch=$(uname -m); case $arch in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
-base=https://github.com/wellavelino/province/releases/latest/download
-curl -fsSL -O "$base/province_linux_$arch.tar.gz" -O "$base/checksums.txt"
-sha256sum --ignore-missing -c checksums.txt && tar -xzf "province_linux_$arch.tar.gz" province
-sudo install province /usr/local/bin/ && province --version
+(
+  set -e
+  case $(uname -m) in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) echo "no build for $(uname -m)" >&2; exit 1 ;; esac
+  cd "$(mktemp -d)"
+  base=https://github.com/wellavelino/province/releases/latest/download
+  curl -fsSLO "$base/province_linux_$arch.tar.gz"
+  curl -fsSLO "$base/checksums.txt"
+  sha256sum --ignore-missing -c checksums.txt
+  tar -xzf "province_linux_$arch.tar.gz" province
+  sudo install province /usr/local/bin/
+  province --version
+)
 ```
+
+It stops at the first failure (`set -e`; do not chain the block with `&&`, which turns that off): a failed download or a checksum mismatch installs nothing.
 
 On macOS use `province_darwin_<arch>.tar.gz` and `shasum -a 256 --ignore-missing -c checksums.txt`. Each archive also has a build provenance attestation: `gh attestation verify province_linux_amd64.tar.gz --repo wellavelino/province`.
 
@@ -506,7 +515,7 @@ Two more tests run against real systems:
 
 CI (`.github/workflows/ci.yml`) runs all four on every push and pull request.
 
-Releasing: tag `vX.Y.Z` on `main` and push the tag. `.github/workflows/release.yml` runs `go test ./...`, then GoReleaser (`.goreleaser.yaml`) builds the binaries and publishes them, with `checksums.txt` and a changelog, as a GitHub release. `goreleaser release --snapshot --clean` builds the same archives locally, in `dist/`.
+Releasing: tag `vX.Y.Z` on `main` and push the tag. `.github/workflows/release.yml` refuses a tag that is not on `main`, runs `go test ./...`, then GoReleaser (`.goreleaser.yaml`) builds the binaries into a draft GitHub release with `checksums.txt` and a changelog; the workflow attests the archives and then publishes the release. CI's `goreleaser` job checks the config and builds a snapshot on every push and pull request; `goreleaser release --snapshot --clean` does the same locally, in `dist/`.
 
 Pre-baked VM images: [docs/incus.md](docs/incus.md#pre-baked-images).
 
