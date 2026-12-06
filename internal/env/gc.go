@@ -179,7 +179,7 @@ func (m *Manager) GC(ctx context.Context, yes bool) (*GCResult, error) {
 			m.logf("warning: env gc: %s: %v", e.Name, err)
 			continue
 		}
-		e.Outcome, e.Warnings = GCDestroyed, d.Warnings
+		e.Outcome, e.Warnings, e.GuestOutput = GCDestroyed, d.Warnings, d.GuestOutput
 	}
 	if res.Failed > 0 {
 		return res, fmt.Errorf("env gc: %d of %d expired env(s) could not be destroyed", res.Failed, len(doomed))

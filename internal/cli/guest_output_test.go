@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/run"
 )
 
@@ -74,29 +75,51 @@ func TestJSONErrorWithGuestOutput(t *testing.T) {
 	}
 }
 
-// Without -v the guest's output was not streamed, so the text-mode error
-// names --verbose after the guest output block; not with -v, and never in
-// the --json document.
-func TestGuestOutputHintNamesVerbose(t *testing.T) {
+// The --verbose hint appears only when a re-run would show more: the
+// guest's stderr tail was cut. Not for an uncut tail, not for a value
+// the guest reported (stdout-derived), not with -v, never under --json.
+func TestGuestOutputHintOnlyForACutTail(t *testing.T) {
 	const hint = "province: re-run with --verbose to see the guest's full output\n"
-	w := newWorld(t)
-	w.hosts["pve1"].Fail = func(c string) error {
-		if strings.Contains(c, "Exec") {
-			ee := run.MarkGuest(&run.ExitError{Cmd: "ssh -- pve1 pct exec 105 -- bash -s", Code: 100, Stderr: "E: boom\n"})
-			return fmt.Errorf("pct exec 105 on pve1: %w", ee)
-		}
-		return nil
+	var long strings.Builder
+	for i := range 20 {
+		fmt.Fprintf(&long, "step %d\n", i)
 	}
+	failWith := func(w *world, err error) {
+		w.hosts["pve1"].Fail = func(c string) error {
+			if strings.Contains(c, "Exec") {
+				return err
+			}
+			return nil
+		}
+	}
+	exitErr := func(stderr string) error {
+		return fmt.Errorf("pct exec 105 on pve1: %w", run.MarkGuest(&run.ExitError{Cmd: "ssh -- pve1 pct exec 105 -- bash -s", Code: 100, Stderr: stderr}))
+	}
+
+	w := newWorld(t)
+	failWith(w, exitErr(long.String()))
 	o := w.run("env", "create", "demo", "--apply")
-	if o.code != 1 || !strings.HasSuffix(o.stderr, "guest output:\n  E: boom\n"+hint) {
-		t.Fatalf("quiet: %d %q", o.code, o.stderr)
+	if o.code != 1 || !strings.Contains(o.stderr, "guest output:\n  (5 earlier stderr lines omitted)\n") || !strings.HasSuffix(o.stderr, "  step 19\n"+hint) {
+		t.Fatalf("cut tail: %d %q", o.code, o.stderr)
 	}
 	o = w.run("env", "create", "demo", "--apply", "-v")
-	if o.code != 1 || !strings.Contains(o.stderr, "guest output:\n  E: boom\n") || strings.Contains(o.stderr, "--verbose") {
-		t.Fatalf("verbose: %d %q", o.code, o.stderr)
+	if o.code != 1 || !strings.Contains(o.stderr, "guest output:\n") || strings.Contains(o.stderr, "--verbose") {
+		t.Fatalf("cut tail, verbose: %d %q", o.code, o.stderr)
 	}
 	o = w.run("env", "create", "demo", "--apply", "--json")
 	if o.code != 1 || strings.Contains(o.stdout+o.stderr, "--verbose") {
-		t.Fatalf("json: %d %q %q", o.code, o.stdout, o.stderr)
+		t.Fatalf("cut tail, json: %d %q %q", o.code, o.stdout, o.stderr)
+	}
+
+	for name, err := range map[string]error{
+		"uncut tail":     exitErr("E: boom\n"),
+		"reported value": errs.WithGuestOutput(errors.New("guest reported no tailnet IP"), long.String()),
+	} {
+		w := newWorld(t)
+		failWith(w, err)
+		o := w.run("env", "create", "demo", "--apply")
+		if o.code != 1 || !strings.Contains(o.stderr, "guest output:\n") || strings.Contains(o.stderr, "--verbose") {
+			t.Fatalf("%s: %d %q", name, o.code, o.stderr)
+		}
 	}
 }

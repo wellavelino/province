@@ -72,6 +72,16 @@ func (e *ExitError) GuestOutput() string {
 	return e.stderrTail()
 }
 
+// omitted ends the first line of a cut stderr tail.
+const omitted = " earlier stderr lines omitted)"
+
+// TailCut reports whether s, a stderr tail as GuestOutput returns it (and
+// maybe redacted or escaped since), lost earlier lines.
+func TailCut(s string) bool {
+	first, _, _ := strings.Cut(s, "\n")
+	return strings.HasPrefix(first, "(") && strings.HasSuffix(first, omitted)
+}
+
 // stderrTail is the last ErrorLines lines of Stderr, trimmed.
 func (e *ExitError) stderrTail() string {
 	s := strings.TrimSpace(e.Stderr)
@@ -80,7 +90,7 @@ func (e *ExitError) stderrTail() string {
 	}
 	lines := strings.Split(s, "\n")
 	if n := len(lines) - ErrorLines; n > 0 {
-		lines = append([]string{fmt.Sprintf("(%d earlier stderr lines omitted)", n)}, lines[n:]...)
+		lines = append([]string{fmt.Sprintf("(%d"+omitted, n)}, lines[n:]...)
 	}
 	return strings.Join(lines, "\n")
 }

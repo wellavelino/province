@@ -259,6 +259,7 @@ func (a *app) envDestroyCmd() *cobra.Command {
 				for _, s := range res.Warnings {
 					fmt.Fprintf(w, "warning: %s\n", s)
 				}
+				a.writeGuestOutput(w, res.GuestOutput)
 			})
 		}),
 	}
@@ -404,10 +405,12 @@ func (a *app) envGCCmd() *cobra.Command {
 						for _, s := range e.Warnings {
 							fmt.Fprintf(w, "warning: %s: %s\n", e.Name, s)
 						}
+						a.writeGuestOutput(w, e.GuestOutput)
 					case env.GCSkipped:
 						fmt.Fprintf(w, "Skipped %s (%s), expired %s\n", e.Name, e.Reason, e.ExpiresAt.Format(time.RFC3339))
 					case env.GCFailed:
 						fmt.Fprintf(w, "FAILED %s: %s\n", e.Name, e.Error)
+						a.writeGuestOutput(w, e.GuestOutput)
 					}
 				}
 			})

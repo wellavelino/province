@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wellavelino/province/internal/proxmox"
+	"github.com/wellavelino/province/internal/run"
 	"github.com/wellavelino/province/internal/run/runtest"
 	"github.com/wellavelino/province/internal/tofu"
 )
@@ -67,14 +70,13 @@ func TestGuestMoveStreamsHostOutputWithoutVerbose(t *testing.T) {
 	if o := w.run("guest", "move", "105", "--from", "pve1", "--to", "pve2", "--yes"); o.code != 0 {
 		t.Fatalf("%+v", o)
 	}
-	nonNil := 0
-	for _, l := range w.hostLogs {
-		if l != nil {
-			nonNil++
-		}
+	if len(w.hostLogs) == 0 {
+		t.Fatal("no host built")
 	}
-	if nonNil == 0 {
-		t.Fatalf("mover hosts got no log: %v", w.hostLogs)
+	for i, l := range w.hostLogs {
+		if l == nil {
+			t.Fatalf("host %d of the move got no log: %v", i, w.hostLogs)
+		}
 	}
 }
 
@@ -198,5 +200,69 @@ func TestQuietApplyFailureDumpIsRedacted(t *testing.T) {
 		} else if o.stdout != "" {
 			t.Fatalf("stdout = %q", o.stdout)
 		}
+	}
+}
+
+// failLogout makes tailscale logout in pve1's guest exit 1 with stderr.
+func failLogout(w *world, stderr string) {
+	w.hosts["pve1"].State = "running"
+	w.api["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: "lxc"}}
+	w.hosts["pve1"].Fail = func(c string) error {
+		if strings.Contains(c, "tailscale logout") {
+			return fmt.Errorf("pct exec 105 on pve1: %w", run.MarkGuest(&run.ExitError{Cmd: "ssh -- pve1 pct exec 105 -- tailscale logout", Code: 1, Stderr: stderr}))
+		}
+		return nil
+	}
+}
+
+const logoutStderr = "logout: \x1b[2Kbackend error key " + authKey + "\n"
+
+// Quiet mode streams nothing from the guest, so a failed logout's stderr
+// is in the destroy result: labelled, escaped and redacted in text, the
+// guest_output field in JSON, never spliced into the warning.
+func TestDestroyShowsLogoutGuestOutput(t *testing.T) {
+	for _, json := range []bool{false, true} {
+		w := newWorld(t)
+		if o := w.run("env", "create", "demo", "--apply"); o.code != 0 {
+			t.Fatalf("create: %+v", o)
+		}
+		failLogout(w, logoutStderr)
+		args := []string{"env", "destroy", "demo", "--yes"}
+		if json {
+			args = append(args, "--json")
+		}
+		o := w.run(args...)
+		if o.code != 0 || strings.Contains(o.stdout+o.stderr, authKey) {
+			t.Fatalf("json=%v: %+v", json, o)
+		}
+		if json {
+			var res struct {
+				Warnings    []string `json:"warnings"`
+				GuestOutput string   `json:"guest_output"`
+			}
+			decodeOne(t, o.stdout, &res)
+			if res.GuestOutput != "logout: \x1b[2Kbackend error key [redacted]" || strings.Contains(strings.Join(res.Warnings, " "), "backend error") {
+				t.Fatalf("json: %+v", res)
+			}
+			continue
+		}
+		want := "guest output:\n  logout: \\x1b[2Kbackend error key [redacted]\n"
+		if !strings.Contains(o.stdout, want) || strings.Contains(o.stdout, "\x1b") {
+			t.Fatalf("text stdout = %q", o.stdout)
+		}
+	}
+}
+
+func TestGCShowsLogoutGuestOutput(t *testing.T) {
+	w := newWorld(t)
+	t0 := time.Date(2026, 11, 8, 10, 15, 0, 0, time.UTC)
+	if o := w.runAt(t0, "env", "create", "demo", "--apply", "--ttl", "1h"); o.code != 0 {
+		t.Fatalf("create: %+v", o)
+	}
+	failLogout(w, logoutStderr)
+	o := w.runAt(t0.Add(2*time.Hour), "env", "gc", "--yes")
+	want := "guest output:\n  logout: \\x1b[2Kbackend error key [redacted]\n"
+	if o.code != 0 || !strings.Contains(o.stdout, want) || strings.Contains(o.stdout+o.stderr, authKey) {
+		t.Fatalf("gc: %+v", o)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/proxmox"
+	"github.com/wellavelino/province/internal/run"
 )
 
 // fakeTailnet journals each call. found is FindDevice's answer; deleted
@@ -243,4 +245,23 @@ func seedFailed(t *testing.T, r *rig, md Metadata) {
 	seed(t, r, md)
 	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
+}
+
+// A failed logout's guest stderr is kept apart from the warning, as data.
+func TestDestroyKeepsLogoutGuestOutput(t *testing.T) {
+	r := newRig(t)
+	bootstrapped(t, r)
+	r.hosts["pve1"].Fail = func(c string) error {
+		if strings.Contains(c, "tailscale logout") {
+			return fmt.Errorf("pct exec 105 on pve1: %w", run.MarkGuest(&run.ExitError{Cmd: "ssh pve1 pct exec", Code: 1, Stderr: "logout: not logged in\n"}))
+		}
+		return nil
+	}
+	res, err := r.m.Destroy(ctx, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.GuestOutput != "logout: not logged in" || strings.Contains(strings.Join(res.Warnings, "\n"), "not logged in") {
+		t.Fatalf("result = %+v", res)
+	}
 }

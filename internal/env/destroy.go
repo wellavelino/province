@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"time"
+
+	"github.com/wellavelino/province/internal/errs"
 )
 
 // DestroyResult is the outcome of env destroy.
@@ -16,6 +18,9 @@ type DestroyResult struct {
 	Instance  string   `json:"instance,omitempty"`
 	Destroyed bool     `json:"destroyed"`
 	Warnings  []string `json:"warnings"`
+	// GuestOutput is the stderr a failed tailscale logout produced in the
+	// guest: data, kept apart from the warning that names the failure.
+	GuestOutput string `json:"guest_output,omitempty"`
 	// Timings is how long each phase that ran took, in milliseconds:
 	// logout (tailscale logout in a running guest), revoke (the tailnet
 	// node's deletion, when one was attempted), tofu_init, tofu_destroy; total is the whole
@@ -108,6 +113,7 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 				warn("%s: guest logout timed out after %s; node will be removed through the API if TS_API_KEY is set", name, guestExecTimeout)
 			case err != nil:
 				warn("tailscale logout in %s failed: %v", name, err)
+				res.GuestOutput = errs.GuestOutput(err)
 			}
 		}
 		m.revokeNode(ctx, md, warn, timings)

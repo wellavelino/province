@@ -153,3 +153,17 @@ func TestTailConcurrentWritesStayCapped(t *testing.T) {
 		t.Fatalf("len = %d, want 64: %q", len(got), got)
 	}
 }
+
+func TestTailCut(t *testing.T) {
+	cut := (&ExitError{Stderr: strings.Repeat("x\n", ErrorLines+3), Guest: true}).GuestOutput()
+	for s, want := range map[string]bool{
+		cut:                                   true,
+		"E: boom":                             false,
+		"(a value)\nsecond":                   false,
+		"x\n(3 earlier stderr lines omitted)": false,
+	} {
+		if got := TailCut(s); got != want {
+			t.Errorf("TailCut(%q) = %v, want %v", s, got, want)
+		}
+	}
+}
