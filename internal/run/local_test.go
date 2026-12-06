@@ -202,3 +202,24 @@ func TestTailCutStartsAtALineWithMarker(t *testing.T) {
 		t.Fatalf("uncut tail = %q", small.String())
 	}
 }
+
+// A cut that leaves no whole line yields the marker alone; a cut exactly
+// on a line boundary keeps the first line it left.
+func TestTailCutEdges(t *testing.T) {
+	tl := NewTail(8)
+	tl.Write([]byte("abc\n0123456789"))
+	if got := tl.String(); got != CutMarker+"\n" {
+		t.Fatalf("no whole line: %q", got)
+	}
+	tl = NewTail(8)
+	tl.Write([]byte("abc\nline1\nzz"))
+	if got := tl.String(); got != CutMarker+"\nline1\nzz" {
+		t.Fatalf("cut on a line boundary: %q", got)
+	}
+	tl = NewTail(8)
+	tl.Write([]byte("abcd\n"))
+	tl.Write([]byte("line1\nzz"))
+	if got := tl.String(); got != CutMarker+"\nline1\nzz" {
+		t.Fatalf("cut on a line boundary over two writes: %q", got)
+	}
+}

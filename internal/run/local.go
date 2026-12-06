@@ -92,12 +92,14 @@ func wrap(ctx context.Context, c Cmd, err error, t *Tail) error {
 // use, so one Tail can capture both streams of a process. Once it has
 // dropped bytes, String starts at the first whole line kept, under
 // CutMarker: a cut inside a secret would leave a fragment the redactor
-// cannot match, and secrets hold no newline.
+// cannot match, and secrets hold no newline. A cut on a line boundary
+// keeps that line; a cut that leaves no newline yields CutMarker alone.
 type Tail struct {
-	mu  sync.Mutex
-	max int
-	b   []byte
-	cut bool
+	mu     sync.Mutex
+	max    int
+	b      []byte
+	cut    bool
+	atLine bool // the last byte dropped was a newline
 }
 
 // CutMarker is the first line of a Tail that dropped bytes.
@@ -111,6 +113,7 @@ func (t *Tail) Write(p []byte) (int, error) {
 	defer t.mu.Unlock()
 	t.b = append(t.b, p...)
 	if over := len(t.b) - t.max; over > 0 {
+		t.atLine = t.b[over-1] == '\n'
 		t.b = append(t.b[:0], t.b[over:]...)
 		t.cut = true
 	}
@@ -125,6 +128,9 @@ func (t *Tail) String() string {
 	if !t.cut {
 		return string(t.b)
 	}
-	_, rest, _ := strings.Cut(string(t.b), "\n")
+	rest := string(t.b)
+	if !t.atLine {
+		_, rest, _ = strings.Cut(rest, "\n")
+	}
 	return CutMarker + "\n" + rest
 }
