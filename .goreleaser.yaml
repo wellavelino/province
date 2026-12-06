@@ -1,0 +1,66 @@
+# GoReleaser v2: release binaries for tags v*, built by .github/workflows/release.yml.
+# Local dry run: goreleaser release --snapshot --clean (writes dist/, which
+# .gitignore must keep ignoring: an untracked dist/ marks the build dirty and
+# --version then reports vX.Y.Z+dirty).
+version: 2
+
+project_name: province
+
+builds:
+  - id: province
+    main: ./cmd/province
+    binary: province
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    # No -X version ldflags: province --version reads the module version Go
+    # stamps from the tag (debug.ReadBuildInfo), so a tagged, clean checkout
+    # reports the tag.
+    ldflags:
+      - -s -w
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: province
+    formats: [tar.gz]
+    # No version in the name, so releases/latest/download/<name> always works.
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+changelog:
+  use: git
+  sort: asc
+  abbrev: 7
+  filters:
+    exclude:
+      - '^Merge pull request'
+      - '^Merge branch'
+  groups:
+    - title: Features
+      regexp: '(?i)^.*?feat(\(.+\))?!?:.+$'
+      order: 0
+    - title: Fixes
+      regexp: '(?i)^.*?fix(\(.+\))?!?:.+$'
+      order: 1
+    - title: Documentation
+      regexp: '(?i)^.*?docs?(\(.+\))?:.+$'
+      order: 2
+    - title: Other changes
+      order: 999
+
+release:
+  draft: false
+  prerelease: auto

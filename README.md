@@ -14,6 +14,7 @@ Each environment is an LXC container (or, on Incus, a VM) on your tailnet: your 
 
 - [How it works](#how-it-works)
 - [What you need](#what-you-need)
+- [Install](#install)
 - [Quick start: Incus on this machine](#quick-start-incus-on-this-machine)
 - [Getting started](#getting-started) (Proxmox, or a remote Incus server)
 - [Proxmox host setup](#proxmox-host-setup)
@@ -46,7 +47,7 @@ Status: v1. Containers on both backends; VMs (`--kind vm`) on Incus only, Proxmo
 
 | | Proxmox hosts | Incus hosts |
 |---|---|---|
-| `province` | yes | yes |
+| `province` ([install](#install)) | yes | yes |
 | [OpenTofu](https://opentofu.org/docs/intro/install/) (`tofu` on `PATH`) | yes | yes |
 | A way to run commands on the host | `ssh` as root (or a user with passwordless sudo). [Why](#why-province-needs-a-shell-on-proxmox-hosts) | the `incus` client and a remote ([setup](docs/incus.md)) |
 | A credential for the host's API | an API token per host, in an environment variable | none: the incus remote holds it |
@@ -55,11 +56,33 @@ Status: v1. Containers on both backends; VMs (`--kind vm`) on Incus only, Proxmo
 
 **Your site config**, a YAML file in your own private repo. Province reads its path from `--config` or `PROVINCE_CONFIG`.
 
+## Install
+
+Download a release binary (Linux and macOS, amd64 and arm64) from [Releases](https://github.com/wellavelino/province/releases) and check it against the release's `checksums.txt`. On Linux:
+
+```
+arch=$(uname -m); case $arch in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
+base=https://github.com/wellavelino/province/releases/latest/download
+curl -fsSL -O "$base/province_linux_$arch.tar.gz" -O "$base/checksums.txt"
+sha256sum --ignore-missing -c checksums.txt && tar -xzf "province_linux_$arch.tar.gz" province
+sudo install province /usr/local/bin/ && province --version
+```
+
+On macOS use `province_darwin_<arch>.tar.gz` and `shasum -a 256 --ignore-missing -c checksums.txt`. Each archive also has a build provenance attestation: `gh attestation verify province_linux_amd64.tar.gz --repo wellavelino/province`.
+
+Or build it with Go 1.27.4 or later (see `go.mod`):
+
+```
+go install github.com/wellavelino/province/cmd/province@latest
+```
+
+Then install [OpenTofu](https://opentofu.org/docs/intro/install/) so `tofu` is on your `PATH`.
+
 ## Quick start: Incus on this machine
 
 The shortest path: Incus on the machine that runs province, through its built-in `local` remote. You need:
 
-- Go 1.27.4 or later, then `go install github.com/wellavelino/province/cmd/province@latest`;
+- province: a release binary or `go install` (see [Install](#install));
 - [OpenTofu](https://opentofu.org/docs/intro/install/) (`tofu` on `PATH`);
 - [Incus](https://linuxcontainers.org/incus/docs/main/installing/), initialised (`incus admin init --minimal`), with your user in the `incus-admin` group;
 - a Tailscale auth key for `tag:dev` in `TS_AUTHKEY` (steps 1 to 5 of [Tailscale setup](#tailscale-setup)).
@@ -124,11 +147,7 @@ This is the full path, for a Proxmox host or an Incus server on another machine.
 
 ### 1. Install
 
-```
-go install github.com/wellavelino/province/cmd/province@latest
-```
-
-This needs Go 1.27.4 or later (see `go.mod`). Then install [OpenTofu](https://opentofu.org/docs/intro/install/) so `tofu` is on your `PATH`.
+Install province and OpenTofu: see [Install](#install).
 
 ### 2. Prepare Tailscale
 
@@ -431,7 +450,7 @@ Every command takes `--json`: stdout then holds exactly one JSON document, the r
 | `env destroy <name> --yes` | `tailscale logout` in the guest (given 30 s; a guest that does not answer gets a warning and the destroy goes on), deletes the env's tailnet node by its recorded device ID (with `TS_API_KEY`; see [Tailscale setup](#tailscale-setup)), `tofu destroy`, removes the state dir. Refuses (exit 2) a protected env. JSON: `timings_ms`, the milliseconds each phase took (`logout` and `revoke` when they ran, `tofu_init`, `tofu_destroy`, and `total`); the same line goes to stderr as `province: timings of <name>: …`, also on failure. |
 | `env gc [--yes]` | Destroys every expired env through `env destroy`. Without `--yes` it changes nothing: it refuses (exit 2), naming the envs it would destroy, or exits 0 when there is nothing to destroy (expired protected envs are listed as `skipped`). With `--yes` it goes on past a failure and returns `{"envs":[{"name","host","expires_at","outcome":"destroyed\|failed\|skipped","error","code","warnings"}],"failed":n}`; exit 1 if any destroy failed. Protected envs are `skipped` (`reason: "protected"`); so is an env renewed (or protected) after `env gc` listed it, which it rechecks right before each destroy (`reason: "not expired"` or `"protected"`). |
 | `env protect <name> [--off]` | Sets (or with `--off` clears) `protected`; only the env's record changes. Returns `{"name","protected"}`. |
-| `--version` | Prints province's version, as plain text (also with `--json`): the module version `go install …@version` recorded, else `devel` and the commit it was built from. |
+| `--version` | Prints province's version, as plain text (also with `--json`): the module version a release binary or `go install …@version` recorded (the tag), else `devel` and the commit it was built from. |
 | `guest move <vmid> --from h1 --to h2 [--to-vmid n] [--storage s] [--start] --yes` | Proxmox hosts only. Moves any container or VM between standalone hosts. See [Moving guests](#moving-guests-proxmox). |
 | `guest prune <vmid> --host h [--force] --yes` | Proxmox hosts only. Deletes the stopped copy a move left behind (`pct destroy <vmid> --purge` / `qm destroy <vmid> --purge`). Refuses (exit 2, nothing changed) unless the guest is stopped, has `onboot=0`, has no `protection=1` or lock, is not a province env (use `env destroy`), and a guest with the same name exists on another configured host (the moved-copy check; `--force` skips only that check). |
 
@@ -486,6 +505,8 @@ Two more tests run against real systems:
 - `bash scripts/e2e-incus.sh` drives the real binary against a real Incus server through its `local` remote, on the Incus host itself: an isolated container with `--protect`, and a `--kind vm` (a container when there is no `/dev/kvm`), both with `--ttl`, plus a plan on an untrusted host and its refusals, and (with the secrets and KVM) an untrusted VM end to end from an agent-only site config: create, isolation probes, live refusals, destroy. Without `TS_AUTHKEY` it does what needs no tailnet: the plans, `env list`/`show`/`gc` and the `--protect` refusal. With it, it runs the full create, provision and destroy cycle of both, probes the isolation from inside the env, and checks `env gc`. CI installs Incus 6.0 LTS from the Zabbly repo for it and passes the Tailscale secrets only on pushes to `main` and pull requests from this repo's own branches.
 
 CI (`.github/workflows/ci.yml`) runs all four on every push and pull request.
+
+Releasing: tag `vX.Y.Z` on `main` and push the tag. `.github/workflows/release.yml` runs `go test ./...`, then GoReleaser (`.goreleaser.yaml`) builds the binaries and publishes them, with `checksums.txt` and a changelog, as a GitHub release. `goreleaser release --snapshot --clean` builds the same archives locally, in `dist/`.
 
 Pre-baked VM images: [docs/incus.md](docs/incus.md#pre-baked-images).
 
