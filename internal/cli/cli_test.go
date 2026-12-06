@@ -30,8 +30,8 @@ const (
 	tmpl     = "local:vztmpl/debian-13-standard_13.0-1_amd64.tar.zst"
 	apiToken = "province@pve!cli=FAKE-EXAMPLE-0000-1111-222233334444"
 	token2   = "province@pve!cli2=FAKE-EXAMPLE-5555-6666-777788889999"
-	authKey  = "tskey-auth-kFAKE-EXAMPLE-0123456789"
-	apiKey   = "tskey-api-kFAKE-EXAMPLE-9876543210"
+	authKey  = "tskey-auth-test"
+	apiKey   = "tskey-api-test"
 )
 
 type world struct {

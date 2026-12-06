@@ -20,7 +20,7 @@ import (
 
 const (
 	template = "local:vztmpl/debian-13-standard_13.0-1_amd64.tar.zst"
-	authKey  = "tskey-auth-kFAKE-EXAMPLE-0123456789"
+	authKey  = "tskey-auth-test"
 	apiToken = "province@pve!cli=FAKE-EXAMPLE-0000-1111-222233334444"
 	pubKey   = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa dev@laptop"
 )
