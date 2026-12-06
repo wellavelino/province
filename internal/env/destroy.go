@@ -16,6 +16,11 @@ type DestroyResult struct {
 	Instance  string   `json:"instance,omitempty"`
 	Destroyed bool     `json:"destroyed"`
 	Warnings  []string `json:"warnings"`
+	// Timings is how long each phase that ran took, in milliseconds:
+	// logout (tailscale logout in a running guest), revoke (the tailnet
+	// node's deletion), tofu_init, tofu_destroy; total is the whole
+	// command, preflight included.
+	Timings map[string]int64 `json:"timings_ms"`
 }
 
 // Destroy removes the environment's tailnet node (best effort), its guest
@@ -28,6 +33,7 @@ func (m *Manager) Destroy(ctx context.Context, name string) (*DestroyResult, err
 // destroy is Destroy with a check. A non-nil check runs on the env's record as
 // loaded, before anything is changed; its error stops the destroy.
 func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata) error) (*DestroyResult, error) {
+	start := m.Now()
 	unlock, err := m.lock(name, false)
 	if err != nil {
 		return nil, err
@@ -63,14 +69,24 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 	if err != nil {
 		return nil, err
 	}
-	if md.Status != StatusPlanned && md.created() {
-		b := m.backendFor(h)
+	b := m.backendFor(h)
+	hasGuest := md.Status != StatusPlanned && md.created()
+	st := LiveMissing
+	if hasGuest {
 		// Before any change: tofu destroy and the logout act on whatever
 		// guest has the env's VMID (or name), so it must be the env's own.
-		st, err := verify(ctx, b, md)
-		if err != nil {
+		if st, err = verify(ctx, b, md); err != nil {
 			return nil, err
 		}
+	}
+	// Logged on failure too; the result shares the map, so it has total.
+	timings := map[string]int64{}
+	res.Timings = timings
+	defer func() {
+		timings["total"] = m.Now().Sub(start).Milliseconds()
+		m.logTimings(timings, destroyPhases)
+	}()
+	if hasGuest {
 		g, err := b.guest(md)
 		if err != nil {
 			return nil, err
@@ -82,21 +98,28 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 		case st != "running":
 			m.logf("info: %s is %s; skipping tailscale logout", name, st)
 		default:
-			switch timedOut, err := m.boundedExec(ctx, g, "tailscale", "logout"); {
+			var timedOut bool
+			err := m.timed(timings, "logout", func() (err error) {
+				timedOut, err = m.boundedExec(ctx, g, "tailscale", "logout")
+				return err
+			})
+			switch {
 			case timedOut:
 				warn("%s: guest logout timed out after %s; node will be removed through the API if TS_API_KEY is set", name, guestExecTimeout)
 			case err != nil:
 				warn("tailscale logout in %s failed: %v", name, err)
 			}
 		}
+		revoke := m.Now()
 		m.revokeNode(ctx, md, warn)
+		timings["revoke"] = m.Now().Sub(revoke).Milliseconds()
 	}
 
 	dir := m.dir(name)
-	if err := tf.Init(ctx, dir); err != nil {
+	if err := m.timed(timings, "tofu_init", func() error { return tf.Init(ctx, dir) }); err != nil {
 		return nil, fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name)
 	}
-	if err := tf.Destroy(ctx, dir); err != nil {
+	if err := m.timed(timings, "tofu_destroy", func() error { return tf.Destroy(ctx, dir) }); err != nil {
 		return nil, fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name)
 	}
 	if err := os.RemoveAll(dir); err != nil {

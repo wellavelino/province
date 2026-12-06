@@ -69,8 +69,11 @@ type CreateResult struct {
 	Timings map[string]int64 `json:"timings_ms"`
 }
 
-// phases is the order timings are logged in.
-var phases = []string{"tofu_init", "tofu_plan", "tofu_apply", "prepare", "bootstrap", "funnel", "recipe", "total"}
+// createPhases and destroyPhases are the orders timings are logged in.
+var (
+	createPhases  = []string{"tofu_init", "tofu_plan", "tofu_apply", "prepare", "bootstrap", "funnel", "recipe", "total"}
+	destroyPhases = []string{"logout", "revoke", "tofu_init", "tofu_destroy", "total"}
+)
 
 // timed runs fn and records how long it took as phase in t.
 func (m *Manager) timed(t map[string]int64, phase string, fn func() error) error {
@@ -80,10 +83,10 @@ func (m *Manager) timed(t map[string]int64, phase string, fn func() error) error
 	return err
 }
 
-// logTimings logs the phases in t on one line, in phase order.
-func (m *Manager) logTimings(t map[string]int64) {
+// logTimings logs the phases in t on one line, in the order given.
+func (m *Manager) logTimings(t map[string]int64, order []string) {
 	var parts []string
-	for _, p := range phases {
+	for _, p := range order {
 		if ms, ok := t[p]; ok {
 			parts = append(parts, fmt.Sprintf("%s %s", p, time.Duration(ms)*time.Millisecond))
 		}
@@ -144,7 +147,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	timings := map[string]int64{}
 	defer func() {
 		timings["total"] = m.Now().Sub(start).Milliseconds()
-		m.logTimings(timings)
+		m.logTimings(timings, createPhases)
 	}()
 	res := &CreateResult{Timings: timings, Name: o.Name, Host: host.Name, Backend: host.BackendName(), Kind: md.Kind, Dir: dir, VMID: p.VMID, Recipe: recipe,
 		ExposePort: md.ExposePort, Warnings: append([]string{}, p.Warnings...)}
