@@ -62,9 +62,12 @@ type CreateResult struct {
 	Plan        string   `json:"plan,omitempty"`
 	Dir         string   `json:"state_dir"`
 	Warnings    []string `json:"warnings"`
+	// Image is the auto-baked image the env is created from (bake: auto).
+	Image *ImageResult `json:"image,omitempty"`
 	// Timings is how long each phase that ran took, in milliseconds:
 	// tofu_init, tofu_plan (plan only), tofu_apply, prepare (VM agent
-	// wait on Incus; keyctl/tun and reboot on Proxmox), bootstrap, funnel,
+	// wait on Incus; keyctl/tun and reboot on Proxmox), bake (bake: auto:
+	// finding or baking the image), bootstrap, funnel,
 	// recipe; total is the whole command, preflight and record writes
 	// included.
 	Timings map[string]int64 `json:"timings_ms"`
@@ -72,7 +75,7 @@ type CreateResult struct {
 
 // createPhases and destroyPhases are the orders timings are logged in.
 var (
-	createPhases  = []string{"tofu_init", "tofu_plan", "tofu_apply", "prepare", "bootstrap", "funnel", "recipe", "total"}
+	createPhases  = []string{"bake", "tofu_init", "tofu_plan", "tofu_apply", "prepare", "bootstrap", "funnel", "recipe", "total"}
 	destroyPhases = []string{"logout", "revoke", "tofu_init", "tofu_destroy", "total"}
 )
 
@@ -154,6 +157,9 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	res := &CreateResult{Timings: timings, Name: o.Name, Host: host.Name, Backend: host.BackendName(), Kind: md.Kind, Dir: dir, VMID: p.VMID, Recipe: recipe,
 		ExposePort: md.ExposePort, Warnings: append([]string{}, p.Warnings...)}
 
+	if res.Image, err = m.imageStatus(ctx, host, md, recipe, o.Apply, timings); err != nil {
+		return nil, err
+	}
 	if err := m.timed(timings, "tofu_init", func() error { return tf.Init(ctx, dir) }); err != nil {
 		return nil, err
 	}
@@ -246,6 +252,12 @@ func (m *Manager) resolve(o CreateOpts) (*Metadata, config.Host, *Recipe, error)
 	}
 	if err := m.untrustedRules(&o, md, host); err != nil {
 		return nil, config.Host{}, nil, err
+	}
+	if md.Status == StatusPlanned {
+		// Fixed once the guest exists: a new image would replace it.
+		if md.Image, err = m.autoImage(host, md, recipe); err != nil {
+			return nil, config.Host{}, nil, err
+		}
 	}
 	md.lifetime(o, m.Now())
 	md.Isolated = host.Isolated

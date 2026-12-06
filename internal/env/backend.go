@@ -387,8 +387,12 @@ func (b incusBackend) planIsolated(ctx context.Context, c incus.Client, md *Meta
 // mainTF carries nesting and /dev/net/tun itself, so prepare has nothing
 // to set. A VM gets neither: it has its own kernel.
 func (b incusBackend) mainTF(md *Metadata, _ []string, p planned) ([]byte, error) {
+	image := b.h.Image
+	if md.Image != "" {
+		image = md.Image // bake: auto
+	}
 	return tfgen.GenerateIncus(tfgen.Incus{
-		Name: md.Name, Remote: b.h.Remote, Project: b.h.Project, Image: b.h.Image,
+		Name: md.Name, Remote: b.h.Remote, Project: b.h.Project, Image: image,
 		Pool: b.h.StoragePool, Network: b.h.Network, CPU: md.CPU, RAM: md.RAM, Disk: md.Disk,
 		VM: md.vm(), Docker: md.Docker, TunDevice: !md.vm() && md.Tun == config.TunDevice,
 		Isolated: md.Isolated, Gateways: p.Gateways, FreePageReporting: md.FreePageReporting,

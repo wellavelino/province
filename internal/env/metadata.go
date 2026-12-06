@@ -78,6 +78,10 @@ type Metadata struct {
 	// tailscale.tag), set while planned and kept once applied. Empty in
 	// records from before per-host tags: the site's tag.
 	Tag string `json:"tailscale_tag,omitempty"`
+	// Image is the auto-baked image (bake: auto) the env's guest is
+	// created from, instead of its host's image:; set while planned and
+	// kept once applied, so a later re-apply never replaces the guest.
+	Image string `json:"image,omitempty"`
 	// FreePageReporting: the env's host had free_page_reporting: true
 	// while the env was planned; kept once applied, so turning the host
 	// setting on or off never changes a running VM's QEMU config.
