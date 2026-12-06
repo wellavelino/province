@@ -112,6 +112,10 @@ type Host struct {
 	// sets raw.qemu.conf, which a restricted project refuses unless it
 	// sets restricted.virtual-machines.lowlevel=allow.
 	FreePageReporting bool `yaml:"free_page_reporting"`
+	// Bake: auto makes env create use an image baked for the env's recipe
+	// (its packages and tools on top of image:), baking it the first time
+	// a recipe's content is seen. Incus hosts only; VMs only.
+	Bake string `yaml:"bake"`
 
 	// Isolated: envs on this host reach the internet but not the LAN
 	// (private and link-local ranges, the host included) or the tailnet
@@ -187,6 +191,13 @@ func (h Host) BackendName() string {
 	}
 	return h.Backend
 }
+
+// BakeAuto is the only value of a host's bake: setting.
+const BakeAuto = "auto"
+
+// AutoBake reports whether env create bakes and uses an image per recipe
+// on h (bake: auto).
+func (h Host) AutoBake() bool { return h.Bake == BakeAuto }
 
 // IsIncus reports whether h is an Incus host.
 func (h Host) IsIncus() bool { return h.Backend == BackendIncus }

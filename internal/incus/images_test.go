@@ -1,0 +1,58 @@
+package incus
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/wellavelino/province/internal/run/runtest"
+)
+
+func TestImagesParsesAliases(t *testing.T) {
+	f := &runtest.Fake{T: t}
+	f.On([]string{"incus", "query", "box:/1.0/images?project=dev&recursion=1"}, runtest.Response{Stdout: `[
+{"fingerprint":"aaa","size":10,"created_at":"2026-12-01T10:00:00Z","aliases":[{"name":"province/auto/web-0123456789ab"}]},
+{"fingerprint":"bbb","size":20,"created_at":"2026-12-02T10:00:00.5Z","aliases":[]}]`})
+	got, err := (&CLI{Runner: f, Remote: "box", Project: "dev"}).Images(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Fingerprint != "aaa" || !slices.Equal(got[0].Aliases, []string{"province/auto/web-0123456789ab"}) ||
+		got[0].Size != 10 || got[0].CreatedAt.Day() != 1 || got[1].Aliases != nil || got[1].CreatedAt.Day() != 2 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestImageStoreArgv(t *testing.T) {
+	f := &runtest.Fake{T: t}
+	f.On([]string{"incus"}, runtest.Response{})
+	c := &CLI{Runner: f, Remote: "box", Project: "dev"}
+	ctx := context.Background()
+	for _, err := range []error{
+		c.LaunchVM(ctx, "images:debian/13", "province-bake-x", 4),
+		c.Stop(ctx, "province-bake-x"),
+		c.Publish(ctx, "province-bake-x", "province/auto/web-0123456789ab"),
+		c.DeleteInstance(ctx, "province-bake-x"),
+		c.DeleteImage(ctx, "aaa"),
+		c.DeleteAlias(ctx, "province/auto/web-0123456789ab"),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{
+		"incus --project dev launch images:debian/13 box:province-bake-x --vm -c limits.cpu=2 -c limits.memory=2GiB -d root,size=4GiB -q",
+		"incus --project dev stop box:province-bake-x",
+		"incus --project dev publish box:province-bake-x box: --alias province/auto/web-0123456789ab -q",
+		"incus --project dev delete --force box:province-bake-x",
+		"incus --project dev image delete box:aaa",
+		"incus --project dev image alias delete box:province/auto/web-0123456789ab",
+	}
+	var got []string
+	for _, c := range f.Calls() {
+		got = append(got, c.String())
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("argv:\n%s\nwant:\n%s", got, want)
+	}
+}
