@@ -3,7 +3,6 @@
 package scripts
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -60,18 +59,20 @@ recipes:
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command("bash", "incus-bake-image.sh", "--print-payload", "--recipe", "web", "--config", site)
-	cmd.Env = append(os.Environ(), "PROVINCE="+bin)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("print payload: %v\n%s", err, stderr.String())
+	// A hook and its input, as the owner's would be: the hook runs after
+	// the recipe (go is on the user's shims), from the tmpfs directory.
+	hook := filepath.Join(tmp, "warm.sh")
+	lock := filepath.Join(tmp, "go.sum")
+	if err := os.WriteFile(hook, []byte(`home=$(getent passwd "$P_USER" | cut -d: -f6)
+test "$PWD" = /run/province-bake
+stat -c '%a %U' script go.sum >/root/hook-files
+sudo -u "$P_USER" -H env PATH="$home/.local/share/mise/shims:$PATH" go version >"$home/warm-ok"
+cat go.sum >>"$home/warm-ok"
+`), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	_, phase, ok := strings.Cut(string(out), "# province bake: recipe\n")
-	phase, _, ok2 := strings.Cut(phase, "# province bake: seal\n")
-	if !ok || !ok2 {
-		t.Fatalf("no recipe phase in the payload:\n%s", out)
+	if err := os.WriteFile(lock, []byte("example.com/m v1.0.0 h1:x\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	name := fmt.Sprintf("province-bake-test-%d", os.Getpid())
@@ -102,7 +103,38 @@ apt-get update -q
 apt-get install -y -q curl ca-certificates sudo openssh-server
 ! id -u dev 2>/dev/null
 `)
-	t.Logf("bake recipe phase:\n%s", must("bake recipe phase", phase))
+	// The real bake script, with an incus that runs the recipe phase, the
+	// file copies and the script phase in the container. The install phase
+	// (done above by hand: it needs systemd) and the seal are skipped, and
+	// nothing is published.
+	stubs := t.TempDir()
+	incus := `#!/usr/bin/env bash
+case "$1" in
+exec)
+  while [ "$1" != -- ]; do shift; done
+  shift
+  case "$1" in
+  sh) exec docker exec -i "$C" "$@" ;;
+  bash)
+    payload=$(cat)
+    case "$payload" in
+    "# province bake: recipe"* | "# province bake: script"*) printf '%s\n' "$payload" | docker exec -i "$C" bash -s ;;
+    esac ;;
+  esac ;;
+info) exit 1 ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(stubs, "incus"), []byte(incus), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "incus-bake-image.sh", "--recipe", "web", "--config", site, "--script", hook, "--input", lock)
+	cmd.Env = append(os.Environ(), "PROVINCE="+bin, "C="+name, "PATH="+stubs+":"+os.Getenv("PATH"))
+	bake, err := cmd.CombinedOutput()
+	t.Logf("bake:\n%s", bake)
+	if err != nil {
+		t.Fatalf("bake: %v", err)
+	}
 
 	baked := []struct{ what, script, want string }{
 		{"user created bare: no key", `test ! -e /home/dev/.ssh/authorized_keys && echo none`, "none"},
@@ -110,6 +142,9 @@ apt-get install -y -q curl ca-certificates sudo openssh-server
 		{"no dotfiles baked", `test ! -e /home/dev/.dotfiles && echo none`, "none"},
 		{"no run command baked", `test ! -e /root/recipe-ran && echo none`, "none"},
 		{"package baked", `dpkg-query -W -f='${Status}' jq`, "install ok installed"},
+		{"hook files copied root-only", `cat /root/hook-files`, "600 root\n600 root"},
+		{"hook ran after the recipe, with its input", `cat /home/dev/warm-ok`, "go1.24"},
+		{"hook saw its input", `cat /home/dev/warm-ok`, "example.com/m v1.0.0 h1:x"},
 	}
 	for _, c := range baked {
 		if out, err := sh("set -euo pipefail\n" + c.script + "\n"); err != nil || !strings.Contains(out, c.want) {
