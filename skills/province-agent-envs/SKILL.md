@@ -34,7 +34,15 @@ Read the JSON on stdout:
 
 ## Work
 
-Every VM has a new host key, so accept it on first contact (`accept-new`). The host's recipe installs `rsync` in the VM. Copy code in from the host, and exclude dependencies, git internals and secrets:
+Every VM has a new host key, so accept it on first contact (`accept-new`). Probe first:
+
+```
+timeout 30 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new dev@task-<id> true; echo "exit $?"
+```
+
+If it hangs (exit 124) or prints a `login.tailscale.com` URL, the tailnet's SSH rule is in `check` mode, which needs a browser login you cannot give. Stop: destroy the env and tell the owner the tailnet policy needs an `accept` SSH rule for the agent tag (see `docs/incus.md`, [Agent host](../../docs/incus.md#agent-host)).
+
+The host's recipe installs `rsync` in the VM. Copy code in from the host, and exclude dependencies, git internals and secrets:
 
 ```
 rsync -a -e 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new' \

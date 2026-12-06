@@ -5,7 +5,7 @@ description: Create, list, show, provision, destroy and move dev environments on
 
 # province
 
-`province` creates LXC environments on Proxmox VE or Incus hosts (OpenTofu + bootstrap + Tailscale), sets them up with recipes from the site config, and moves existing guests between Proxmox hosts.
+`province` creates environments on Proxmox VE or Incus hosts (LXC containers on both, VMs on Incus) (OpenTofu + bootstrap + Tailscale), sets them up with recipes from the site config, and moves existing guests between Proxmox hosts.
 
 ## Rules
 

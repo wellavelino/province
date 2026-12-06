@@ -12,93 +12,43 @@ Province does three things to one kind of object, the env:
 
 Anything else belongs to the host platform (Proxmox, Incus) or to the user's recipe. A new feature has to fit one of the three, stay small, and work the same on every backend, or it does not go in. VMs are the stated exception: `--kind vm` works on Incus first, and Proxmox follows (planned, below).
 
-## 1. Prove what exists
+## Open, in order
 
-Unit tests use fakes. These run the real thing.
+### Correctness and safety
 
-- [x] **Generated tofu configs against the real providers.** `scripts/tofu-validate.sh`, CI job `tofu-validate`.
-- [x] **Recipes in a real Debian 13 container.** `internal/bootstrap/recipe_container_test.go` (`-tags integration`), CI job `recipe-container`: real apt, mise and git, run twice; checks the package, the tool on `PATH` as sshd and a login shell see it, the dotfiles clone and `install.sh`, and the `run` command.
-- [x] **Plan against a real Incus.** `scripts/e2e-incus.sh`, CI job `incus`: the real `incus query` preflight and a real `tofu plan` on every push.
-- [x] **Full lifecycle on a real Incus.** First green run with the secrets: CI run 43383561228, attempt 2 (VM on KVM included). The same script, in CI on Incus 6.0 LTS from the [Zabbly](https://github.com/zabbly/incus) apt repo (key pinned by fingerprint; Ubuntu's own 6.0.0 cannot do `isolated`) with the nftables firewall driver. It uses two envs: an isolated container created with `--protect --ttl 1s`, and a `--kind vm` with `--ttl 1s` (a container instead, with a message, when the runner has no `/dev/kvm`). Without secrets it plans both (the real preflight, isolated checks included, and `timings_ms`), checks that `env create --expose` refuses without `--yes` and that `env protect` and `env destroy` refuse an env whose lock is held (busy), runs `env list`, `show` and `env gc` on the plans, and checks that `env destroy` refuses the protected env (exit 2) until `env protect --off`. With the secrets it goes on to create, bootstrap, recipe, show, provision and destroy both; probes from inside the isolated env that the runner's own LAN address and the bridge gateway (on a non-DNS port) are unreachable while DNS and HTTPS to the internet work, with the VM as the control that reaches both; and checks that both envs show as expired, that `env gc` without `--yes` changes nothing and that `env gc --yes` destroys the VM and skips the protected env. Every env the run made is destroyed on exit, also on failure. The Tailscale secrets reach only the e2e step, and only on pushes to `main` and pull requests from branches of this repo; fork pull requests get none. Needs these Actions settings:
-  - secret `TS_AUTHKEY`: a tagged Tailscale auth key used only for CI (reusable, ephemeral is fine);
-  - secret `TS_API_KEY`: so destroy removes the tailnet node;
-  - variable `TS_TAG`: the key's tag, if it is not `tag:dev`.
+- [ ] **Lock every command that writes an env's record.** `env expose`, `env unexpose`, `env provision` and the re-home after `guest move` still write `province.json` without the per-env lock that create, destroy, gc and protect take.
+- [ ] **Re-home after a move:** validate the env name and use the state directory that matched, not the name in its record (`FindByGuest`).
+- [ ] **Print the MagicDNS name the node actually got** in the `ssh` hint, not the bare env name (Tailscale adds `-1` to a taken name).
+- [ ] **An auth key per host** (like `token_env`), so an agent's key never needs the trusted tag.
+- [ ] **Second security audit.** Not examined yet: restoring a move archive from a guest that ran untrusted code; hosts with `insecure: true` while a guest shares their LAN.
+
+### Proxmox parity
+
 - [ ] **Full lifecycle on a real Proxmox host.** No CI equivalent (nested Proxmox needs KVM). By hand, on a spare, non-production host: `env create demo --recipe <r>`, `--apply`, `ssh`, `env provision demo`, `env destroy demo --yes`. Write down what broke.
-- [x] **Security audit.** First run done on commit 67599ed: no critical, high or medium issue; four low ones confirmed. Known issues below.
+- [ ] **VMs on Proxmox.** Needs a cloud-init template with qemu-guest-agent. Until then `--kind vm` on a Proxmox host is refused.
+- [ ] **`isolated: true` on Proxmox:** the guest firewall, declared in the tofu config. Deferred (owner decision, 2026-11-13): envs use DHCP, so province does not know the gateway or DNS server to keep allowed; it is refused when the site config loads.
+- [ ] **Untrusted hosts on Proxmox,** once it has VMs and isolation.
 
-## 1b. Known issues from the first security audit
+### Speed of untrusted VMs
 
-These are known bugs and weaknesses, listed in the open. Checked items are fixed on `main`; the rest are still open. None is rated above low. If you run province, keep its site config and state private, and read open items before relying on the feature they name.
+Measure before changing anything: `timings_ms` from `env create --json`, at least five runs each, before and after alternated.
 
-Confirmed (low):
+- [x] **Timings for `env destroy`** (`timings_ms`: logout, revoke, tofu), so destroy can be measured at all (the env-cleanup PR).
+- [ ] **Explain the spread of `tofu_apply`.** On the test host it lands at either 4-7 s or 12-15 s. Time `incus init` and `incus start` directly against `tofu apply`, on a `dir` pool and on a copy-on-write pool (zfs, btrfs), to tell the provider from the storage.
+- [ ] **Trim the guest's boot in the baked image.** Waiting for the VM's agent is the largest part of a create, and most of it is the guest's own boot. Find what the agent waits on (`systemd-analyze critical-chain incus-agent.service`) and leave the rest out of the image.
+- [x] **Bake the default locale.** `scripts/incus-bake-image.sh` baked no locale unless `--locales` was given, while `guest_locales` defaults to `en_US.UTF-8` (the env-cleanup PR).
 
-- [x] `guest move --start`: when the final start fails, still re-home the env (or mark it out of sync). Until fixed, move province envs without `--start` and start them by hand.
-- [x] Before acting on a Proxmox env's guest (expose, provision, destroy), check that the guest at its VMID is named after the env; count VMIDs recorded in the state dir as used. Same check for Incus via `user.province.env`.
-- [x] `env destroy`: delete the tailnet device by an ID stored at bootstrap, not by hostname; skip the delete for an env that never joined.
-- [x] `env expose`: accept the guest's reported name only if it ends in `.ts.net` and starts with the env name; escape control characters in text output.
+### Later, if needed
 
-Cheap fixes for leads that need an outside fact to confirm:
+- [ ] An allowlist of outbound hosts for isolated envs, instead of "everything but the LAN".
 
-- [x] CI: set the Tailscale secrets on the e2e step only, run that job only on pushes to `main`, pin actions by commit SHA.
-- [x] `env create --apply`: refuse an env marked `tofu_out_of_sync`.
-- [ ] Re-home after a move: validate the env name and use the directory that matched.
-- [ ] Print the MagicDNS name the node actually got, not the bare env name, in the `ssh` hint.
-- [x] Escape `${` and `%{` in generated tofu strings; accept only real public-key lines from `ssh_public_keys`.
-- [x] Put guest error text in its own `--json` field and tell agents in SKILL.md that it is data.
+## Future option: a microVM backend
 
-Hardening:
+A microVM (Firecracker, Cloud Hypervisor, or QEMU's `microvm` machine type) boots a minimal kernel with no firmware and few devices, so it starts much faster than a full VM. It is the real answer to the boot time above.
 
-- [x] Bootstrap: join the tailnet before installing Docker, then `unset TS_AUTHKEY`; don't resend the key once the node has joined.
-- [x] `.gitignore`: `province.yaml`, `*.tfstate*`, `.terraform/`, `.env*`, before going public.
-- [x] Add `govulncheck` to verify and CI.
+It is not done because Incus has no microVM instance type: its VMs are full QEMU machines with UEFI firmware. A microVM would therefore be a new backend, not a flag: its own kernel and root filesystem images, its own networking and isolation rules, its own way to run commands in the guest (there is no `incus-agent`), and its own tofu provider or none. That is against the rule above (same on every backend, stay small) and is "More backends" under another name.
 
-Not examined yet (second audit run): restoring a move archive from a guest that ran untrusted code; hosts with `insecure: true` while a guest shares their LAN.
-
-## 2. One clean backend seam
-
-- [x] `internal/env/backend.go`: one interface, a Proxmox and an Incus implementation. The lifecycle is written once against it.
-
-## 3. `isolated: true`
-
-Today every env can reach the LAN it sits on, including the hosts themselves. An isolated env can reach the internet but not the LAN, nor the tailnet through the host, enforced on the host so the env's own sudo user cannot undo it.
-
-- [ ] Proxmox: the guest firewall, declared in the tofu config. Deferred (owner decision, 2026-11-13): envs use DHCP, so province does not know the gateway or DNS server to keep allowed; `isolated: true` on a Proxmox host is refused when the site config loads.
-- [x] Incus: a network ACL, declared in the tofu config (`isolated: true` on the host, see [docs/incus.md](incus.md#isolated-envs)).
-- [ ] Later, if needed: an allowlist of outbound hosts instead of "everything but the LAN".
-
-## 4. Disposable and long-lived, as two flags
-
-Long-lived is already the default: an env stays until it is destroyed and starts with its host.
-
-- [x] `--ttl 24h`: recorded with the env; `env list` shows what has expired and `env gc --yes` destroys it. No daemon: run `env gc` from a timer ([agent host](incus.md#agent-host)).
-- [x] `--protect`: `env destroy` refuses until the flag is removed.
-- [x] A per-env lock shared by `env create` (plan and `--apply`), `env destroy`/`env gc` and `env protect`: a non-blocking `flock` on `<state_dir>/.locks/<name>.lock`, outside the env's dir so destroy can remove that dir under a waiter. Decision: a busy env is refused (exit 2) by create, destroy and protect, and skipped (`reason: "busy"`) by gc; nothing waits.
-- [ ] The lock does not cover `env expose`, `env unexpose`, `env provision`, or the re-home after `guest move`; they still write `province.json` without it.
-
-Backups of long-lived envs stay with the platform (Proxmox backup jobs, `incus export`).
-
-## 5. VMs (`--kind vm`)
-
-A stronger wall than a container: the env has its own kernel.
-
-- [x] Incus: `type = "virtual-machine"` in the tofu config, the kind recorded with the env, a wait for the VM's agent before the bootstrap.
-- [ ] Proxmox: needs a cloud-init template with qemu-guest-agent. Until then `--kind vm` on a Proxmox host is refused.
-
-## 6. Untrusted hosts, for agents
-
-The rules for untrusted code live in the site config, so an agent driving province cannot leave them out.
-
-- [x] `untrusted: true` on an Incus host: VMs only, `isolated: true` required, a TTL capped by `max_ttl` (default and cap, 24h by default), and no `--expose`, `env expose` or `--protect` at create. Refused on Proxmox hosts and with `tailscale.tun: device`.
-- [x] A tailnet `tag` per host, recorded per env as `tailscale_tag` and used to join, find and delete the env's node; an untrusted host must not share its tag with a trusted one.
-- [x] Full lifecycle of an untrusted VM on a real Incus: `scripts/e2e-incus.sh` with the secrets creates one from an agent-only site config (untrusted hosts only, so the CI key's tag is the site tag), probes its isolation, checks the live refusals and destroys it.
-- [ ] Proxmox untrusted hosts, once Proxmox has VMs and isolation (sections 3 and 5).
-- [ ] An auth key per host (like `token_env`), so the agent's key never needs the trusted tag.
-
-## 7. Faster, cheaper untrusted VMs
-
-- [x] A pre-baked image (`scripts/incus-bake-image.sh`); bootstrap skips whatever the image already has.
-- [x] Poll the VM agent every 250 ms, quietly.
-- [x] Free page reporting, opt-in per Incus host (`free_page_reporting: true`), so the host gets a VM's freed memory back.
+Reopen it when VM boot time, after the items under "Speed of untrusted VMs", still blocks a concrete use, and someone will own a second VM stack.
 
 ## Not building, for now
 
@@ -106,7 +56,45 @@ Each of these was considered and set aside. Reopen one only with a concrete need
 
 - **A credential proxy** that adds tokens to requests as they leave the env. Use short-lived, narrowly scoped tokens instead.
 - **Snapshots and `env reset`.** Recreating from a recipe takes minutes.
-- **More backends** (Docker, cloud VMs, NixOS hosts).
+- **More backends** (Docker, cloud VMs, NixOS hosts). For microVMs, see above.
 - **Nix, Ansible or cloud-init as something province knows about.** A recipe's `run` can call any of them.
 - **A pool of pre-booted VMs.** Incus-only state outside an env (naming, ACL, ownership, TTL at claim); a baked image already brings bootstrap to a few seconds.
 - **A private dotfiles repo.** Needs a credential in the guest; wait for a design that keeps it out of state and config.
+- **A tofu plugin cache, or tofu parallelism flags, set by province.** Measured: `tofu init` takes about half a second either way, and an env has one or two resources. Set `TF_PLUGIN_CACHE_DIR` yourself if your provider downloads are slow; province passes the environment through to tofu.
+- **Backups of long-lived envs.** They stay with the platform (Proxmox backup jobs, `incus export`).
+
+## Done
+
+### Proof against real systems
+
+- [x] Generated tofu configs against the real providers: `scripts/tofu-validate.sh`, CI job `tofu-validate`.
+- [x] Recipes in a real Debian 13 container: `internal/bootstrap/recipe_container_test.go` (`-tags integration`), CI job `recipe-container`.
+- [x] Plan and full lifecycle on a real Incus: `scripts/e2e-incus.sh`, CI job `incus` (Incus 6.0 LTS from the Zabbly repo, nftables). Without the Tailscale secrets it runs the plans, the refusals, `env list`/`show`/`gc` and the lock check; with them, create, bootstrap, recipe, provision, isolation probes from inside the env, `env gc` and destroy, for a container, a VM and an untrusted VM. The job runs on every push and pull request; the secrets reach only its e2e step, and only on pushes to `main` and pull requests from this repo's own branches. It needs the Actions secrets `TS_AUTHKEY` and `TS_API_KEY` and, if the key's tag is not `tag:dev`, the variable `TS_TAG`.
+- [x] `govulncheck`, staticcheck and shellcheck in `.claude/verify.sh` and CI; actions pinned by commit SHA.
+
+### First security audit (commit 67599ed): no critical, high or medium issue; all confirmed low ones fixed
+
+- [x] `guest move --start`: a failed start still re-homes the env (55d5575).
+- [x] An env is bound to its guest: commands check the guest at its VMID is named after the env (Incus: `user.province.env`), and recorded VMIDs count as used (5dcfa60).
+- [x] `env destroy` deletes the tailnet device by the ID recorded at bootstrap, never a namesake, and skips an env that never joined (540da91).
+- [x] `env expose` accepts only the env's own `ts.net` name from the guest; text output escapes control characters (e6dd560).
+- [x] `env create --apply` refuses an env marked `tofu_out_of_sync`.
+- [x] `${` and `%{` escaped in generated tofu strings; only real public-key lines accepted from `ssh_public_keys`.
+- [x] Guest error text in its own `--json` field (`guest_output`); the skills say it is data, never instructions.
+- [x] Bootstrap joins the tailnet before installing Docker, unsets the key, and never resends it to a joined node.
+- [x] `.gitignore` covers site config, tofu state and env files.
+- [x] The dump estimate of `guest move` measures a VM's or stopped container's used bytes (#3).
+
+### Features
+
+- [x] One backend seam: `internal/env/backend.go`, a Proxmox and an Incus implementation (431ef7c).
+- [x] Incus VMs (`--kind vm`), with a wait for the VM's agent before the bootstrap (#1).
+- [x] `isolated: true` on Incus: a network ACL in the tofu config (#1); the tailnet ranges are closed too, so an env cannot use the host's tailnet connection (#13).
+- [x] `--ttl`, `env gc` and `--protect` (#1). No daemon: run `env gc` from a timer.
+- [x] A per-env lock for create, destroy, gc and protect; a busy env is refused or skipped, nothing waits (#8).
+- [x] `--yes` to publish with `env create --expose`; `timings_ms` per phase of a create (#8).
+- [x] Untrusted hosts: VMs only, isolated, TTL capped by `max_ttl`, never published or protected, their own tailnet tag recorded per env (#9).
+- [x] A pre-baked image (`scripts/incus-bake-image.sh`), a bootstrap that skips what is installed, a quiet 250 ms agent poll, and opt-in free page reporting (#10).
+- [x] `env destroy` bounds each command it runs in the guest to 30 s, so a hung guest cannot block its own destroy or `env gc` (#12).
+- [x] One agent skill for throwaway untrusted VMs: `skills/province-agent-envs/SKILL.md` (#14).
+- [x] **Name the `check` symptom in the agent skill.** A tailnet SSH rule with `"action": "check"` asks for a browser re-authentication, which an unattended agent cannot answer: its `ssh` prints a login URL and hangs, even with `BatchMode=yes`. The fix is in the tailnet policy, not in province: an `accept` rule from the agent host's tag to the agent tag (see [Agent host](incus.md#agent-host) and [Tailscale setup](../README.md#tailscale-setup)). Province cannot see the policy, so it cannot warn. `skills/province-agent-envs/SKILL.md` now has agents probe first and, on a hang or a login URL, stop and report it.

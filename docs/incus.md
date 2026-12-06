@@ -73,7 +73,6 @@ Before tofu runs, province checks that the remote answers and has the storage po
 | `tailscale.tun: device` | Containers: passes `/dev/net/tun` through as a `unix-char` device. VMs: refused (exit 2) |
 | `--kind vm` | Yes: see [VMs](#vms) |
 | `guest move`, `guest prune` | No: refused with exit 2. They move guests between Proxmox hosts only. |
-
 | `isolated: true` | Yes: a network ACL on eth0 (see [Isolated envs](#isolated-envs)) |
 | `untrusted: true` | Yes, Incus only: see [Untrusted hosts](#untrusted-hosts) |
 
@@ -202,7 +201,7 @@ loginctl enable-linger "$USER"   # run user timers without a login session
 
 ## Pre-baked images
 
-Most of a VM's bootstrap installs the same packages every time: base packages, Tailscale and, with `--docker`, Docker. A pre-baked image already has them, and bootstrap skips whatever is installed; on a nested-KVM test host it took bootstrap from about 18 s to under 5 s. Bake one per kind: an image made from a VM serves VMs only. The image's disk is its size (`--disk`, 4 GiB by default): an env from it needs at least that much `--disk`, and Incus refuses a smaller one.
+Most of a VM's bootstrap installs the same packages every time: base packages, Tailscale and, with `--docker`, Docker. A pre-baked image already has them, and bootstrap skips whatever is installed, so it has much less to do. Bake one per kind: an image made from a VM serves VMs only. The image's disk is its size (`--disk`, 4 GiB by default): an env from it needs at least that much `--disk`, and Incus refuses a smaller one.
 
 ```sh
 # on a machine with the incus CLI and the province repo; --remote is the host's remote
@@ -224,7 +223,7 @@ What the script does, so you can do it by hand without the repo:
 3. Seal it: stop `tailscaled` and empty `/var/lib/tailscale`, `apt-get clean`, remove `/var/lib/apt/lists/*` and `/etc/ssh/ssh_host_*`, empty `/etc/machine-id`, vacuum the journal, `fstrim -a`. Each clone then gets its own machine-id (and so its own DHCP identity), SSH host keys and Tailscale node.
 4. `incus stop`, `incus publish box:province-bake box: --alias province/debian-13 --reuse`, `incus delete box:province-bake`.
 
-Tailscale in the image uses userspace networking, the only mode province allows in a VM. With `--docker`, Docker is in the image but disabled: an env created with `--docker` enables it, and one without does not run it. With `--locales`, bake the locales your site's `locales` lists, or bootstrap still installs them.
+Tailscale in the image uses userspace networking, the only mode province allows in a VM. With `--docker`, Docker is in the image but disabled: an env created with `--docker` enables it, and one without does not run it. With `--locales`, bake the locales your site's `guest_locales` lists, or bootstrap still installs them.
 
 The image has no apt package lists (they would be stale by the time an env uses them). Bootstrap and a recipe's `packages` run `apt-get update` themselves when they install something, but a recipe `run` step that calls `apt-get install` must run `apt-get update` first, as it should on any image.
 
