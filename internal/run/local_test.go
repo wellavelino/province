@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -129,5 +130,26 @@ func TestGuestExitErrorKeepsStderrOutOfMessage(t *testing.T) {
 	out := ee.GuestOutput()
 	if !strings.HasPrefix(out, "(25 earlier stderr lines omitted)\nline26\n") || !strings.HasSuffix(out, "line40") {
 		t.Fatalf("guest output = %q", out)
+	}
+}
+
+// Tail is shared by concurrent writers (tofu's stdout and stderr in quiet
+// mode); under -race this catches a missing lock, and the content stays
+// capped at max.
+func TestTailConcurrentWritesStayCapped(t *testing.T) {
+	tl := NewTail(64)
+	var wg sync.WaitGroup
+	for _, s := range []string{"a", "b"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 1000 {
+				tl.Write([]byte(strings.Repeat(s, 7)))
+			}
+		}()
+	}
+	wg.Wait()
+	if got := tl.String(); len(got) != 64 {
+		t.Fatalf("len = %d, want 64: %q", len(got), got)
 	}
 }

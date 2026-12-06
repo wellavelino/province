@@ -18,13 +18,13 @@ const waitDelay = 10 * time.Second
 // Local runs commands as local processes.
 type Local struct{}
 
-func (Local) command(ctx context.Context, c Cmd) (*exec.Cmd, *tail) {
+func (Local) command(ctx context.Context, c Cmd) (*exec.Cmd, *Tail) {
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
 	cmd.Dir = c.Dir
 	cmd.Env = c.Env
 	cmd.Stdin = c.Stdin
 	cmd.Stdout = c.Stdout
-	t := &tail{max: 8 << 10}
+	t := NewTail(8 << 10)
 	if c.Stderr != nil {
 		cmd.Stderr = io.MultiWriter(c.Stderr, t)
 	} else {
@@ -73,7 +73,7 @@ func (l Local) Pipe(ctx context.Context, src, dst Cmd) error {
 	return errors.Join(srcErr, dstErr)
 }
 
-func wrap(ctx context.Context, c Cmd, err error, t *tail) error {
+func wrap(ctx context.Context, c Cmd, err error, t *Tail) error {
 	if err == nil {
 		return nil
 	}
@@ -87,14 +87,18 @@ func wrap(ctx context.Context, c Cmd, err error, t *tail) error {
 	return fmt.Errorf("%s: %w", c.Name, err)
 }
 
-// tail keeps the last max bytes written to it.
-type tail struct {
+// Tail keeps the last max bytes written to it. It is safe for concurrent
+// use, so one Tail can capture both streams of a process.
+type Tail struct {
 	mu  sync.Mutex
 	max int
 	b   []byte
 }
 
-func (t *tail) Write(p []byte) (int, error) {
+// NewTail returns a Tail that keeps the last max bytes.
+func NewTail(max int) *Tail { return &Tail{max: max} }
+
+func (t *Tail) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.b = append(t.b, p...)
@@ -104,7 +108,8 @@ func (t *tail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (t *tail) String() string {
+// String returns the bytes kept.
+func (t *Tail) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return string(t.b)
