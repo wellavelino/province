@@ -124,6 +124,82 @@ Limits:
 
 Give the host a `tag` of its own when the site has other hosts (the config refuses a shared one), grant that tag nothing as a source and no `funnel` nodeAttr in the tailnet policy, and give the agent an auth key tagged with it only. Root in the guest can run `tailscale funnel` itself; only the tag's policy stops it. See [Untrusted hosts](../README.md#untrusted-hosts) for the policy snippet and the limits.
 
+## Agent host
+
+An agent host is one Incus host where AI agents each get a throwaway untrusted VM: they create one, work in it over ssh, and destroy it. The agent runs on the host, as its own user, and keeps its git and GitHub credentials there. Secrets never enter the VM, and nothing is pushed from inside it. Agents follow [skills/province-agent-envs/SKILL.md](../skills/province-agent-envs/SKILL.md).
+
+Give the agent a site config of its own with only untrusted hosts, and store it where the agent cannot write it:
+
+```yaml
+state_dir: ~/agent-state/province
+user: dev
+ssh_public_keys: [~/.ssh/id_ed25519.pub]   # plain-SSH fallback; Tailscale SSH is the default
+tailscale: { tag: "tag:agent" }
+defaults: { cpu: 2, ram: 4096, disk: 20, recipe: agent }
+
+hosts:
+  - name: agent
+    backend: incus
+    remote: local               # the host's own Incus
+    network: incusbr0           # a managed bridge, needed by isolated
+    isolated: true
+    untrusted: true
+    tag: "tag:agent"
+    max_ttl: 72h                # default and longest --ttl
+    free_page_reporting: true   # long-lived VMs give freed memory back
+
+recipes:
+  agent:
+    packages: [rsync, git]      # rsync copies code in; add the tools your tasks need
+```
+
+With one host, `env create` needs no `--host`. To cap how many VMs agents can run, set a `project` with `limits.instances`, `limits.cpu` and `limits.memory`. A restricted project then also needs the setting described in [Free page reporting](#free-page-reporting) for `free_page_reporting`.
+
+Tailnet policy: `tag:agent` gets no grants as a source and no `funnel` nodeAttr, so a VM cannot reach anything on the tailnet or publish itself (see [Untrusted hosts](../README.md#untrusted-hosts) for the snippet). The host itself is a tailnet node with its own tag, here `tag:agent-host`. It needs a grant and an `accept` SSH rule into `tag:agent`, because an unattended agent cannot answer a `check` prompt:
+
+```json
+"tagOwners": { "tag:agent": ["autogroup:admin"], "tag:agent-host": ["autogroup:admin"] },
+"grants": [ { "src": ["tag:agent-host"], "dst": ["tag:agent"], "ip": ["22"] } ],
+"ssh": [ { "action": "accept", "src": ["tag:agent-host"], "dst": ["tag:agent"], "users": ["dev"] } ]
+```
+
+The agent's `TS_AUTHKEY` is reusable, ephemeral, pre-approved and tagged `tag:agent` only (see [Tailscale setup](../README.md#tailscale-setup)). Ephemeral matters here: do not give the agent a `TS_API_KEY`, which could delete other devices. Without it, `env destroy` logs the VM out of the tailnet, so its ephemeral node goes, but still warns `NOT revoked (TS_API_KEY is not set)`: that warning is expected here. Only a VM whose logout failed stays listed offline until Tailscale removes it.
+
+A TTL only marks an env as expired. Remove expired envs with a daily systemd user timer for the agent's user. It needs no secrets. Change the paths to match your host:
+
+```ini
+# ~/.config/systemd/user/province-gc.service
+[Unit]
+Description=Destroy expired province envs
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=PROVINCE_CONFIG=/etc/province/agent.yaml
+ExecStart=/usr/local/bin/province env gc --yes --json
+```
+
+```ini
+# ~/.config/systemd/user/province-gc.timer
+[Unit]
+Description=Daily province env gc
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now province-gc.timer
+loginctl enable-linger "$USER"   # run user timers without a login session
+```
+
+`PATH` must include `tofu` and `incus`, which `env destroy` runs. `journalctl --user -u province-gc` shows each run's JSON.
+
 ## Pre-baked images
 
 Most of a VM's bootstrap installs the same packages every time: base packages, Tailscale and, with `--docker`, Docker. A pre-baked image already has them, and bootstrap skips whatever is installed; on a nested-KVM test host it took bootstrap from about 18 s to under 5 s. Bake one per kind: an image made from a VM serves VMs only. The image's disk is its size (`--disk`, 4 GiB by default): an env from it needs at least that much `--disk`, and Incus refuses a smaller one.
