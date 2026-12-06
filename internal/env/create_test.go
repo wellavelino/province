@@ -653,6 +653,9 @@ func TestCreateApplyRefusalNamesTheHostsKeyVar(t *testing.T) {
 	if r.mutations() != 0 {
 		t.Fatalf("calls made: %v", r.j.Entries())
 	}
+	if _, err := os.Stat(r.dir("demo")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused create left state: %v", err)
+	}
 	// A plan needs no key.
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "pve2"}); err != nil {
 		t.Fatalf("plan: %v", err)
