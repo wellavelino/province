@@ -78,7 +78,9 @@ for c in "$province" jq rsync ssh; do
   command -v "$c" >/dev/null || die "$c is not on PATH"
 done
 if [ "$bake" = 1 ]; then
-  [ -n "$remote" ] && [ -n "$recipe" ] && [ -n "$hook" ] || die "--bake needs --remote, --recipe and --script"
+  if [ -z "$remote" ] || [ -z "$recipe" ] || [ -z "$hook" ]; then
+    die "--bake needs --remote, --recipe and --script"
+  fi
   [ -n "$input" ] || input="$project/pnpm-lock.yaml"
 fi
 out=${out:-./measure-bake-$(date +%Y%m%d-%H%M%S)}
@@ -86,16 +88,16 @@ mkdir -p "$out"
 results="$out/results.tsv"
 printf 'run\timage\tstatus\ttotal_ms\ttofu_apply_ms\tprepare_ms\tbootstrap_ms\trecipe_ms\tinstall_ms\tinstall_exit\n' >"$results"
 
-# live holds "config name" of the env being measured, destroyed on exit.
-live=""
+# live_cfg and live are the config and name of the env being measured,
+# destroyed on exit.
+live_cfg="" live=""
 destroy() {
-  local cfg=${1%% *} name=${1#* }
-  "$province" --config "$cfg" env destroy "$name" --yes --json >"$out/$name.destroy.json" ||
-    echo "measure-bake: destroy $name failed; see $out/$name.destroy.json" >&2
+  "$province" --config "$1" env destroy "$2" --yes --json >"$out/$2.destroy.json" ||
+    echo "measure-bake: destroy $2 failed; see $out/$2.destroy.json" >&2
 }
 on_exit() {
   if [ -n "$live" ]; then
-    destroy "$live"
+    destroy "$live_cfg" "$live"
   fi
 }
 trap on_exit EXIT
@@ -114,7 +116,7 @@ measure() {
   local run=$1 image=$2 cfg=$3 flags=$4 name json target status t0 t1 rc
   name="task-m$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   json="$out/$name.create.json"
-  live="$cfg $name"
+  live_cfg=$cfg live=$name
   echo "measure-bake: run $run, $image: env create $name" >&2
   "$province" --config "$cfg" env create "$name" --apply --json --ttl "$ttl" >"$json" || true
   status=$(jq -r '.status // .code // "unknown"' "$json")
@@ -139,7 +141,7 @@ measure() {
     "$(jq -r '.timings_ms.total // "-"' "$json")" "$(jq -r '.timings_ms.tofu_apply // "-"' "$json")" \
     "$(jq -r '.timings_ms.prepare // "-"' "$json")" "$(jq -r '.timings_ms.bootstrap // "-"' "$json")" \
     "$(jq -r '.timings_ms.recipe // "-"' "$json")" "$(((t1 - t0) / 1000000))" "$rc" >>"$results"
-  destroy "$live"
+  destroy "$cfg" "$name"
   live=""
 }
 

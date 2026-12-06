@@ -263,7 +263,7 @@ recipes:
 - **Disk:** a recipe and a cache need room, so raise `--disk`. Envs from the image need at least that much `--disk`.
 - **Rebake** weekly for security updates, and when the lockfile changes. A failed bake publishes nothing and keeps the old image.
 
-The script (`--script`) is a hook you write. It is copied with each `--input` file to `/run/province-bake` (tmpfs, not the image disk) and runs there as root, with stdin closed and `P_USER` set to the site's user. Rules for it:
+The script (`--script`) is a hook you write. It is copied with each `--input` file to `/run/province-bake` (tmpfs, not the image disk) and runs there as root, with stdin closed. With `--recipe`, `P_USER` is set to the site's user, who has the recipe's tools; without it there is no user. Rules for it:
 
 - **Download only.** The builder is not isolated, and whatever the bake leaves on disk is in every env. Fetch packages (`pnpm fetch`, `go mod download`); never run project code, build scripts or package install scripts.
 - **No secrets,** as above.
