@@ -176,9 +176,12 @@ func TestCreateAuthKeyOnlyInBootstrapStdin(t *testing.T) {
 }
 
 // failedBootstrap seeds demo as a guest whose bootstrap failed.
-func failedBootstrap(t *testing.T, r *rig) {
+func failedBootstrap(t *testing.T, r *rig) { createdAs(t, r, StatusBootstrapFailed) }
+
+// createdAs seeds demo as a created guest recorded with status st.
+func createdAs(t *testing.T, r *rig, st Status) {
 	t.Helper()
-	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapFailed})
+	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: st})
 	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
 }
 
@@ -202,23 +205,27 @@ func TestCreateFreshGuestSkipsJoinedProbe(t *testing.T) {
 // A re-run on a guest that already joined the tailnet (its bootstrap
 // failed after tailscale up, say in the Docker install) does not send the
 // auth key again.
+// It holds for a guest whose apply was recorded but whose bootstrap never
+// ran (applied) as for one whose bootstrap failed.
 func TestCreateRerunOnJoinedGuestSendsNoKey(t *testing.T) {
-	r := newRig(t)
-	failedBootstrap(t, r)
-	r.hosts["pve1"].ExecOuts = map[string]string{"sh -c tailscale ip -4 2>/dev/null || true": "100.64.0.7\n"}
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
-		t.Fatal(err)
-	}
-	stdins := r.hosts["pve1"].ExecStdins()
-	// The probe gets no stdin; the bootstrap gets an empty key.
-	if len(stdins) != 2 || stdins[0] != "" || strings.Contains(stdins[1], authKey) || !strings.Contains(stdins[1], "\nTS_AUTHKEY=''\n") {
-		t.Fatalf("bootstrap stdin for a joined guest carries the auth key or no empty TS_AUTHKEY")
-	}
-	if !strings.Contains(r.log.String(), "already on the tailnet; not sending the auth key") {
-		t.Fatalf("log = %q", r.log.String())
-	}
-	if md := r.metadata(t, "demo"); md.Status != StatusBootstrapped || md.TailscaleIP != "100.64.0.7" {
-		t.Fatalf("metadata = %+v", md)
+	for _, st := range []Status{StatusApplied, StatusBootstrapFailed} {
+		r := newRig(t)
+		createdAs(t, r, st)
+		r.hosts["pve1"].ExecOuts = map[string]string{"sh -c tailscale ip -4 2>/dev/null || true": "100.64.0.7\n"}
+		if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
+			t.Fatalf("%s: %v", st, err)
+		}
+		stdins := r.hosts["pve1"].ExecStdins()
+		// The probe gets no stdin; the bootstrap gets an empty key.
+		if len(stdins) != 2 || stdins[0] != "" || strings.Contains(stdins[1], authKey) || !strings.Contains(stdins[1], "\nTS_AUTHKEY=''\n") {
+			t.Fatalf("%s: bootstrap stdin for a joined guest carries the auth key or no empty TS_AUTHKEY", st)
+		}
+		if !strings.Contains(r.log.String(), "already on the tailnet; not sending the auth key") {
+			t.Fatalf("%s: log = %q", st, r.log.String())
+		}
+		if md := r.metadata(t, "demo"); md.Status != StatusBootstrapped || md.TailscaleIP != "100.64.0.7" {
+			t.Fatalf("%s: metadata = %+v", st, md)
+		}
 	}
 }
 
