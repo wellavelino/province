@@ -98,7 +98,7 @@ func TestIncusCreateVMWaitsForTheAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := r.dir("api")
-	want := []string{"box HasStoragePool default", "tofu Init " + dir, "tofu Apply " + dir, "tofu Output " + dir,
+	want := []string{"box HasStoragePool default", "tofu Init " + dir, "tofu Apply " + dir,
 		"box Exec api true", "box Exec api true", "box Exec api true",
 		"box Exec api bash -s"}
 	if got := r.j.Entries(); !slices.Equal(got, want) {

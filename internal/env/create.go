@@ -3,6 +3,7 @@ package env
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -310,12 +311,9 @@ func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend
 	if err := m.timed(timings, "tofu_apply", func() error { return tf.Apply(ctx, dir) }); err != nil {
 		return "", fmt.Errorf("%w; fix the cause and re-run `province env create %s --apply`", err, md.Name)
 	}
-	out, err := tf.Output(ctx, dir)
-	if err != nil {
+	outputs := func() (map[string]json.RawMessage, error) { return tf.Output(ctx, dir) }
+	if err := b.adopt(outputs, md); err != nil {
 		return "", err
-	}
-	if err := b.adopt(out, md); err != nil {
-		return "", fmt.Errorf("tofu output in %s has %w", dir, err)
 	}
 	md.Status, md.TailscaleIP, md.TailscaleDeviceID = StatusApplied, "", ""
 	if err := m.writeMetadata(dir, md); err != nil {

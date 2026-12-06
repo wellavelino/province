@@ -2,6 +2,7 @@ package env
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -571,5 +572,15 @@ func TestCreateReportsPhaseTimings(t *testing.T) {
 	}
 	if !strings.Contains(r.log.String(), "province: timings: tofu_init 2s, tofu_apply 30s, prepare 0s, bootstrap 1m30s, funnel 3s, recipe 7s, total 2m12s") {
 		t.Fatalf("log = %s", r.log.String())
+	}
+}
+
+// A Proxmox apply whose outputs lack the VMID is an error naming the dir.
+func TestCreateApplyWithoutVMIDOutput(t *testing.T) {
+	r := newRig(t)
+	r.tofu.Outputs = map[string]json.RawMessage{}
+	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true})
+	if err == nil || !strings.Contains(err.Error(), "tofu output in "+r.dir("demo")+" has no numeric vmid") {
+		t.Fatalf("err = %v", err)
 	}
 }

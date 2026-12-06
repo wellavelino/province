@@ -29,8 +29,9 @@ type backend interface {
 	plan(ctx context.Context, md *Metadata) (planned, error)
 	// mainTF renders the env's tofu config.
 	mainTF(md *Metadata, keys []string, p planned) ([]byte, error)
-	// adopt records the guest tofu created, from the tofu outputs.
-	adopt(out map[string]json.RawMessage, md *Metadata) error
+	// adopt records the guest tofu apply created; outputs reads the tofu
+	// outputs, for a backend that needs them.
+	adopt(outputs func() (map[string]json.RawMessage, error), md *Metadata) error
 	// prepare applies what tofu cannot set, before the bootstrap.
 	prepare(ctx context.Context, md *Metadata) error
 	// guest returns the env's guest for exec.
@@ -219,10 +220,15 @@ func (b pveBackend) mainTF(md *Metadata, keys []string, p planned) ([]byte, erro
 	})
 }
 
-func (b pveBackend) adopt(out map[string]json.RawMessage, md *Metadata) error {
+// adopt reads the VMID tofu gave the container from its outputs.
+func (b pveBackend) adopt(outputs func() (map[string]json.RawMessage, error), md *Metadata) error {
+	out, err := outputs()
+	if err != nil {
+		return err
+	}
 	var vmid int
 	if raw, ok := out["vmid"]; !ok || json.Unmarshal(raw, &vmid) != nil || vmid <= 0 {
-		return errors.New("no numeric vmid")
+		return fmt.Errorf("tofu output in %s has no numeric vmid", b.m.dir(md.Name))
 	}
 	md.VMID = vmid
 	return nil
@@ -389,11 +395,9 @@ func (b incusBackend) mainTF(md *Metadata, _ []string, p planned) ([]byte, error
 	})
 }
 
-func (b incusBackend) adopt(out map[string]json.RawMessage, md *Metadata) error {
-	var got string
-	if raw, ok := out["name"]; !ok || json.Unmarshal(raw, &got) != nil || got != md.Name {
-		return fmt.Errorf("no instance named %s", md.Name)
-	}
+// adopt needs no tofu output: the config names the instance after the
+// env, so a successful apply made the instance md.Name.
+func (b incusBackend) adopt(_ func() (map[string]json.RawMessage, error), md *Metadata) error {
 	md.Instance = md.Name
 	return nil
 }
