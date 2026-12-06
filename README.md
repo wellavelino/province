@@ -1,8 +1,9 @@
-<p align="center"><img src="docs/assets/banner.png" alt="Province: dev environments in minutes, for you and your agents" width="100%"></p>
+<p align="center"><img src="docs/assets/icon.svg" alt="Province icon: a terminal prompt over a mountain and a green hill" width="128" height="128"></p>
 
-# Province
+<h1 align="center">Province</h1>
 
-**Dev environments in minutes, for you and your agents.**
+<p align="center"><b>Throwaway dev environments on hardware you own, for you and your AI agents.</b><br>
+Incus or Proxmox · Tailscale · one binary, no server</p>
 
 Province creates, sets up, moves and publishes development environments on your own Proxmox VE or Incus hosts, one command each, so you and your AI agents can go from idea to running pilot without clicking through a hypervisor UI.
 
