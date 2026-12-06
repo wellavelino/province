@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"time"
+
+	"github.com/wellavelino/province/internal/errs"
 )
 
 // DestroyResult is the outcome of env destroy.
@@ -16,6 +18,9 @@ type DestroyResult struct {
 	Instance  string   `json:"instance,omitempty"`
 	Destroyed bool     `json:"destroyed"`
 	Warnings  []string `json:"warnings"`
+	// GuestOutput is the stderr a failed tailscale logout produced in the
+	// guest: data, kept apart from the warning that names the failure.
+	GuestOutput string `json:"guest_output,omitempty"`
 	// Timings is how long each phase that ran took, in milliseconds:
 	// logout (tailscale logout in a running guest), revoke (the tailnet
 	// node's deletion, when one was attempted), tofu_init, tofu_destroy; total is the whole
@@ -109,19 +114,28 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 			case err != nil:
 				warn("tailscale logout in %s failed: %v", name, err)
 			}
+			res.GuestOutput = errs.GuestOutput(err)
 		}
 		m.revokeNode(ctx, md, warn, timings)
 	}
 
+	// A failure from here returns no result, so its error carries the
+	// logout's guest output.
+	keep := func(err error) error {
+		if res.GuestOutput != "" && errs.GuestOutput(err) == "" {
+			return errs.WithGuestOutput(err, res.GuestOutput)
+		}
+		return err
+	}
 	dir := m.dir(name)
 	if err := m.timed(timings, "tofu_init", func() error { return tf.Init(ctx, dir) }); err != nil {
-		return nil, fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name)
+		return nil, keep(fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name))
 	}
 	if err := m.timed(timings, "tofu_destroy", func() error { return tf.Destroy(ctx, dir) }); err != nil {
-		return nil, fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name)
+		return nil, keep(fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name))
 	}
 	if err := os.RemoveAll(dir); err != nil {
-		return nil, fmt.Errorf("guest destroyed but %s could not be removed: %w", dir, err)
+		return nil, errs.GuestGone(keep(fmt.Errorf("guest destroyed but %s could not be removed: %w", dir, err)))
 	}
 	res.Destroyed = true
 	return res, nil

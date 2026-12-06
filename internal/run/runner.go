@@ -47,8 +47,9 @@ type ExitError struct {
 	Guest bool
 }
 
-// ErrorLines caps the stderr lines an ExitError puts in its message; the
-// full output was already streamed to the operator.
+// ErrorLines caps the stderr lines an ExitError puts in its message. The
+// full output reaches the operator only where it is streamed (the CLI's
+// --verbose) or dumped on failure (quiet tofu commands).
 const ErrorLines = 15
 
 func (e *ExitError) Error() string {
@@ -71,26 +72,69 @@ func (e *ExitError) GuestOutput() string {
 	return e.stderrTail()
 }
 
+// CanceledError is a process ended because its context ended. It is
+// (errors.Is) the context's error, and keeps what the process printed on
+// stderr first: in quiet mode nothing streamed it.
+type CanceledError struct {
+	Cmd    string // the command's name
+	Err    error  // the context's error
+	Stderr string // tail of the process's stderr
+	// Guest: the command ran inside an env (see ExitError.Guest).
+	Guest bool
+}
+
+// Error is "<name>: <ctx error>"; the stderr tail stays out of it.
+func (e *CanceledError) Error() string { return e.Cmd + ": " + e.Err.Error() }
+
+// Unwrap returns the context's error.
+func (e *CanceledError) Unwrap() error { return e.Err }
+
+// GuestOutput returns the stderr tail of a command run inside an env, or "".
+func (e *CanceledError) GuestOutput() string {
+	if !e.Guest {
+		return ""
+	}
+	return stderrTail(e.Stderr)
+}
+
+// omitted ends the first line of a cut stderr tail.
+const omitted = " earlier stderr lines omitted)"
+
+// TailCut reports whether s, a stderr tail as GuestOutput returns it (and
+// maybe redacted or escaped since), lost earlier output: lines beyond
+// ErrorLines, or bytes beyond the Tail that captured it.
+func TailCut(s string) bool {
+	first, _, _ := strings.Cut(s, "\n")
+	return first == CutMarker || strings.HasPrefix(first, "(") && strings.HasSuffix(first, omitted)
+}
+
 // stderrTail is the last ErrorLines lines of Stderr, trimmed.
-func (e *ExitError) stderrTail() string {
-	s := strings.TrimSpace(e.Stderr)
+func (e *ExitError) stderrTail() string { return stderrTail(e.Stderr) }
+
+// stderrTail is the last ErrorLines lines of s, trimmed.
+func stderrTail(s string) string {
+	s = strings.TrimSpace(s)
 	if s == "" {
 		return ""
 	}
 	lines := strings.Split(s, "\n")
 	if n := len(lines) - ErrorLines; n > 0 {
-		lines = append([]string{fmt.Sprintf("(%d earlier stderr lines omitted)", n)}, lines[n:]...)
+		lines = append([]string{fmt.Sprintf("(%d"+omitted, n)}, lines[n:]...)
 	}
 	return strings.Join(lines, "\n")
 }
 
-// MarkGuest flags the *ExitError in err as a command run inside an env
+// MarkGuest flags the *ExitError or *CanceledError in err as a command run inside an env
 // and returns err. Call it on the error of an exec in a guest before
 // wrapping it, so the guest's stderr stays out of every wrapping message.
 func MarkGuest(err error) error {
 	var ee *ExitError
 	if errors.As(err, &ee) {
 		ee.Guest = true
+	}
+	var ce *CanceledError
+	if errors.As(err, &ce) {
+		ce.Guest = true
 	}
 	return err
 }

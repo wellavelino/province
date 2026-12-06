@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -129,5 +130,116 @@ func TestGuestExitErrorKeepsStderrOutOfMessage(t *testing.T) {
 	out := ee.GuestOutput()
 	if !strings.HasPrefix(out, "(25 earlier stderr lines omitted)\nline26\n") || !strings.HasSuffix(out, "line40") {
 		t.Fatalf("guest output = %q", out)
+	}
+}
+
+// Tail is shared by concurrent writers (tofu's stdout and stderr in quiet
+// mode); under -race this catches a missing lock, and the content stays
+// capped at max.
+func TestTailConcurrentWritesStayCapped(t *testing.T) {
+	tl := NewTail(64)
+	var wg sync.WaitGroup
+	for _, s := range []string{"a", "b"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 1000 {
+				tl.Write([]byte(strings.Repeat(s, 6) + "\n"))
+			}
+		}()
+	}
+	wg.Wait()
+	kept, ok := strings.CutPrefix(tl.String(), CutMarker+"\n")
+	if !ok || len(kept) == 0 || len(kept) > 64 || !strings.HasSuffix(kept, "\n") {
+		t.Fatalf("String = %q, want the marker then at most 64 bytes of whole lines", tl.String())
+	}
+}
+
+func TestTailCut(t *testing.T) {
+	cut := (&ExitError{Stderr: strings.Repeat("x\n", ErrorLines+3), Guest: true}).GuestOutput()
+	for s, want := range map[string]bool{
+		cut:                                   true,
+		"E: boom":                             false,
+		"(a value)\nsecond":                   false,
+		"x\n(3 earlier stderr lines omitted)": false,
+	} {
+		if got := TailCut(s); got != want {
+			t.Errorf("TailCut(%q) = %v, want %v", s, got, want)
+		}
+	}
+}
+
+// A Tail that dropped bytes starts at a whole line under a marker, so a
+// secret cut at the byte boundary leaves no fragment (secrets hold no
+// newline) and the cut shows even when the tail has few lines.
+func TestTailCutStartsAtALineWithMarker(t *testing.T) {
+	const max, cut = 8 << 10, 10
+	const secret = "province@pve!cli=FAKE-EXAMPLE-0000-1111-222233334444"
+	big := strings.Repeat("x", 999) + "\n"
+	rest := max + cut - len(secret) - 1
+	body := strings.Repeat(big, rest/len(big))
+	body += strings.Repeat("y", rest-len(body)-1) + "\n"
+	tl := NewTail(max)
+	tl.Write([]byte(secret + "\n"))
+	tl.Write([]byte(body))
+	got := tl.String()
+	if strings.Count(got, "\n") > ErrorLines {
+		t.Fatalf("setup: %d lines", strings.Count(got, "\n"))
+	}
+	if strings.Contains(got, secret[cut:]) || strings.Contains(got, secret[cut+5:]) {
+		t.Fatalf("secret fragment kept: %q", got[:100])
+	}
+	if !strings.HasPrefix(got, "(earlier output omitted)\n"+big) {
+		t.Fatalf("starts %q", got[:100])
+	}
+	if g := (&ExitError{Stderr: got, Guest: true}).GuestOutput(); !TailCut(g) {
+		t.Fatalf("TailCut false for %q", g[:100])
+	}
+
+	small := NewTail(max)
+	small.Write([]byte("a\nb\n"))
+	if small.String() != "a\nb\n" {
+		t.Fatalf("uncut tail = %q", small.String())
+	}
+}
+
+// A cut that leaves no whole line yields the marker alone; a cut exactly
+// on a line boundary keeps the first line it left.
+func TestTailCutEdges(t *testing.T) {
+	tl := NewTail(8)
+	tl.Write([]byte("abc\n0123456789"))
+	if got := tl.String(); got != CutMarker+"\n" {
+		t.Fatalf("no whole line: %q", got)
+	}
+	tl = NewTail(8)
+	tl.Write([]byte("abc\nline1\nzz"))
+	if got := tl.String(); got != CutMarker+"\nline1\nzz" {
+		t.Fatalf("cut on a line boundary: %q", got)
+	}
+	tl = NewTail(8)
+	tl.Write([]byte("abcd\n"))
+	tl.Write([]byte("line1\nzz"))
+	if got := tl.String(); got != CutMarker+"\nline1\nzz" {
+		t.Fatalf("cut on a line boundary over two writes: %q", got)
+	}
+}
+
+// A command ended by its context keeps its stderr tail: the error still
+// reads "<name>: <ctx error>" and is the ctx error, and once marked as a
+// guest command its tail is its GuestOutput.
+func TestCanceledCommandKeepsStderrTail(t *testing.T) {
+	cctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	// exec: sh is replaced, so the kill closes stderr at once.
+	err := Local{}.Run(cctx, Cmd{Name: "sh", Args: []string{"-c", "echo diag: backend unreachable >&2; exec sleep 5"}})
+	if !errors.Is(err, context.DeadlineExceeded) || err.Error() != "sh: context deadline exceeded" {
+		t.Fatalf("err = %v", err)
+	}
+	var ce *CanceledError
+	if !errors.As(MarkGuest(err), &ce) || ce.GuestOutput() != "diag: backend unreachable" {
+		t.Fatalf("err = %#v", err)
+	}
+	if strings.Contains(err.Error(), "diag") {
+		t.Fatalf("guest text in the message: %v", err)
 	}
 }

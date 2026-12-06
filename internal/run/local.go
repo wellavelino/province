@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 )
@@ -18,13 +19,13 @@ const waitDelay = 10 * time.Second
 // Local runs commands as local processes.
 type Local struct{}
 
-func (Local) command(ctx context.Context, c Cmd) (*exec.Cmd, *tail) {
+func (Local) command(ctx context.Context, c Cmd) (*exec.Cmd, *Tail) {
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
 	cmd.Dir = c.Dir
 	cmd.Env = c.Env
 	cmd.Stdin = c.Stdin
 	cmd.Stdout = c.Stdout
-	t := &tail{max: 8 << 10}
+	t := NewTail(8 << 10)
 	if c.Stderr != nil {
 		cmd.Stderr = io.MultiWriter(c.Stderr, t)
 	} else {
@@ -73,12 +74,12 @@ func (l Local) Pipe(ctx context.Context, src, dst Cmd) error {
 	return errors.Join(srcErr, dstErr)
 }
 
-func wrap(ctx context.Context, c Cmd, err error, t *tail) error {
+func wrap(ctx context.Context, c Cmd, err error, t *Tail) error {
 	if err == nil {
 		return nil
 	}
 	if ctx.Err() != nil {
-		return fmt.Errorf("%s: %w", c.Name, ctx.Err())
+		return &CanceledError{Cmd: c.Name, Err: ctx.Err(), Stderr: t.String()}
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
@@ -87,25 +88,49 @@ func wrap(ctx context.Context, c Cmd, err error, t *tail) error {
 	return fmt.Errorf("%s: %w", c.Name, err)
 }
 
-// tail keeps the last max bytes written to it.
-type tail struct {
-	mu  sync.Mutex
-	max int
-	b   []byte
+// Tail keeps the last max bytes written to it. It is safe for concurrent
+// use, so one Tail can capture both streams of a process. Once it has
+// dropped bytes, String starts at the first whole line kept, under
+// CutMarker: a cut inside a secret would leave a fragment the redactor
+// cannot match, and secrets hold no newline. A cut on a line boundary
+// keeps that line; a cut that leaves no newline yields CutMarker alone.
+type Tail struct {
+	mu     sync.Mutex
+	max    int
+	b      []byte
+	cut    bool
+	atLine bool // the last byte dropped was a newline
 }
 
-func (t *tail) Write(p []byte) (int, error) {
+// CutMarker is the first line of a Tail that dropped bytes.
+const CutMarker = "(earlier output omitted)"
+
+// NewTail returns a Tail that keeps the last max bytes.
+func NewTail(max int) *Tail { return &Tail{max: max} }
+
+func (t *Tail) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.b = append(t.b, p...)
 	if over := len(t.b) - t.max; over > 0 {
+		t.atLine = t.b[over-1] == '\n'
 		t.b = append(t.b[:0], t.b[over:]...)
+		t.cut = true
 	}
 	return len(p), nil
 }
 
-func (t *tail) String() string {
+// String returns the bytes kept, from the first whole line under
+// CutMarker if any were dropped.
+func (t *Tail) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return string(t.b)
+	if !t.cut {
+		return string(t.b)
+	}
+	rest := string(t.b)
+	if !t.atLine {
+		_, rest, _ = strings.Cut(rest, "\n")
+	}
+	return CutMarker + "\n" + rest
 }

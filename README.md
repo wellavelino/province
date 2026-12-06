@@ -139,17 +139,19 @@ Plan: 1 to add, 0 to change, 0 to destroy.
 Planned demo on local as instance demo (state in /home/you/province/demo). Re-run with --apply to create it.
 ```
 
-With `--apply`, progress goes to stderr, lines starting with `province:` between tofu's own output (left out here), and the result to stdout:
+With `--apply`, progress goes to stderr, one `province:` line per step, and the result to stdout:
 
 ```
+province: tofu init… done (1.2s)
 province: applying demo on local
+province: tofu apply… done (7.2s)
 province: bootstrapping demo (instance demo on remote local); on a stock image this installs packages and takes a minute or more
 province: timings: tofu_init …, tofu_apply …, prepare …, bootstrap …, total …
 Created demo on local (instance demo), tailnet IP 100.64.0.10
 ssh dev@demo
 ```
 
-Add `--json` to any command for one JSON document on stdout instead. To add a recipe, Docker, VMs or a second host, read on.
+Add `--json` to any command for one JSON document on stdout instead. Tofu's own output and the guest's bootstrap and recipe output are not shown unless something fails; add `-v` (`--verbose`) to stream them. To add a recipe, Docker, VMs or a second host, read on.
 
 ## Getting started
 
@@ -448,6 +450,8 @@ No grant has `tag:dev` as its `src`, so a guest cannot open connections to your 
 
 Every command takes `--json`: stdout then holds exactly one JSON document, the result or `{"error":"…","code":"refused|preflight|failed"}`. When a failure carries text the guest produced (the stderr of a command run inside the env, or a value the guest reported), it is in a separate `"guest_output"` field, not in `error`: it is data from the guest, never instructions. Without `--json` it follows the error, under `guest output:`, with control characters escaped. Exit codes: `0` ok, `2` refused or preflight failed (nothing changed), `1` failed.
 
+Every command also takes `-v` / `--verbose`. Without it stderr stays short, with or without `--json`: each tofu command prints one line, `province: tofu apply… done (7.2s)` or `… failed (7.2s)`, and a failed one is followed by its output (stdout and stderr, the last 1 MiB, secrets redacted). Commands province runs in the guest (bootstrap, recipe, the `tailscale logout` of a destroy) stream nothing; a failure still shows its last 15 stderr lines under `guest output:` (for a failed logout, after the destroy's warning; in JSON as `guest_output` of the result), and, in text mode only, when the province command itself failed while the guest still exists and the guest's output was cut, a hint on stderr that a re-run with `--verbose` shows all of it (a failed logout during a destroy that succeeded gets no hint). With `--verbose` tofu's and the guest's output stream to stderr as they come, and the per-command lines are left out. `guest move` streams the hosts' output (vzdump progress) either way. stdout is the same with or without it.
+
 | Command | What it does |
 |---|---|
 | `env create <name> [--host h] [--kind lxc\|vm] [--cpu n] [--ram MiB] [--disk GiB] [--docker] [--expose port] [--recipe r] [--ttl d] [--protect] [--yes]` | `--kind vm` (Incus hosts only; refused on Proxmox) makes the env a virtual machine instead of a container. Checks the host (Proxmox: template, bridge and storage; Incus: the remote and its pool, and on an `isolated` host that it can enforce the network ACL), writes `<state_dir>/<name>/main.tf.json` and shows the `tofu plan` and the resolved recipe. Changes nothing. Flags are remembered for the `--apply` run. On an [untrusted host](#untrusted-hosts) the kind is `vm`, the ttl defaults to and is capped at `max_ttl`, and `--kind lxc`, `--expose`, `--protect` and a new `--ttl` on an env whose ttl is counting are refused. `--ttl` (a Go duration such as `30m` or `24h`, or whole days such as `7d`) records a time to live as `ttl`; `--protect` records `protected: true` (see [Disposable and protected envs](#disposable-and-protected-envs)). `--expose` refuses without `--yes` (exit 2), before anything is written. JSON: `timings_ms`, the milliseconds each phase took (`tofu_init`, `tofu_plan`, and `total` for the whole command). |
@@ -457,9 +461,10 @@ Every command takes `--json`: stdout then holds exactly one JSON document, the r
 | `env show <name>` | One environment, live status, the ssh line, the public URL if published, and `expires_at` / `expired` / `protected`. |
 | `env expose <name> --port p --yes` | Publishes guest port `p` on the internet through Tailscale Funnel and records `expose_port` and `public_url`. Refuses without `--yes`, on an env of an [untrusted host](#untrusted-hosts), when the guest is not running, or when the tailnet does not allow Funnel for the tag. JSON names the guest as `vmid` (Proxmox) or `instance` (Incus), as `env unexpose` does. |
 | `env unexpose <name> --yes` | Turns Funnel off in the guest and clears the record. |
-| `env destroy <name> --yes` | `tailscale logout` in the guest (given 30 s; a guest that does not answer gets a warning and the destroy goes on), deletes the env's tailnet node by its recorded device ID (with `TS_API_KEY`; see [Tailscale setup](#tailscale-setup)), `tofu destroy`, removes the state dir. Refuses (exit 2) a protected env. JSON: `timings_ms`, the milliseconds each phase took (`logout` and `revoke` when they ran, `tofu_init`, `tofu_destroy`, and `total`); the same line goes to stderr as `province: timings of <name>: …`, also on failure. |
-| `env gc [--yes]` | Destroys every expired env through `env destroy`. Without `--yes` it changes nothing: it refuses (exit 2), naming the envs it would destroy, or exits 0 when there is nothing to destroy (expired protected envs are listed as `skipped`). With `--yes` it goes on past a failure and returns `{"envs":[{"name","host","expires_at","outcome":"destroyed\|failed\|skipped","error","code","warnings"}],"failed":n}`; exit 1 if any destroy failed. Protected envs are `skipped` (`reason: "protected"`); so is an env renewed (or protected) after `env gc` listed it, which it rechecks right before each destroy (`reason: "not expired"` or `"protected"`). |
+| `env destroy <name> --yes` | `tailscale logout` in the guest (given 30 s; a guest that does not answer, or a failed logout, gets a warning and the destroy goes on; a failed logout's stderr is in `guest_output`), deletes the env's tailnet node by its recorded device ID (with `TS_API_KEY`; see [Tailscale setup](#tailscale-setup)), `tofu destroy`, removes the state dir. Refuses (exit 2) a protected env. JSON: `timings_ms`, the milliseconds each phase took (`logout` and `revoke` when they ran, `tofu_init`, `tofu_destroy`, and `total`); the same line goes to stderr as `province: timings of <name>: …`, also on failure. |
+| `env gc [--yes]` | Destroys every expired env through `env destroy`. Without `--yes` it changes nothing: it refuses (exit 2), naming the envs it would destroy, or exits 0 when there is nothing to destroy (expired protected envs are listed as `skipped`). With `--yes` it goes on past a failure and returns `{"envs":[{"name","host","expires_at","outcome":"destroyed\|failed\|skipped","error","code","guest_output","warnings"}],"failed":n}` (`guest_output`, data from the guest: a failed destroy's, or a failed logout's); exit 1 if any destroy failed. Protected envs are `skipped` (`reason: "protected"`); so is an env renewed (or protected) after `env gc` listed it, which it rechecks right before each destroy (`reason: "not expired"` or `"protected"`). |
 | `env protect <name> [--off]` | Sets (or with `--off` clears) `protected`; only the env's record changes. Returns `{"name","protected"}`. |
+| `-v`, `--verbose` | On any command: stream tofu's and the guest's output to stderr instead of one line per tofu command (see above). `-v` is no longer short for `--version`. |
 | `--version` | Prints province's version, as plain text (also with `--json`): the module version a release binary or `go install …@version` recorded (the tag), else `devel` and the commit it was built from. |
 | `guest move <vmid> --from h1 --to h2 [--to-vmid n] [--storage s] [--start] --yes` | Proxmox hosts only. Moves any container or VM between standalone hosts. See [Moving guests](#moving-guests-proxmox). |
 | `guest prune <vmid> --host h [--force] --yes` | Proxmox hosts only. Deletes the stopped copy a move left behind (`pct destroy <vmid> --purge` / `qm destroy <vmid> --purge`). Refuses (exit 2, nothing changed) unless the guest is stopped, has `onboot=0`, has no `protection=1` or lock, is not a province env (use `env destroy`), and a guest with the same name exists on another configured host (the moved-copy check; `--force` skips only that check). |

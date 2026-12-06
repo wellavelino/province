@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/proxmox"
+	"github.com/wellavelino/province/internal/run"
 )
 
 // fakeTailnet journals each call. found is FindDevice's answer; deleted
@@ -243,4 +246,110 @@ func seedFailed(t *testing.T, r *rig, md Metadata) {
 	seed(t, r, md)
 	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
+}
+
+// A failed logout's guest stderr is kept apart from the warning, as data.
+func TestDestroyKeepsLogoutGuestOutput(t *testing.T) {
+	r := newRig(t)
+	bootstrapped(t, r)
+	r.hosts["pve1"].Fail = func(c string) error {
+		if strings.Contains(c, "tailscale logout") {
+			return fmt.Errorf("pct exec 105 on pve1: %w", run.MarkGuest(&run.ExitError{Cmd: "ssh pve1 pct exec", Code: 1, Stderr: "logout: not logged in\n"}))
+		}
+		return nil
+	}
+	res, err := r.m.Destroy(ctx, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.GuestOutput != "logout: not logged in" || strings.Contains(strings.Join(res.Warnings, "\n"), "not logged in") {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+// A failed logout followed by a failed tofu step: the error carries the
+// guest's stderr, since no result is returned to hold it.
+func TestDestroyFailureKeepsLogoutGuestOutput(t *testing.T) {
+	for _, step := range []string{"Init", "Destroy"} {
+		r := newRig(t)
+		bootstrapped(t, r)
+		r.hosts["pve1"].Fail = func(c string) error {
+			if strings.Contains(c, "tailscale logout") {
+				return fmt.Errorf("pct exec 105 on pve1: %w", run.MarkGuest(&run.ExitError{Cmd: "ssh pve1 pct exec", Code: 1, Stderr: "logout: not logged in\n"}))
+			}
+			return nil
+		}
+		r.tofu.Fail = func(c string) error {
+			if strings.HasPrefix(c, step+" ") {
+				return errors.New("tofu " + step + " failed")
+			}
+			return nil
+		}
+		_, err := r.m.Destroy(ctx, "demo")
+		if err == nil || errs.GuestOutput(err) != "logout: not logged in" || strings.Contains(err.Error(), "not logged in") {
+			t.Fatalf("%s: err = %v, guest output = %q", step, err, errs.GuestOutput(err))
+		}
+	}
+}
+
+// skipIfDirsWritable skips the test where a read-only directory is
+// writable anyway (root): it could not make a removal fail.
+func skipIfDirsWritable(t *testing.T) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	if err := os.WriteFile(filepath.Join(dir, "probe"), nil, 0o600); err == nil {
+		t.Skip("read-only directories are writable here (root?); cannot make the removal fail")
+	}
+}
+
+// lockStateDir makes dir impossible to remove: a read-only subdirectory
+// with a file in it. The cleanup restores it so TempDir can go.
+func lockStateDir(t *testing.T, dir string) {
+	t.Helper()
+	sub := filepath.Join(dir, "locked")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "f"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sub, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(sub, 0o700) })
+}
+
+// The guest is gone once tofu destroy succeeded: a state-dir removal
+// failure keeps the logout's guest output but is marked guest-gone, so no
+// re-run hint is offered for it. A tofu failure is not marked.
+func TestDestroyRemovalFailureIsGuestGone(t *testing.T) {
+	skipIfDirsWritable(t)
+	for _, removal := range []bool{true, false} {
+		r := newRig(t)
+		bootstrapped(t, r)
+		r.hosts["pve1"].Fail = func(c string) error {
+			if strings.Contains(c, "tailscale logout") {
+				return fmt.Errorf("pct exec 105 on pve1: %w", run.MarkGuest(&run.ExitError{Cmd: "ssh pve1 pct exec", Code: 1, Stderr: "logout: not logged in\n"}))
+			}
+			return nil
+		}
+		r.tofu.Fail = func(c string) error {
+			if !strings.HasPrefix(c, "Destroy ") {
+				return nil
+			}
+			if removal {
+				lockStateDir(t, strings.TrimPrefix(c, "Destroy "))
+				return nil
+			}
+			return errors.New("tofu destroy failed")
+		}
+		_, err := r.m.Destroy(ctx, "demo")
+		if err == nil || errs.GuestOutput(err) != "logout: not logged in" || errs.IsGuestGone(err) != removal {
+			t.Fatalf("removal=%v: err = %v, gone = %v", removal, err, errs.IsGuestGone(err))
+		}
+	}
 }

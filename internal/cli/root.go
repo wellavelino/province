@@ -29,6 +29,7 @@ type app struct {
 	stdout     io.Writer
 	stderr     io.Writer
 	json       bool
+	verbose    bool // stream tofu's and the guests' output to stderr
 	configPath string
 	started    bool // a command's RunE was reached; errors before it are usage errors
 }
@@ -84,6 +85,7 @@ func (a *app) rootCmd() *cobra.Command {
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.PersistentFlags().BoolVar(&a.json, "json", a.json, "print exactly one JSON document on stdout")
 	root.PersistentFlags().StringVar(&a.configPath, "config", "", "site config file (default $PROVINCE_CONFIG)")
+	root.PersistentFlags().BoolVarP(&a.verbose, "verbose", "v", false, "stream tofu's and the guests' output to stderr (default: one line per tofu command, its output only on failure)")
 
 	root.AddCommand(a.envCmd(), a.guestCmd())
 	return root

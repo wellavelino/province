@@ -2,6 +2,7 @@ package env
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/incus/incustest"
 	"github.com/wellavelino/province/internal/proxmox"
+	"github.com/wellavelino/province/internal/run"
 )
 
 // hangs is a hostile guest's `tailscale`: an exec of it blocks until its
@@ -250,5 +252,41 @@ func TestGCCarriesOnPastAHangingGuest(t *testing.T) {
 	}
 	if exists(r, "a") || exists(r, "b") {
 		t.Fatal("state dirs kept")
+	}
+}
+
+// chattyHang prints to stderr, then hangs in `tailscale logout` until the
+// limit cancels it, failing as run.Local does.
+type chattyHang struct {
+	hangingHost
+}
+
+func (g chattyHang) Exec(ctx context.Context, vmid int, stdin io.Reader, stdout io.Writer, argv ...string) error {
+	if strings.Join(argv, " ") != "tailscale logout" {
+		return g.Fake.Exec(ctx, vmid, stdin, stdout, argv...)
+	}
+	g.h.hang(ctx, argv)
+	return fmt.Errorf("pct exec %d on pve1: %w", vmid, run.MarkGuest(&run.CanceledError{Cmd: "ssh", Err: ctx.Err(), Stderr: "diag: control plane unreachable\n"}))
+}
+
+// Quiet mode streams nothing, so a logout that printed and then timed out
+// keeps what it printed as the result's guest output.
+func TestDestroyTimedOutLogoutKeepsGuestOutput(t *testing.T) {
+	r := newRig(t)
+	bootstrapped(t, r)
+	h := newHangs()
+	r.m.Sleep = h.clock
+	r.m.Host = func(c config.Host) hostops.Host {
+		return chattyHang{hangingHost{Fake: r.hosts[c.Name], h: h}}
+	}
+	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
+	var res *DestroyResult
+	var err error
+	destroyBounded(t, func() { res, err = r.m.Destroy(ctx, "demo") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.GuestOutput != "diag: control plane unreachable" || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "timed out") {
+		t.Fatalf("res = %+v", res)
 	}
 }

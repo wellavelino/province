@@ -94,7 +94,10 @@ type GCEnv struct {
 	Error       string    `json:"error,omitempty"`
 	Code        errs.Kind `json:"code,omitempty"`
 	GuestOutput string    `json:"guest_output,omitempty"`
-	Warnings    []string  `json:"warnings,omitempty"`
+	// GuestGone: the failure came after the guest was destroyed (see
+	// errs.GuestGone), so a re-run shows no more of GuestOutput.
+	GuestGone bool     `json:"-"`
+	Warnings  []string `json:"warnings,omitempty"`
 }
 
 // GCResult is the outcome of env gc --yes, or of a dry run with nothing to
@@ -174,12 +177,12 @@ func (m *Manager) GC(ctx context.Context, yes bool) (*GCResult, error) {
 			continue
 		}
 		if err != nil {
-			e.Outcome, e.Error, e.Code, e.GuestOutput = GCFailed, err.Error(), errs.KindOf(err), errs.GuestOutput(err)
+			e.Outcome, e.Error, e.Code, e.GuestOutput, e.GuestGone = GCFailed, err.Error(), errs.KindOf(err), errs.GuestOutput(err), errs.IsGuestGone(err)
 			res.Failed++
 			m.logf("warning: env gc: %s: %v", e.Name, err)
 			continue
 		}
-		e.Outcome, e.Warnings = GCDestroyed, d.Warnings
+		e.Outcome, e.Warnings, e.GuestOutput = GCDestroyed, d.Warnings, d.GuestOutput
 	}
 	if res.Failed > 0 {
 		return res, fmt.Errorf("env gc: %d of %d expired env(s) could not be destroyed", res.Failed, len(doomed))

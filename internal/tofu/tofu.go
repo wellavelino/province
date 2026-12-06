@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/wellavelino/province/internal/run"
 	"github.com/wellavelino/province/internal/secrets"
 )
 
-// Tofu is the subset of OpenTofu province uses.
+// Tofu is the subset of OpenTofu province uses. Exec implements it; how it
+// reports progress (one line per command, or tofu's own stream) is set by
+// Options, not by callers.
 type Tofu interface {
 	Init(ctx context.Context, dir string) error
 	Plan(ctx context.Context, dir string) (text string, changes bool, err error)
@@ -27,24 +30,49 @@ type Tofu interface {
 
 // Exec runs the tofu binary through a Runner.
 type Exec struct {
-	runner run.Runner
-	bin    string
-	env    []string
-	log    io.Writer
+	runner  run.Runner
+	bin     string
+	env     []string
+	log     io.Writer
+	verbose bool
+	now     func() time.Time
 }
+
+// Options configures how Exec reports progress.
+type Options struct {
+	// Log receives province's progress lines; nil discards them.
+	Log io.Writer
+	// Verbose streams tofu's stdout and stderr to Log as they come.
+	// Otherwise each command prints one line, "province: tofu apply…
+	// done (7.2s)", and its output (the last 1 MiB) reaches Log only if it fails.
+	Verbose bool
+	// Now is the clock for the durations; nil means time.Now.
+	Now func() time.Time
+}
+
+// captureMax bounds what a quiet command keeps for its failure dump.
+const captureMax = 1 << 20
 
 // New finds tofu on PATH and prepares its environment: baseEnv without any
 // Tailscale secret, plus the Proxmox API token, which reaches tofu only this
 // way (never argv, never a file); an empty token (Incus hosts, which
-// authenticate through the operator's incus remote) sets none. log
-// receives tofu's progress output.
-func New(r run.Runner, lookPath func(string) (string, error), baseEnv []string, token string, log io.Writer) (*Exec, error) {
+// authenticate through the operator's incus remote) sets none. o.Log
+// receives the progress output: one line per command and a failed
+// command's output (the last 1 MiB), or with o.Verbose everything tofu prints. Log
+// should redact secrets (the CLI's stderr writer does): a failure dump is
+// tofu's raw output.
+func New(r run.Runner, lookPath func(string) (string, error), baseEnv []string, token string, o Options) (*Exec, error) {
 	bin, err := lookPath("tofu")
 	if err != nil {
 		return nil, errors.New("tofu not found on PATH: install OpenTofu (https://opentofu.org/docs/intro/install/) and retry")
 	}
+	log := o.Log
 	if log == nil {
 		log = io.Discard
+	}
+	now := o.Now
+	if now == nil {
+		now = time.Now
 	}
 	drop := map[string]bool{"TF_IN_AUTOMATION": true}
 	for _, n := range secrets.Names {
@@ -61,15 +89,80 @@ func New(r run.Runner, lookPath func(string) (string, error), baseEnv []string, 
 		env = append(env, secrets.EnvAPIToken+"="+token)
 	}
 	env = append(env, "TF_IN_AUTOMATION=1")
-	return &Exec{runner: r, bin: bin, env: env, log: log}, nil
+	return &Exec{runner: r, bin: bin, env: env, log: log, verbose: o.Verbose, now: now}, nil
 }
 
-func (e *Exec) cmd(dir string, stdout io.Writer, args ...string) run.Cmd {
-	return run.Cmd{Name: e.bin, Args: args, Dir: dir, Env: e.env, Stdout: stdout, Stderr: e.log}
+// exec runs one tofu command in dir. stdout, if not nil, also gets the
+// command's stdout. ok decides whether err is a success (plan's exit 2);
+// nil means only a nil err is. Verbose: tofu's streams go to the log as
+// they come. Quiet: they are captured; the log gets "province: tofu
+// <name>… " before the command starts, flushed so it shows while tofu
+// runs, then "done (…)" or "failed (…)" and on failure the capture. A
+// silent command prints nothing unless it fails.
+func (e *Exec) exec(ctx context.Context, dir string, stdout io.Writer, ok func(error) bool, silent bool, args ...string) error {
+	c := run.Cmd{Name: e.bin, Args: args, Dir: dir, Env: e.env, Stdout: e.log, Stderr: e.log}
+	if stdout != nil {
+		c.Stdout = stdout
+	}
+	if e.verbose {
+		return e.runner.Run(ctx, c)
+	}
+	if ok == nil {
+		ok = func(err error) bool { return err == nil }
+	}
+	capture := run.NewTail(captureMax)
+	c.Stderr = capture
+	if stdout != nil {
+		c.Stdout = io.MultiWriter(stdout, capture)
+	} else {
+		c.Stdout = capture
+	}
+	line := "province: tofu " + phase(args) + "\u2026 "
+	if !silent {
+		io.WriteString(e.log, line)
+		e.flush()
+	}
+	start := e.now()
+	err := e.runner.Run(ctx, c)
+	took := e.now().Sub(start).Round(100 * time.Millisecond)
+	if ok(err) {
+		if !silent {
+			fmt.Fprintf(e.log, "done (%s)\n", took)
+		}
+		return err
+	}
+	if silent {
+		io.WriteString(e.log, line)
+	}
+	fmt.Fprintf(e.log, "failed (%s)\n", took)
+	if out := capture.String(); out != "" {
+		// A cut capture already starts at a whole line (run.Tail).
+		if !strings.HasSuffix(out, "\n") {
+			out += "\n"
+		}
+		io.WriteString(e.log, out)
+	}
+	e.flush()
+	return err
+}
+
+// phase names a command for its progress line: "state rm" for state
+// subcommands, else the first argument.
+func phase(args []string) string {
+	if args[0] == "state" && len(args) > 1 {
+		return "state " + args[1]
+	}
+	return args[0]
+}
+
+func (e *Exec) flush() {
+	if f, ok := e.log.(interface{ Flush() error }); ok {
+		_ = f.Flush()
+	}
 }
 
 func (e *Exec) run(ctx context.Context, dir string, args ...string) error {
-	if err := e.runner.Run(ctx, e.cmd(dir, e.log, args...)); err != nil {
+	if err := e.exec(ctx, dir, nil, nil, false, args...); err != nil {
 		return fmt.Errorf("tofu %s in %s: %w", args[0], dir, err)
 	}
 	return nil
@@ -83,7 +176,7 @@ func (e *Exec) Init(ctx context.Context, dir string) error {
 // Plan implements Tofu. Exit code 2 of -detailed-exitcode means changes.
 func (e *Exec) Plan(ctx context.Context, dir string) (string, bool, error) {
 	var out bytes.Buffer
-	err := e.runner.Run(ctx, e.cmd(dir, &out, "plan", "-input=false", "-no-color", "-detailed-exitcode"))
+	err := e.exec(ctx, dir, &out, planOK, false, "plan", "-input=false", "-no-color", "-detailed-exitcode")
 	var ee *run.ExitError
 	switch {
 	case err == nil:
@@ -92,6 +185,12 @@ func (e *Exec) Plan(ctx context.Context, dir string) (string, bool, error) {
 		return out.String(), true, nil
 	}
 	return out.String(), false, fmt.Errorf("tofu plan in %s: %w", dir, err)
+}
+
+// planOK is plan's success: exit 0, or 2 (changes).
+func planOK(err error) bool {
+	var ee *run.ExitError
+	return err == nil || errors.As(err, &ee) && ee.Code == 2
 }
 
 // Apply implements Tofu.
@@ -107,7 +206,7 @@ func (e *Exec) Destroy(ctx context.Context, dir string) error {
 // Output implements Tofu: it returns each output's value.
 func (e *Exec) Output(ctx context.Context, dir string) (map[string]json.RawMessage, error) {
 	var out bytes.Buffer
-	if err := e.runner.Run(ctx, e.cmd(dir, &out, "output", "-json", "-no-color")); err != nil {
+	if err := e.exec(ctx, dir, &out, nil, true, "output", "-json", "-no-color"); err != nil {
 		return nil, fmt.Errorf("tofu output in %s: %w", dir, err)
 	}
 	var raw map[string]struct {

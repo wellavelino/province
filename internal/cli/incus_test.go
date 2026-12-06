@@ -28,7 +28,8 @@ func incusWorld(t *testing.T) (*world, Deps, *incustest.Fake) {
 	box := &incustest.Fake{Name: "box", Journal: w.j, Pools: []string{"default"}, ExecOut: "PROVINCE_TS_IP=100.64.0.9\n"}
 	w.tofu.Outputs = map[string]json.RawMessage{"name": json.RawMessage(`"api"`)}
 	d := w.deps()
-	d.NewIncus = func(h config.Host, _ io.Writer) incus.Client {
+	d.NewIncus = func(h config.Host, log io.Writer) incus.Client {
+		w.incusLogs = append(w.incusLogs, log)
 		if h.Remote != "box" {
 			t.Errorf("incus client for remote %q", h.Remote)
 		}

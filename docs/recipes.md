@@ -182,4 +182,4 @@ Recipes only come from your own site config. Province never runs setup from a pr
 
 During `env create --apply`, a failing recipe does not undo the env: it is bootstrapped and on the tailnet. The command exits 1, names the step that failed, and tells you to fix the recipe and run `province env provision <name>`.
 
-The output of each step goes to stderr with a `province-recipe:` prefix, and a failing `run` command stops the list at that command.
+With `--verbose`, the output of each step goes to stderr with a `province-recipe:` prefix; without it, only a failure shows the last lines, under `guest output:`. A failing `run` command stops the list at that command.
