@@ -34,7 +34,8 @@ func exposeArgv(port int) []string {
 type ExposeResult struct {
 	Name      string `json:"name"`
 	Host      string `json:"host"`
-	VMID      int    `json:"vmid"`
+	VMID      int    `json:"vmid,omitempty"`
+	Instance  string `json:"instance,omitempty"`
 	Port      int    `json:"expose_port,omitempty"`
 	PublicURL string `json:"public_url,omitempty"`
 	Exposed   bool   `json:"exposed"`
@@ -75,7 +76,7 @@ func (m *Manager) Expose(ctx context.Context, name string, port int, yes bool) (
 	if err := m.writeMetadata(m.dir(name), md); err != nil {
 		return nil, err
 	}
-	return &ExposeResult{Name: name, Host: md.Host, VMID: md.VMID, Port: port, PublicURL: url, Exposed: true}, nil
+	return &ExposeResult{Name: name, Host: md.Host, VMID: md.VMID, Instance: md.Instance, Port: port, PublicURL: url, Exposed: true}, nil
 }
 
 // Unexpose turns Funnel off in env name and clears the record.
@@ -95,7 +96,7 @@ func (m *Manager) Unexpose(ctx context.Context, name string, yes bool) (*ExposeR
 	if err := m.writeMetadata(m.dir(name), md); err != nil {
 		return nil, err
 	}
-	return &ExposeResult{Name: name, Host: md.Host, VMID: md.VMID}, nil
+	return &ExposeResult{Name: name, Host: md.Host, VMID: md.VMID, Instance: md.Instance}, nil
 }
 
 // runningEnv loads a bootstrapped env whose container is running: Funnel

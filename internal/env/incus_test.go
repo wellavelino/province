@@ -231,3 +231,28 @@ func TestIncusIsolatedPreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// An Incus env's expose and unexpose results name its instance and carry
+// no vmid.
+func TestIncusExposeResultNamesTheInstance(t *testing.T) {
+	r := newRig(t)
+	box := withIncus(t, r)
+	seed(t, r, Metadata{Name: "api", Backend: "incus", Host: "box", Instance: "api", Status: StatusBootstrapped, TailscaleIP: "100.64.0.9"})
+	box.List = []incus.Instance{{Name: "api", Type: "container", Status: "running", Env: "api"}}
+	box.ExecOuts = map[string]string{statusCmd: strings.ReplaceAll(statusFunnelOK, "demo", "api")}
+	res, err := r.m.Expose(ctx, "api", 3000, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(res)
+	if !strings.Contains(string(b), `"instance":"api"`) || strings.Contains(string(b), `"vmid"`) {
+		t.Fatalf("expose JSON = %s", b)
+	}
+	un, err := r.m.Unexpose(ctx, "api", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ = json.Marshal(un); !strings.Contains(string(b), `"instance":"api"`) || strings.Contains(string(b), `"vmid"`) {
+		t.Fatalf("unexpose JSON = %s", b)
+	}
+}
