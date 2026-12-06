@@ -68,7 +68,7 @@ func DefaultDeps() Deps {
 		Now:      time.Now,
 		Runner:   local,
 		NewTofu: func(token string, log io.Writer) (tofu.Tofu, error) {
-			return tofu.New(local, exec.LookPath, os.Environ(), token, log)
+			return tofu.New(local, exec.LookPath, os.Environ(), token, tofu.Options{Log: log, Verbose: true})
 		},
 		NewClient: func(h config.Host, token string) proxmox.Client {
 			return proxmox.New(h.Endpoint, h.Insecure, token)
