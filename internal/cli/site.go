@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"io"
+
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/env"
 	"github.com/wellavelino/province/internal/errs"
@@ -64,7 +66,7 @@ func (a *app) tofu() func(config.Host) (tofu.Tofu, error) {
 				return nil, err
 			}
 		}
-		tf, err := a.deps.NewTofu(t, a.stderr)
+		tf, err := a.deps.NewTofu(t, tofu.Options{Log: a.stderr, Verbose: a.verbose, Now: a.deps.Now})
 		if err != nil {
 			return nil, &errs.Error{Kind: errs.Preflight, Err: err}
 		}
@@ -72,12 +74,23 @@ func (a *app) tofu() func(config.Host) (tofu.Tofu, error) {
 	}
 }
 
-func (a *app) host() func(config.Host) hostops.Host {
-	return func(h config.Host) hostops.Host { return a.deps.NewHost(h, a.stderr) }
+// host and incus build clients whose commands stream their stderr to log;
+// a nil log streams nothing (the failure still carries its tail).
+func (a *app) host(log io.Writer) func(config.Host) hostops.Host {
+	return func(h config.Host) hostops.Host { return a.deps.NewHost(h, log) }
 }
 
-func (a *app) incus() func(config.Host) incus.Client {
-	return func(h config.Host) incus.Client { return a.deps.NewIncus(h, a.stderr) }
+func (a *app) incus(log io.Writer) func(config.Host) incus.Client {
+	return func(h config.Host) incus.Client { return a.deps.NewIncus(h, log) }
+}
+
+// guestLog is where the env manager's host and guest commands stream:
+// stderr with --verbose, else nowhere.
+func (a *app) guestLog() io.Writer {
+	if a.verbose {
+		return a.stderr
+	}
+	return nil
 }
 
 // manager builds an env.Manager.
@@ -95,8 +108,8 @@ func (a *app) managerFor(s *site) *env.Manager {
 		Secrets: s.secrets,
 		Tofu:    a.tofu(),
 		Client:  a.client(),
-		Host:    a.host(),
-		Incus:   a.incus(),
+		Host:    a.host(a.guestLog()),
+		Incus:   a.incus(a.guestLog()),
 		Now:     a.deps.Now,
 		Log:     a.stderr,
 	}
@@ -110,7 +123,8 @@ func (a *app) moverFor(s *site) *move.Mover {
 	return &move.Mover{
 		Cfg:    s.cfg,
 		Client: a.client(),
-		Host:   a.host(),
+		// vzdump progress is the only sign of life on a long move.
+		Host:   a.host(a.stderr),
 		Runner: a.deps.Runner,
 		Now:    a.deps.Now,
 		Log:    a.stderr,

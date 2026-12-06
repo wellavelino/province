@@ -35,20 +35,23 @@ const (
 )
 
 type world struct {
-	t        *testing.T
-	cfgPath  string
-	stateDir string
-	env      map[string]string
-	tofu     *tofutest.Fake
-	tofuErr  error
-	api      map[string]*proxmoxtest.Fake
-	hosts    map[string]*hostopstest.Fake
-	runner   *runtest.Fake
-	j        *hostopstest.Journal
-	tailnet  *fakeTailnet
-	tokens   map[string]string // expected API token per host
-	tofuTok  []string          // token each NewTofu call got
-	unset    []string          // variables removed from the environment
+	t         *testing.T
+	cfgPath   string
+	stateDir  string
+	env       map[string]string
+	tofu      *tofutest.Fake
+	tofuErr   error
+	api       map[string]*proxmoxtest.Fake
+	hosts     map[string]*hostopstest.Fake
+	runner    *runtest.Fake
+	j         *hostopstest.Journal
+	tailnet   *fakeTailnet
+	tokens    map[string]string // expected API token per host
+	tofuTok   []string          // token each NewTofu call got
+	tofuOpts  []tofu.Options    // options each NewTofu call got
+	hostLogs  []io.Writer       // log each NewHost call got
+	incusLogs []io.Writer       // log each NewIncus call got (incusWorld)
+	unset     []string          // variables removed from the environment
 }
 
 // fakeTailnet records each delete; FindDevice answers found.
@@ -123,8 +126,9 @@ func (w *world) deps() Deps {
 		Unsetenv: func(k string) { w.unset = append(w.unset, k) },
 		Now:      func() time.Time { return time.Date(2026, 11, 8, 10, 15, 0, 0, time.UTC) },
 		Runner:   w.runner,
-		NewTofu: func(token string, _ io.Writer) (tofu.Tofu, error) {
+		NewTofu: func(token string, o tofu.Options) (tofu.Tofu, error) {
 			w.tofuTok = append(w.tofuTok, token)
+			w.tofuOpts = append(w.tofuOpts, o)
 			return w.tofu, w.tofuErr
 		},
 		NewClient: func(h config.Host, token string) proxmox.Client {
@@ -133,7 +137,10 @@ func (w *world) deps() Deps {
 			}
 			return w.api[h.Name]
 		},
-		NewHost:    func(h config.Host, _ io.Writer) hostops.Host { return w.hosts[h.Name] },
+		NewHost: func(h config.Host, log io.Writer) hostops.Host {
+			w.hostLogs = append(w.hostLogs, log)
+			return w.hosts[h.Name]
+		},
 		NewTailnet: func(string, string) env.Tailnet { return w.tailnet },
 	}
 }

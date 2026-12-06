@@ -26,7 +26,7 @@ type Deps struct {
 	Unsetenv   func(string) // removes a secret variable once read; may be nil
 	Now        func() time.Time
 	Runner     run.Runner // the dump -> receive pipe of guest move
-	NewTofu    func(token string, log io.Writer) (tofu.Tofu, error)
+	NewTofu    func(token string, o tofu.Options) (tofu.Tofu, error)
 	NewClient  func(h config.Host, token string) proxmox.Client
 	NewHost    func(h config.Host, log io.Writer) hostops.Host
 	NewIncus   func(h config.Host, log io.Writer) incus.Client
@@ -67,8 +67,8 @@ func DefaultDeps() Deps {
 		Unsetenv: unsetenv,
 		Now:      time.Now,
 		Runner:   local,
-		NewTofu: func(token string, log io.Writer) (tofu.Tofu, error) {
-			return tofu.New(local, exec.LookPath, os.Environ(), token, tofu.Options{Log: log, Verbose: true})
+		NewTofu: func(token string, o tofu.Options) (tofu.Tofu, error) {
+			return tofu.New(local, exec.LookPath, os.Environ(), token, o)
 		},
 		NewClient: func(h config.Host, token string) proxmox.Client {
 			return proxmox.New(h.Endpoint, h.Insecure, token)
