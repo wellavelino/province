@@ -21,9 +21,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # Releases come from main only: refuse a tag on any other commit.
+      # fetch-depth: 0 already fetched every branch, so origin/main is here
+      # without a second fetch (which would need the credentials that
+      # persist-credentials: false removed).
       - name: Tag is on main
         run: |
-          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git rev-parse --verify --quiet origin/main >/dev/null || { echo "origin/main was not fetched" >&2; exit 1; }
           commit=$(git rev-parse "$GITHUB_SHA^{commit}")
           if ! git merge-base --is-ancestor "$commit" origin/main; then
             echo "tag $GITHUB_REF_NAME ($commit) is not on main" >&2
