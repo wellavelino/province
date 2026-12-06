@@ -36,6 +36,9 @@ func (a *app) recipeBakeVarsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if s.cfg.UserFromOS() {
+				return errs.Refusedf("the site config has no user: (it would be %s, the OS user): set user: for a bake, since the baked tools belong to that user", s.cfg.User)
+			}
 			r, err := s.cfg.ResolveRecipe(args[0])
 			if err != nil {
 				return &errs.Error{Kind: errs.Refused, Err: err}

@@ -84,3 +84,21 @@ func TestRecipeBakeVarsUnknownRecipe(t *testing.T) {
 		t.Fatalf("bake-vars touched a host: %d calls", w.calls())
 	}
 }
+
+// An image is tied to the user its tools belong to, so a bake needs the
+// site's user: spelled out, not taken from whoever runs province.
+func TestRecipeBakeVarsNeedsSiteUser(t *testing.T) {
+	w := newWorld(t)
+	withRecipes(t, w)
+	b, err := os.ReadFile(w.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(w.cfgPath, []byte(strings.Replace(string(b), "user: dev\n", "", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := w.run("recipe", "bake-vars", "web")
+	if o.code != 2 || o.stdout != "" || !strings.Contains(o.stderr, "set user:") {
+		t.Fatalf("code %d\nstdout: %s\nstderr: %s", o.code, o.stdout, o.stderr)
+	}
+}

@@ -259,7 +259,7 @@ recipes:
 - **Several projects:** either one image for all of them, from a superset recipe that `include`s each project's recipe, or one agent site config per project, each with its own host `image:`, `state_dir` and gc timer. Several hosts in one config would need `--host`, which the [agent skill](../skills/province-agent-envs/SKILL.md) forbids.
 - **What `--recipe` bakes:** the recipe's packages (version pins included, which `--packages` refuses) and its mise tools, includes merged, for the site's `user:`. Never its dotfiles (personal) or its `run` commands (they use the env's hostname and enable services). `province recipe bake-vars <recipe>` prints exactly what goes in; it reads only the site config.
 - **The recipe still runs at create.** Bootstrap and the recipe run on every create and install whatever is missing, so a stale image costs time, not correctness. Everything an env needs must be in the recipe: the script only warms caches. Pin tool versions exactly (`22.12.0`, not `22` or `latest`), or the recipe may resolve a newer one at create and install it again.
-- **The user:** the bake creates the site's `user:` with no SSH key and no sudo; bootstrap adds those at create. An env with another user installs the tools again.
+- **The user:** `recipe bake-vars` refuses a site config without `user:`, so the image never depends on who ran the bake. The bake creates the site's `user:` with no SSH key and no sudo; bootstrap adds those at create. An env with another user installs the tools again.
 - **Disk:** a recipe and a cache need room, so raise `--disk`. Envs from the image need at least that much `--disk`.
 - **Rebake** weekly for security updates, and when the lockfile changes. A failed bake publishes nothing and keeps the old image.
 
