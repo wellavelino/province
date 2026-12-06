@@ -49,7 +49,7 @@ esac
 	}
 	jq, err := exec.LookPath("jq")
 	if err != nil {
-		t.Fatal("measure-bake.sh needs jq on PATH")
+		t.Fatal("measure-bake.sh needs jq on PATH: see Development in README.md")
 	}
 	if err := os.Symlink(jq, filepath.Join(dir, "jq")); err != nil {
 		t.Fatal(err)

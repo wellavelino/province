@@ -6,6 +6,16 @@ cd "$(git rev-parse --show-toplevel)"
 
 step() { printf '== %s\n' "$*"; }
 
+step "tools"
+missing=""
+for c in go bash jq shellcheck; do
+  command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
+done
+if [ -n "$missing" ]; then
+  echo "verify: missing:$missing (see Development in README.md)" >&2
+  exit 1
+fi
+
 step "gofmt"
 unformatted=$(gofmt -l .)
 if [ -n "$unformatted" ]; then

@@ -511,6 +511,14 @@ Incus hosts add no secret: the incus remote's client certificate lives in your I
 
 ## Development
 
+Requirements for `.claude/verify.sh` and the unit tests:
+
+- Go 1.27.4 or later (see `go.mod`), with cgo (a C compiler) for the race tests;
+- `bash`, [`jq`](https://jqlang.org/download/) and [`shellcheck`](https://github.com/koalaman/shellcheck#installing);
+- `staticcheck` and `govulncheck`, the versions CI pins: `go install honnef.co/go/tools/cmd/staticcheck@v0.8.2` and `go install golang.org/x/vuln/cmd/govulncheck@v1.9.0` (verify.sh skips each one that is not on `PATH`; CI does not).
+
+On Debian or Ubuntu: `sudo apt-get install -y build-essential jq shellcheck`. On macOS: `brew install jq shellcheck`. verify.sh stops first thing, naming what is missing. The tests against real systems below also need OpenTofu, Docker or Incus.
+
 `bash .claude/verify.sh` runs gofmt, vet, build, `go mod tidy -diff`, race tests, shellcheck, and staticcheck and govulncheck (each when installed). Unit tests use fakes only; none talk to a real host.
 
 `bash scripts/tofu-validate.sh` runs `tofu init` and `tofu validate` on every generated config in `internal/tfgen/testdata` (the golden files the tfgen tests compare against), so the real `lxc/incus` and `bpg/proxmox` providers check each attribute. It needs `tofu` and access to the OpenTofu registry, but no credentials or host. After changing a generator, refresh the golden files with `go test ./internal/tfgen -update`, then run it.
