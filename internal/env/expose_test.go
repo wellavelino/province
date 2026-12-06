@@ -35,7 +35,7 @@ func TestExposePublishesAndRecordsURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"pve1 Exec 105 " + statusCmd, "pve1 Exec 105 " + funnelCmd}
+	want := []string{"pve1 Exec 105 true", "pve1 Exec 105 " + statusCmd, "pve1 Exec 105 " + funnelCmd}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}

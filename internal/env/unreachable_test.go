@@ -19,8 +19,9 @@ func sshDown(r *rig) {
 	}
 }
 
-// With the host's SSH down, expose, unexpose and provision change nothing
-// and say so: Preflight (exit 2), as when they asked `pct status` first.
+// With the host's SSH down, expose, unexpose and provision stop at the
+// reach probe, before any change: Preflight (exit 2), as when they asked
+// `pct status` first.
 func TestUnreachableHostIsPreflight(t *testing.T) {
 	for name, op := range map[string]func(r *rig) error{
 		"expose":    func(r *rig) error { _, err := r.m.Expose(ctx, "demo", 3000); return err },
@@ -29,13 +30,16 @@ func TestUnreachableHostIsPreflight(t *testing.T) {
 	} {
 		r := newRig(t)
 		withRecipes(r)
-		bootstrapped(t, r)
+		published(t, r)
 		sshDown(r)
 		err := op(r)
-		if errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), "nothing changed") {
+		if errs.KindOf(err) != errs.Preflight {
 			t.Errorf("%s: kind %v, err = %v", name, errs.KindOf(err), err)
 		}
-		if md := r.metadata(t, "demo"); md.ExposePort != 0 || md.Recipe != "" {
+		if calls := r.hosts["pve1"].Calls(); len(calls) != 1 || calls[0] != "pve1 Exec 105 true" {
+			t.Errorf("%s: calls = %v, want only the reach probe", name, calls)
+		}
+		if md := r.metadata(t, "demo"); md.ExposePort != 3000 || md.PublicURL != demoURL || md.Recipe != "" {
 			t.Errorf("%s: record changed: %+v", name, md)
 		}
 	}
@@ -46,7 +50,7 @@ func TestGuestCommandFailureIsNotPreflight(t *testing.T) {
 	r := newRig(t)
 	bootstrapped(t, r)
 	r.hosts["pve1"].Fail = func(call string) error {
-		if strings.HasPrefix(call, "pve1 Exec") {
+		if strings.HasPrefix(call, "pve1 Exec") && call != "pve1 Exec 105 true" {
 			return &run.ExitError{Cmd: "ssh pve1 pct exec 105", Code: 1, Stderr: "no such command"}
 		}
 		return nil
@@ -71,5 +75,43 @@ func TestDestroyUnreachableGuestWarnsAndDestroys(t *testing.T) {
 	}
 	if exists(r, "demo") {
 		t.Fatal("state dir kept")
+	}
+}
+
+// published seeds demo bootstrapped, running and published on port 3000.
+func published(t *testing.T, r *rig) {
+	t.Helper()
+	bootstrapped(t, r)
+	md := r.metadata(t, "demo")
+	md.ExposePort, md.PublicURL = 3000, demoURL
+	if err := r.m.writeMetadata(r.dir("demo"), md); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Once the probe reached the guest, a later exec that fails, even with
+// ssh's 255 (a dropped connection, or a recipe line exiting 255), may
+// have changed something: Failed (exit 1), never Preflight.
+func TestFailureAfterTheProbeIsFailed(t *testing.T) {
+	for name, op := range map[string]func(r *rig) error{
+		"unexpose":  func(r *rig) error { _, err := r.m.Unexpose(ctx, "demo"); return err },
+		"provision": func(r *rig) error { _, err := r.m.Provision(ctx, "demo", "base"); return err },
+	} {
+		r := newRig(t)
+		withRecipes(r)
+		published(t, r)
+		r.hosts["pve1"].Fail = func(call string) error {
+			if strings.HasPrefix(call, "pve1 Exec") && call != "pve1 Exec 105 true" {
+				return &run.ExitError{Cmd: "ssh pve1 pct exec 105", Code: 255, Stderr: "Connection to pve1 closed by remote host."}
+			}
+			return nil
+		}
+		err := op(r)
+		if errs.KindOf(err) != errs.Failed || strings.Contains(err.Error(), "nothing changed") {
+			t.Errorf("%s: kind %v, err = %v", name, errs.KindOf(err), err)
+		}
+		if md := r.metadata(t, "demo"); md.ExposePort != 3000 || md.PublicURL != demoURL {
+			t.Errorf("%s: record = %+v", name, md)
+		}
 	}
 }

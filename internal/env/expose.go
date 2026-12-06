@@ -86,7 +86,7 @@ func (m *Manager) Unexpose(ctx context.Context, name string) (*ExposeResult, err
 	}
 	// "handler does not exist": nothing is served on 443, already off.
 	if err := g.Exec(ctx, nil, nil, unexposeArgv...); err != nil && !strings.Contains(errText(err), "handler does not exist") {
-		return nil, beforeChange(md, fmt.Errorf("turning off Funnel in %s: %w", name, err))
+		return nil, fmt.Errorf("turning off Funnel in %s: %w", name, err)
 	}
 	md.ExposePort, md.PublicURL = 0, ""
 	if err := m.writeMetadata(m.dir(name), md); err != nil {
@@ -131,6 +131,14 @@ func (m *Manager) runningGuest(ctx context.Context, md *Metadata, verb string) (
 	if err != nil {
 		return nil, err
 	}
+	if st == "running" && !h.IsIncus() {
+		// The API listed it running; exec on Proxmox also needs the host's
+		// SSH. Check it before any change, as `pct status` did: Incus's
+		// listing already came through the same client.
+		if err := g.Exec(ctx, nil, nil, "true"); err != nil {
+			return nil, &errs.Error{Kind: errs.Preflight, Err: fmt.Errorf("env %s (%s on %s) is running, but province cannot run commands in it: %w", name, md.guestRef(h), md.Host, err)}
+		}
+	}
 	if st != "running" {
 		return nil, errs.Refusedf("env %s (%s on %s) is %s; start it first (%s), then re-run env %s",
 			name, md.guestRef(h), md.Host, st, g.StartHint(), verb)
@@ -143,7 +151,7 @@ func (m *Manager) runningGuest(ctx context.Context, md *Metadata, verb string) (
 func (m *Manager) funnelOn(ctx context.Context, g guest, md *Metadata, port int) (string, error) {
 	var out strings.Builder
 	if err := g.Exec(ctx, nil, &out, tsStatusArgv...); err != nil {
-		return "", beforeChange(md, fmt.Errorf("tailscale status in %s: %w", md.Name, err))
+		return "", fmt.Errorf("tailscale status in %s: %w", md.Name, err)
 	}
 	self, err := parseSelf([]byte(out.String()))
 	if err != nil {

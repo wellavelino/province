@@ -77,7 +77,7 @@ func (m *Manager) Provision(ctx context.Context, name, recipeFlag string) (*Prov
 		return nil, errs.Refusedf("env %s has no recipe: pass --recipe <name> (or set defaults.recipe)", name)
 	}
 	if err := m.applyRecipe(ctx, g, md, r); err != nil {
-		return nil, beforeChange(md, err)
+		return nil, err
 	}
 	md.Recipe = r.Name
 	if err := m.writeMetadata(m.dir(name), md); err != nil {
