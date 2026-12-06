@@ -62,6 +62,15 @@ jobs:
           done
           (cd dist && sha256sum -c checksums.txt)
           tar -tzf dist/province_linux_amd64.tar.gz | grep -qx province
+      # install.sh against the snapshot, laid out as the releases root it
+      # reads (latest/download/<file>); PROVINCE_BASE_URL is for tests only.
+      - name: install.sh installs the snapshot
+        run: |
+          rel="$RUNNER_TEMP/releases/latest/download"
+          mkdir -p "$rel"
+          cp dist/province_*.tar.gz dist/checksums.txt "$rel/"
+          PROVINCE_BASE_URL="file://$RUNNER_TEMP/releases" PROVINCE_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
+          "$RUNNER_TEMP/bin/province" --version
 
   tofu-validate:
     name: tofu validate (generated configs against the real providers)

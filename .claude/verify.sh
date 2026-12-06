@@ -34,6 +34,8 @@ for f in internal/bootstrap/bootstrap.sh internal/bootstrap/recipe.sh scripts/to
     exit 1
   fi
 done
+# install.sh runs with any POSIX sh (curl … | sh), not bash.
+shellcheck -s sh install.sh
 
 step "staticcheck"
 if command -v staticcheck >/dev/null 2>&1; then

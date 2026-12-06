@@ -59,7 +59,19 @@ Status: v1. Containers on both backends; VMs (`--kind vm`) on Incus only, Proxmo
 
 ## Install
 
-Download a release binary (Linux and macOS, amd64 and arm64) from [Releases](https://github.com/wellavelino/province/releases) and check it against the release's `checksums.txt`. On Linux:
+Release binaries cover Linux and macOS, amd64 and arm64. The installer downloads the one for your machine from [Releases](https://github.com/wellavelino/province/releases), checks it against the release's `checksums.txt` and installs it to `/usr/local/bin` (with sudo only when that directory is not writable):
+
+```
+curl -fsSL https://raw.githubusercontent.com/wellavelino/province/main/install.sh | sh
+```
+
+It is short; [read it first](install.sh) if you prefer. It downloads nothing else and sends nothing anywhere. Set `PROVINCE_VERSION=vX.Y.Z` for a given release instead of the latest, and `PROVINCE_INSTALL_DIR` for another directory, e.g. without sudo:
+
+```
+curl -fsSL https://raw.githubusercontent.com/wellavelino/province/main/install.sh | PROVINCE_INSTALL_DIR="$HOME/.local/bin" sh
+```
+
+Or do the same by hand. On Linux:
 
 ```
 (
