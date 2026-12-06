@@ -283,6 +283,8 @@ rm -rf "$dir"
 
 In the env, install from the store with `pnpm install --frozen-lockfile --prefer-offline` (or `--offline`, which fails if the store lacks a package).
 
+To measure what the image saves on your host, `bash scripts/measure-bake.sh --help` alternates envs from the base and the project image and reports the median `timings_ms` and install times. It creates and destroys real envs: run it yourself, not from an agent.
+
 ## Free page reporting
 
 A VM's QEMU process keeps every page the guest has touched: when the guest frees memory, the host does not get it back until the VM stops. `free_page_reporting: true` on an Incus host turns on virtio-balloon free page reporting in its VMs: the guest reports the pages it frees and QEMU drops them, so a long-lived VM's host memory falls back after a spike (on a test host, a 2 GiB VM went from about 1.9 GiB back to about 0.4 GiB within 30 s of freeing 1.5 GiB). It is off by default and does nothing for containers. Turn it on for a host of long-lived agent VMs. An env takes the host's setting until its first apply and keeps it from then on: turning it on or off changes envs applied after that, not running ones (destroy one and plan it again to change it).
