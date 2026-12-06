@@ -160,7 +160,7 @@ func (b pveBackend) mainTF(md *Metadata, keys []string, p planned) ([]byte, erro
 	if storage == "" {
 		storage = b.m.Cfg.Defaults.Storage
 	}
-	return tfgen.Generate(tfgen.LXC{
+	return tfgen.GenerateProxmox(tfgen.Proxmox{
 		Name: md.Name, VMID: p.VMID, Node: b.h.Node, Endpoint: b.h.Endpoint, Insecure: b.h.Insecure,
 		Template: b.m.Cfg.Defaults.Template, Storage: storage, Bridge: b.m.Cfg.Defaults.Bridge,
 		CPU: md.CPU, RAM: md.RAM, Disk: md.Disk, Keys: keys,

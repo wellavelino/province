@@ -5,14 +5,14 @@ package tfgen
 
 import "encoding/json"
 
-// ProviderVersion pins bpg/proxmox.
-const ProviderVersion = "0.120.0"
+// ProxmoxProviderVersion pins bpg/proxmox.
+const ProxmoxProviderVersion = "0.120.0"
 
-// ResourceAddress is the container's address in the generated config.
-const ResourceAddress = "proxmox_virtual_environment_container.env"
+// ProxmoxResourceAddress is the container's address in the generated config.
+const ProxmoxResourceAddress = "proxmox_virtual_environment_container.env"
 
-// LXC describes one container environment.
-type LXC struct {
+// Proxmox describes one Proxmox VE LXC container environment.
+type Proxmox struct {
 	Name     string
 	VMID     int // explicit vm_id, free on every host
 	Node     string
@@ -130,8 +130,8 @@ type output struct {
 	Value expr `json:"value"`
 }
 
-// Generate renders main.tf.json for l.
-func Generate(l LXC) ([]byte, error) {
+// GenerateProxmox renders main.tf.json for a Proxmox container.
+func GenerateProxmox(l Proxmox) ([]byte, error) {
 	c := container{
 		NodeName:     lit(l.Node),
 		VMID:         l.VMID,
@@ -165,11 +165,11 @@ func Generate(l LXC) ([]byte, error) {
 	}
 	f := file{
 		Terraform: terraform{RequiredProviders: map[string]requiredProvider{
-			"proxmox": {Source: "bpg/proxmox", Version: lit(ProviderVersion)},
+			"proxmox": {Source: "bpg/proxmox", Version: lit(ProxmoxProviderVersion)},
 		}},
 		Provider: map[string]provider{"proxmox": {Endpoint: lit(l.Endpoint), Insecure: l.Insecure}},
 		Resource: resources{Container: map[string]container{"env": c}},
-		Output:   map[string]output{"vmid": {Value: expr("${" + ResourceAddress + ".vm_id}")}},
+		Output:   map[string]output{"vmid": {Value: expr("${" + ProxmoxResourceAddress + ".vm_id}")}},
 	}
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {

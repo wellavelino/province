@@ -73,10 +73,10 @@ func (m *Manager) Rehome(ctx context.Context, name string, to config.Host, vmid 
 		}
 		steps = append(steps, "tofu init -input=false")
 		if !stateRemoved {
-			steps = append(steps, "tofu state rm "+tfgen.ResourceAddress)
+			steps = append(steps, "tofu state rm "+tfgen.ProxmoxResourceAddress)
 		}
 		return append(steps,
-			"tofu import "+tfgen.ResourceAddress+" "+importID,
+			"tofu import "+tfgen.ProxmoxResourceAddress+" "+importID,
 			fmt.Sprintf(`then remove "tofu_out_of_sync" and "tofu_fix" from %s`, filepath.Join(dir, MetadataFile)))
 	}
 	fail := func(stateRemoved bool, err error) *RehomeResult {
@@ -112,10 +112,10 @@ func (m *Manager) Rehome(ctx context.Context, name string, to config.Host, vmid 
 	if err := tf.Init(ctx, dir); err != nil {
 		return fail(false, err)
 	}
-	if err := tf.StateRm(ctx, dir, tfgen.ResourceAddress); err != nil {
+	if err := tf.StateRm(ctx, dir, tfgen.ProxmoxResourceAddress); err != nil {
 		return fail(false, err)
 	}
-	if err := tf.Import(ctx, dir, tfgen.ResourceAddress, importID); err != nil {
+	if err := tf.Import(ctx, dir, tfgen.ProxmoxResourceAddress, importID); err != nil {
 		return fail(true, err)
 	}
 	md.TofuOutOfSync, md.TofuFix = false, nil
