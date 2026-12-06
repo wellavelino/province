@@ -128,7 +128,7 @@ func (m *Manager) runningGuest(ctx context.Context, md *Metadata, verb string) (
 	case err != nil:
 		return nil, err
 	case !found:
-		return nil, errs.Preflightf("env %s's container (%s) is not on %s", name, md.guestRef(h), md.Host)
+		return nil, errs.Preflightf("env %s's %s (%s) is not on %s", name, md.guestNoun(), md.guestRef(h), md.Host)
 	}
 	g, err := b.guest(md)
 	if err != nil {

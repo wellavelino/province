@@ -83,7 +83,7 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 		// exec fails on a stopped container, so only log out a running one.
 		switch st, err := g.Status(ctx); {
 		case !found:
-			m.logf("info: %s's container is gone from %s; skipping tailscale logout", name, md.Host)
+			m.logf("info: %s's %s is gone from %s; skipping tailscale logout", name, md.guestNoun(), md.Host)
 		case err != nil:
 			warn("skipped tailscale logout in %s: status check failed: %v", name, err)
 		case st != "running":

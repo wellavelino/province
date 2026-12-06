@@ -256,3 +256,19 @@ func TestIncusExposeResultNamesTheInstance(t *testing.T) {
 		t.Fatalf("unexpose JSON = %s", b)
 	}
 }
+
+// Messages about a VM env's guest call it a VM.
+func TestVMEnvMessagesSayVM(t *testing.T) {
+	r := newRig(t)
+	withIncus(t, r)
+	seed(t, r, Metadata{Name: "api", Backend: "incus", Kind: KindVM, Host: "box", Instance: "api", Status: StatusBootstrapped})
+	if _, err := r.m.Unexpose(ctx, "api", true); errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), "env api's VM (") {
+		t.Fatalf("unexpose of a missing VM: %v", err)
+	}
+	if _, err := r.m.Destroy(ctx, "api", true); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.log.String(), "api's VM is gone from box") {
+		t.Fatalf("log:\n%s", r.log)
+	}
+}
