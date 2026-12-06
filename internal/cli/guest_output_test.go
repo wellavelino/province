@@ -73,3 +73,30 @@ func TestJSONErrorWithGuestOutput(t *testing.T) {
 		t.Fatalf("stderr = %q", o.stderr)
 	}
 }
+
+// Without -v the guest's output was not streamed, so the text-mode error
+// names --verbose after the guest output block; not with -v, and never in
+// the --json document.
+func TestGuestOutputHintNamesVerbose(t *testing.T) {
+	const hint = "province: re-run with --verbose to see the guest's full output\n"
+	w := newWorld(t)
+	w.hosts["pve1"].Fail = func(c string) error {
+		if strings.Contains(c, "Exec") {
+			ee := run.MarkGuest(&run.ExitError{Cmd: "ssh -- pve1 pct exec 105 -- bash -s", Code: 100, Stderr: "E: boom\n"})
+			return fmt.Errorf("pct exec 105 on pve1: %w", ee)
+		}
+		return nil
+	}
+	o := w.run("env", "create", "demo", "--apply")
+	if o.code != 1 || !strings.HasSuffix(o.stderr, "guest output:\n  E: boom\n"+hint) {
+		t.Fatalf("quiet: %d %q", o.code, o.stderr)
+	}
+	o = w.run("env", "create", "demo", "--apply", "-v")
+	if o.code != 1 || !strings.Contains(o.stderr, "guest output:\n  E: boom\n") || strings.Contains(o.stderr, "--verbose") {
+		t.Fatalf("verbose: %d %q", o.code, o.stderr)
+	}
+	o = w.run("env", "create", "demo", "--apply", "--json")
+	if o.code != 1 || strings.Contains(o.stdout+o.stderr, "--verbose") {
+		t.Fatalf("json: %d %q %q", o.code, o.stdout, o.stderr)
+	}
+}

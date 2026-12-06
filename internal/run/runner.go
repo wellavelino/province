@@ -47,8 +47,9 @@ type ExitError struct {
 	Guest bool
 }
 
-// ErrorLines caps the stderr lines an ExitError puts in its message; the
-// full output was already streamed to the operator.
+// ErrorLines caps the stderr lines an ExitError puts in its message. The
+// full output reaches the operator only where it is streamed (the CLI's
+// --verbose) or dumped on failure (quiet tofu commands).
 const ErrorLines = 15
 
 func (e *ExitError) Error() string {

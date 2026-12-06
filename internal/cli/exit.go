@@ -27,7 +27,8 @@ func (r reported) Unwrap() error { return r.error }
 
 // writeError reports err, scrubbed: as the single JSON document on stdout
 // with --json, else as a line on stderr, followed by any guest output,
-// labelled and indented.
+// labelled and indented, and without --verbose a hint that a re-run with
+// it shows the guest's full output (only its tail is kept).
 func (a *app) writeError(err error) {
 	msg := a.red.Scrub(err.Error())
 	guest := a.red.Scrub(errs.GuestOutput(err))
@@ -42,5 +43,8 @@ func (a *app) writeError(err error) {
 	fmt.Fprintf(a.stderr, "province: %s\n", escapeControl(msg))
 	if guest != "" {
 		fmt.Fprintf(a.stderr, "guest output:\n  %s\n", strings.ReplaceAll(escapeControl(guest), "\n", "\n  "))
+		if !a.verbose {
+			fmt.Fprintln(a.stderr, "province: re-run with --verbose to see the guest's full output")
+		}
 	}
 }
