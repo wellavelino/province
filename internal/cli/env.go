@@ -59,10 +59,9 @@ func (a *app) envCreateCmd() *cobra.Command {
 		Short: "Plan (default) or, with --apply, create and bootstrap an environment",
 		Args:  exactArgs(1, "name"),
 		RunE: a.action(func(cmd *cobra.Command, args []string) error {
-			switch o.Kind {
-			case "", env.KindLXC, env.KindVM: // env.Create checks vm against the host
-			default:
-				return errs.Refusedf("--kind must be lxc or vm, got %q", o.Kind)
+			// Before the config loads; env.Create checks vm against the host.
+			if err := env.CheckKind(o.Kind); err != nil {
+				return err
 			}
 			if cmd.Flags().Changed("ttl") {
 				d, err := parseTTL(ttl)

@@ -375,9 +375,18 @@ func (m *Manager) createKind(o CreateOpts, md *Metadata, h config.Host) (string,
 			return "", errs.Preflightf("tailscale.tun is device, which passes the host's /dev/net/tun into a container; env %s would be a VM, which has its own kernel and /dev/net/tun, so there is nothing to pass through: set tailscale.tun to userspace (the default) to create VMs", o.Name)
 		}
 	default:
-		return "", errs.Refusedf("--kind must be lxc or vm, got %q", kind)
+		return "", CheckKind(kind)
 	}
 	return kind, nil
+}
+
+// CheckKind refuses a --kind other than lxc, vm or empty (the default).
+func CheckKind(kind string) error {
+	switch kind {
+	case "", KindLXC, KindVM:
+		return nil
+	}
+	return errs.Refusedf("--kind must be lxc or vm, got %q", kind)
 }
 
 func (m *Manager) createHost(o CreateOpts, md *Metadata) (config.Host, error) {
