@@ -6,6 +6,7 @@
 #   incus-bake-image.sh [--remote local] [--project P] [--alias A]
 #                       [--base images:debian/13] [--docker]
 #                       [--locales "en_US.UTF-8 ..."]
+#                       [--packages "rsync git ..."]
 #                       [--disk GiB] [--print-payload]
 #
 # It launches a builder VM, runs the real bootstrap script's install
@@ -25,6 +26,10 @@
 # guest_locales, or bootstrap generates the missing ones. --locales ""
 # bakes none.
 #
+# --packages lists extra Debian packages to install, space-separated:
+# bake in a recipe's `packages` (an agent host's rsync and git, say) so
+# bootstrap finds them installed instead of running apt for every env.
+#
 # The image is a cache, not a source of truth: bootstrap still runs and
 # installs anything missing. It does not update itself the way images:
 # does, so rebake it regularly for security updates.
@@ -32,7 +37,7 @@
 set -euo pipefail
 
 remote=local project="" alias=province/debian-13 base=images:debian/13
-docker=0 locales=en_US.UTF-8 disk=4 print=0
+docker=0 locales=en_US.UTF-8 packages="" disk=4 print=0
 here=$(cd "$(dirname "$0")" && pwd)
 src="$here/../internal/bootstrap/bootstrap.sh"
 
@@ -49,11 +54,16 @@ while [ $# -gt 0 ]; do
   --base) base=$2; shift 2 ;;
   --docker) docker=1; shift ;;
   --locales) locales=$2; shift 2 ;;
+  --packages) packages=$2; shift 2 ;;
   --disk) disk=$2; shift 2 ;;
   --print-payload) print=1; shift ;;
   -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
   *) die "unknown argument: $1" ;;
   esac
+done
+
+for p in $packages; do
+  [[ $p =~ ^[a-z0-9][a-z0-9.+-]+$ ]] || die "--packages: $p is not a package name"
 done
 
 payload() {
@@ -73,6 +83,9 @@ install_base
 setup_locales
 install_tailscale
 STEPS
+  if [ -n "${packages// /}" ]; then
+    echo "apt_install $(tr -s ' ' <<<"$packages" | sed 's/^ //; s/ $//')"
+  fi
   if [ "$docker" = 1 ]; then
     cat <<'STEPS'
 docker_package

@@ -115,3 +115,25 @@ exit 0
 		t.Fatalf("launch:\n%s", argv)
 	}
 }
+
+// --packages bakes a recipe's apt packages in, so a recipe that lists
+// them finds them installed; a name that is not a Debian package name is
+// refused before anything is launched.
+func TestBakePackages(t *testing.T) {
+	_, steps := bakePayload(t, "--packages", "rsync git xz-utils")
+	if !strings.Contains(steps, "apt_install rsync git xz-utils\n") {
+		t.Errorf("steps do not install --packages:\n%s", steps)
+	}
+	if !strings.Contains(steps, "install_base\n") || strings.Index(steps, "apt_install rsync") < strings.Index(steps, "install_base\n") {
+		t.Errorf("--packages not installed after install_base:\n%s", steps)
+	}
+	if _, steps := bakePayload(t); strings.Contains(steps, "apt_install") {
+		t.Errorf("steps install packages without --packages:\n%s", steps)
+	}
+	cmd := exec.Command("bash", "incus-bake-image.sh", "--print-payload", "--packages", "rsync; rm -rf /")
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "not a package name") {
+		t.Errorf("bad package name accepted: err=%v\n%s", err, out)
+	}
+}
