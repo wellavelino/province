@@ -24,7 +24,7 @@ func sshDown(r *rig) {
 // `pct status` first.
 func TestUnreachableHostIsPreflight(t *testing.T) {
 	for name, op := range map[string]func(r *rig) error{
-		"expose":    func(r *rig) error { _, err := r.m.Expose(ctx, "demo", 3000); return err },
+		"expose":    func(r *rig) error { _, err := r.m.Expose(ctx, "demo", 8080); return err },
 		"unexpose":  func(r *rig) error { _, err := r.m.Unexpose(ctx, "demo"); return err },
 		"provision": func(r *rig) error { _, err := r.m.Provision(ctx, "demo", "base"); return err },
 	} {
@@ -110,7 +110,7 @@ func TestFailureAfterTheProbeIsFailed(t *testing.T) {
 		if errs.KindOf(err) != errs.Failed || strings.Contains(err.Error(), "nothing changed") {
 			t.Errorf("%s: kind %v, err = %v", name, errs.KindOf(err), err)
 		}
-		if md := r.metadata(t, "demo"); md.ExposePort != 3000 || md.PublicURL != demoURL {
+		if md := r.metadata(t, "demo"); md.ExposePort != 3000 || md.PublicURL != demoURL || md.Recipe != "" {
 			t.Errorf("%s: record = %+v", name, md)
 		}
 	}
