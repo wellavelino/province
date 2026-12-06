@@ -20,6 +20,11 @@
 # With --docker, Docker is installed but disabled: bootstrap enables it
 # for envs created with --docker, so the others do not run it.
 #
+# --locales (default en_US.UTF-8, guest_locales' default) lists the
+# locales to generate in the image, space-separated; match your site's
+# guest_locales, or bootstrap generates the missing ones. --locales ""
+# bakes none.
+#
 # The image is a cache, not a source of truth: bootstrap still runs and
 # installs anything missing. It does not update itself the way images:
 # does, so rebake it regularly for security updates.
@@ -27,7 +32,7 @@
 set -euo pipefail
 
 remote=local project="" alias=province/debian-13 base=images:debian/13
-docker=0 locales="" disk=4 print=0
+docker=0 locales=en_US.UTF-8 disk=4 print=0
 here=$(cd "$(dirname "$0")" && pwd)
 src="$here/../internal/bootstrap/bootstrap.sh"
 

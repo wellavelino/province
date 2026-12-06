@@ -66,8 +66,17 @@ func TestBakePayloadWithoutDocker(t *testing.T) {
 	if strings.Contains(steps, "docker") {
 		t.Errorf("steps install Docker without --docker:\n%s", steps)
 	}
-	if !strings.Contains(steps, "P_LOCALES=''") {
-		t.Errorf("steps set locales without --locales:\n%s", steps)
+}
+
+// Without --locales the image has guest_locales' default, en_US.UTF-8, so
+// a bootstrap with the default config does not generate it; --locales ""
+// bakes none.
+func TestBakeLocalesDefault(t *testing.T) {
+	if _, steps := bakePayload(t); !strings.Contains(steps, "P_LOCALES=en_US.UTF-8\n") {
+		t.Errorf("steps without --locales do not bake en_US.UTF-8:\n%s", steps)
+	}
+	if _, steps := bakePayload(t, "--locales", ""); !strings.Contains(steps, "P_LOCALES=''") {
+		t.Errorf("steps with --locales \"\" set locales:\n%s", steps)
 	}
 }
 
