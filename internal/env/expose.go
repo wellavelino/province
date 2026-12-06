@@ -86,7 +86,7 @@ func (m *Manager) Unexpose(ctx context.Context, name string) (*ExposeResult, err
 	}
 	// "handler does not exist": nothing is served on 443, already off.
 	if err := g.Exec(ctx, nil, nil, unexposeArgv...); err != nil && !strings.Contains(errText(err), "handler does not exist") {
-		return nil, fmt.Errorf("turning off Funnel in %s: %w", name, err)
+		return nil, beforeChange(md, fmt.Errorf("turning off Funnel in %s: %w", name, err))
 	}
 	md.ExposePort, md.PublicURL = 0, ""
 	if err := m.writeMetadata(m.dir(name), md); err != nil {
@@ -143,7 +143,7 @@ func (m *Manager) runningGuest(ctx context.Context, md *Metadata, verb string) (
 func (m *Manager) funnelOn(ctx context.Context, g guest, md *Metadata, port int) (string, error) {
 	var out strings.Builder
 	if err := g.Exec(ctx, nil, &out, tsStatusArgv...); err != nil {
-		return "", fmt.Errorf("tailscale status in %s: %w", md.Name, err)
+		return "", beforeChange(md, fmt.Errorf("tailscale status in %s: %w", md.Name, err))
 	}
 	self, err := parseSelf([]byte(out.String()))
 	if err != nil {

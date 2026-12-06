@@ -2,8 +2,12 @@ package env
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+
+	"github.com/wellavelino/province/internal/errs"
+	"github.com/wellavelino/province/internal/run"
 
 	"github.com/wellavelino/province/internal/hostops"
 	"github.com/wellavelino/province/internal/incus"
@@ -26,7 +30,33 @@ type pveGuest struct {
 }
 
 func (g pveGuest) Exec(ctx context.Context, stdin io.Reader, stdout io.Writer, argv ...string) error {
-	return g.host.Exec(ctx, g.vmid, stdin, stdout, argv...)
+	err := g.host.Exec(ctx, g.vmid, stdin, stdout, argv...)
+	// ssh exits 255 when it cannot reach the host.
+	if ee := (*run.ExitError)(nil); errors.As(err, &ee) && ee.Code == 255 {
+		return &unreachableError{host: g.name, err: err}
+	}
+	return err
+}
+
+// unreachableError marks an exec that never reached the guest: ssh to its
+// Proxmox host failed. Its kind stays the wrapped error's.
+type unreachableError struct {
+	host string
+	err  error
+}
+
+func (e *unreachableError) Error() string { return e.err.Error() }
+func (e *unreachableError) Unwrap() error { return e.err }
+
+// beforeChange makes err, from the first exec of a command that changes
+// env md, a Preflight error when that exec never reached the guest: then
+// nothing changed.
+func beforeChange(md *Metadata, err error) error {
+	var u *unreachableError
+	if errors.As(err, &u) {
+		return &errs.Error{Kind: errs.Preflight, Err: fmt.Errorf("could not reach host %s to run commands in env %s, so nothing changed: %w", u.host, md.Name, err)}
+	}
+	return err
 }
 
 func (g pveGuest) StartHint() string { return fmt.Sprintf("`pct start %d` on %s", g.vmid, g.name) }
