@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-var installTargets = []string{"linux_amd64", "linux_arm64", "darwin_amd64", "darwin_arm64"}
+var installTargets = []string{"linux_amd64", "linux_arm64"}
 
 // fakeRelease writes, under dir, the files one release serves: an archive per
 // target holding a `province` that prints version, and checksums.txt.
@@ -162,6 +162,27 @@ func TestInstallUnknownArch(t *testing.T) {
 	}
 	if !strings.Contains(out, "riscv64") {
 		t.Errorf("error does not name the architecture:\n%s", out)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("install dir holds %d entries, want none", len(entries))
+	}
+}
+
+// macOS has no release build yet: the installer says so and installs nothing.
+func TestInstallRefusesMacOS(t *testing.T) {
+	root := fakeReleases(t)
+	fakeBin := t.TempDir()
+	uname := "#!/bin/sh\ncase \"$1\" in -s) echo Darwin ;; -m) echo arm64 ;; *) exit 1 ;; esac\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "uname"), []byte(uname), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	out, err := runInstall(t, root, fakeBin, "PROVINCE_INSTALL_DIR="+dir)
+	if err == nil {
+		t.Fatalf("macOS accepted:\n%s", out)
+	}
+	if !strings.Contains(out, "macOS is still under development") {
+		t.Errorf("error does not say macOS is under development:\n%s", out)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 		t.Errorf("install dir holds %d entries, want none", len(entries))

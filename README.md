@@ -59,7 +59,7 @@ Status: v1. Containers on both backends; VMs (`--kind vm`) on Incus only, Proxmo
 
 ## Install
 
-Release binaries cover Linux and macOS, amd64 and arm64. The installer downloads the one for your machine from [Releases](https://github.com/wellavelino/province/releases), checks it against the release's `checksums.txt` and installs it to `/usr/local/bin` (with sudo only when that directory is not writable):
+Release binaries cover Linux, amd64 and arm64. macOS is still under development: there is no macOS build yet. The installer downloads the one for your machine from [Releases](https://github.com/wellavelino/province/releases), checks it against the release's `checksums.txt` and installs it to `/usr/local/bin` (with sudo only when that directory is not writable):
 
 ```
 curl -fsSL https://raw.githubusercontent.com/wellavelino/province/main/install.sh | sh
@@ -90,7 +90,7 @@ Or do the same by hand. On Linux:
 
 It stops at the first failure (`set -e`; do not chain the block with `&&`, which turns that off): a failed download or a checksum mismatch installs nothing.
 
-On macOS use `province_darwin_<arch>.tar.gz` and `shasum -a 256 --ignore-missing -c checksums.txt`. Each archive also has a build provenance attestation: `gh attestation verify province_linux_amd64.tar.gz --repo wellavelino/province`.
+Each archive also has a build provenance attestation: `gh attestation verify province_linux_amd64.tar.gz --repo wellavelino/province`.
 
 Or build it with Go 1.27.4 or later (see `go.mod`):
 

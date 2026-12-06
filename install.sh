@@ -23,8 +23,8 @@ die() {
 main() {
 	case $(uname -s) in
 	Linux) os=linux ;;
-	Darwin) os=darwin ;;
-	*) die "no release build for OS $(uname -s) (Linux and macOS only); try: go install github.com/wellavelino/province/cmd/province@latest" ;;
+	Darwin) die "macOS is still under development: there is no release build yet" ;;
+	*) die "no release build for OS $(uname -s) (Linux only); try: go install github.com/wellavelino/province/cmd/province@latest" ;;
 	esac
 	case $(uname -m) in
 	x86_64 | amd64) arch=amd64 ;;

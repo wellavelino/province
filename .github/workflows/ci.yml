@@ -56,10 +56,10 @@ jobs:
       # The names the README's install steps download.
       - name: Archives and checksums.txt exist
         run: |
-          for f in province_linux_amd64.tar.gz province_linux_arm64.tar.gz \
-                   province_darwin_amd64.tar.gz province_darwin_arm64.tar.gz checksums.txt; do
+          for f in province_linux_amd64.tar.gz province_linux_arm64.tar.gz checksums.txt; do
             test -s "dist/$f" || { echo "dist/$f is missing" >&2; ls dist >&2; exit 1; }
           done
+          if ls dist/province_darwin_* >/dev/null 2>&1; then echo "unexpected macOS build" >&2; exit 1; fi
           (cd dist && sha256sum -c checksums.txt)
           tar -tzf dist/province_linux_amd64.tar.gz | grep -qx province
       # install.sh against the snapshot, laid out as the releases root it

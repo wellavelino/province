@@ -21,8 +21,7 @@ builds:
       - -s -w
     mod_timestamp: "{{ .CommitTimestamp }}"
     goos:
-      - linux
-      - darwin
+      - linux # macOS is still under development: no release build yet
     goarch:
       - amd64
       - arm64
