@@ -143,7 +143,7 @@ func TestUntrustedHostCLI(t *testing.T) {
 	box.Networks = []string{"incusbr0"}
 	box.ServerInfo = incus.Server{Extensions: []string{"network_acl", incus.ExtBridgeACLDevices}, Firewall: "nftables"}
 	box.NetworkInfo = map[string]incus.Network{"incusbr0": {Name: "incusbr0", Type: "bridge", Managed: true,
-		Config: map[string]string{"ipv4.address": "10.148.12.1/24"}}}
+		Config: map[string]string{"ipv4.address": "10.0.100.1/24"}}}
 
 	o := runCLI(t, d, "env", "create", "task", "--host", "box", "--json")
 	var plan map[string]any

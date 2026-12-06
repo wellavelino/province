@@ -70,7 +70,7 @@
             "action": "allow",
             "state": "enabled",
             "protocol": "udp",
-            "destination": "10.148.12.1,fd42:4c6f:2f3a:1b2c::1",
+            "destination": "10.0.100.1,fd42::1",
             "destination_port": "53,67,547"
           },
           {
@@ -78,7 +78,7 @@
             "action": "allow",
             "state": "enabled",
             "protocol": "tcp",
-            "destination": "10.148.12.1,fd42:4c6f:2f3a:1b2c::1",
+            "destination": "10.0.100.1,fd42::1",
             "destination_port": "53"
           }
         ]

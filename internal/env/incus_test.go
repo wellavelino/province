@@ -160,7 +160,7 @@ func isolate(r *rig, f *incustest.Fake) {
 	h.Network, h.Isolated = "incusbr0", true
 	f.ServerInfo = incus.Server{Extensions: []string{"network_acl", incus.ExtBridgeACLDevices}, Firewall: "nftables"}
 	f.NetworkInfo = map[string]incus.Network{"incusbr0": {Name: "incusbr0", Type: "bridge", Managed: true,
-		Config: map[string]string{"ipv4.address": "10.148.12.1/24", "ipv6.address": "fd42:4c6f:2f3a:1b2c::1/64"}}}
+		Config: map[string]string{"ipv4.address": "10.0.100.1/24", "ipv6.address": "fd42::1/64"}}}
 }
 
 func TestIncusIsolatedCreate(t *testing.T) {
@@ -178,7 +178,7 @@ func TestIncusIsolatedCreate(t *testing.T) {
 		t.Fatalf("metadata = %+v", md)
 	}
 	tf, _ := os.ReadFile(filepath.Join(r.dir("api"), "main.tf.json"))
-	for _, s := range []string{`"incus_network_acl"`, `"security.acls": "province-api"`, `"destination": "10.148.12.1,fd42:4c6f:2f3a:1b2c::1"`} {
+	for _, s := range []string{`"incus_network_acl"`, `"security.acls": "province-api"`, `"destination": "10.0.100.1,fd42::1"`} {
 		if !strings.Contains(string(tf), s) {
 			t.Errorf("main.tf.json lacks %s:\n%s", s, tf)
 		}
@@ -225,7 +225,7 @@ func TestIncusIsolatedPreflight(t *testing.T) {
 	box := withIncus(t, r)
 	isolate(r, box)
 	n := box.NetworkInfo["incusbr0"]
-	n.Config = map[string]string{"ipv4.address": "none", "ipv6.address": "fd42:4c6f:2f3a:1b2c::1/64"}
+	n.Config = map[string]string{"ipv4.address": "none", "ipv6.address": "fd42::1/64"}
 	box.NetworkInfo["incusbr0"] = n
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box"}); err != nil {
 		t.Fatal(err)

@@ -28,10 +28,10 @@ import (
 
 const (
 	tmpl     = "local:vztmpl/debian-13-standard_13.0-1_amd64.tar.zst"
-	apiToken = "province@pve!cli=0b8e7d6c-1111-2222-3333-444455556666"
-	token2   = "province@pve!cli2=7f3a9c1e-aaaa-bbbb-cccc-ddddeeeeffff"
-	authKey  = "tskey-auth-kSECRET-0123456789"
-	apiKey   = "tskey-api-kSECRET-9876543210"
+	apiToken = "province@pve!cli=FAKE-EXAMPLE-0000-1111-222233334444"
+	token2   = "province@pve!cli2=FAKE-EXAMPLE-5555-6666-777788889999"
+	authKey  = "tskey-auth-kFAKE-EXAMPLE-0123456789"
+	apiKey   = "tskey-api-kFAKE-EXAMPLE-9876543210"
 )
 
 type world struct {
@@ -269,7 +269,7 @@ func TestSecretsRedactedInBothModes(t *testing.T) {
 		t.Fatalf("json: %d %+v", o.code, doc)
 	}
 	for _, out := range []string{o.stdout, o.stderr} {
-		if strings.Contains(out, apiToken) || strings.Contains(out, authKey) || strings.Contains(out, "0b8e7d6c-1111") {
+		if strings.Contains(out, apiToken) || strings.Contains(out, authKey) || strings.Contains(out, "FAKE-EXAMPLE-0000") {
 			t.Fatalf("secret printed: %s", out)
 		}
 	}

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const token = "province@pve!cli=0b8e7d6c-1111-2222-3333-444455556666"
+const token = "province@pve!cli=FAKE-EXAMPLE-0000-1111-222233334444"
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
