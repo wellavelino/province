@@ -178,6 +178,10 @@ Recipes go into the guest as a plain script. Don't put tokens or passwords in th
 
 Recipes only come from your own site config. Province never runs setup from a project repo it clones.
 
+## Baking a recipe into an image
+
+On an Incus host, a VM image can carry a recipe's packages and tools, so creating an env does not install them again: see [Bake an image per project](incus.md#bake-an-image-per-project). Only packages and tools are baked, never dotfiles or `run` commands, and the recipe still runs at every create. No secret may go into an image.
+
 ## When a recipe fails
 
 During `env create --apply`, a failing recipe does not undo the env: it is bootstrapped and on the tailnet. The command exits 1, names the step that failed, and tells you to fix the recipe and run `province env provision <name>`.

@@ -216,18 +216,72 @@ hosts:
   - { name: agent, backend: incus, remote: box, network: incusbr0, isolated: true, untrusted: true, image: province/debian-13 }
 ```
 
-What the script does, so you can do it by hand without the repo:
+What the script does, so you can do it by hand without the repo. Each phase is its own `incus exec … bash -s`, so a failed one stops the bake before anything is published:
 
 1. `incus launch images:debian/13 box:province-bake --vm -d root,size=4GiB` and wait until `incus exec` answers.
-2. Run the install functions of `internal/bootstrap/bootstrap.sh` in it (`wait_network`, `install_base`, `setup_locales`, `install_tailscale`, `apt_install <packages>` for any `--packages`, and for Docker `docker_package`, then `systemctl disable --now docker.service docker.socket containerd.service`), with `P_TUN=userspace`. No auth key, no user, no tailnet join.
-3. Seal it: stop `tailscaled` and empty `/var/lib/tailscale`, `apt-get clean`, remove `/var/lib/apt/lists/*` and `/etc/ssh/ssh_host_*`, empty `/etc/machine-id`, vacuum the journal, `fstrim -a`. Each clone then gets its own machine-id (and so its own DHCP identity), SSH host keys and Tailscale node.
-4. `incus stop`, `incus publish box:province-bake box: --alias province/debian-13 --reuse`, `incus delete box:province-bake`.
+2. Install: run the install functions of `internal/bootstrap/bootstrap.sh` in it (`wait_network`, `install_base`, `setup_locales`, `install_tailscale`, `apt_install <packages>` for any `--packages`, and for Docker `docker_package`, then `systemctl disable --now docker.service docker.socket containerd.service`), with `P_TUN=userspace`. No auth key, no user, no tailnet join.
+3. Recipe, only with `--recipe` (see [Bake an image per project](#bake-an-image-per-project)): the lines `province recipe bake-vars <recipe>` prints, `useradd -m -s /bin/bash <user>` (no SSH key, no sudo), then `internal/bootstrap/recipe.sh` unchanged. Only then does the image have a user.
+4. Script, only with `--script`: copy the hook and each `--input` to `/run/province-bake/` and run the hook there as root.
+5. Seal it: stop `tailscaled` and empty `/var/lib/tailscale`, remove `/run/province-bake`, `apt-get clean`, remove `/var/lib/apt/lists/*` and `/etc/ssh/ssh_host_*`, empty `/etc/machine-id`, vacuum the journal, `fstrim -a`. Each clone then gets its own machine-id (and so its own DHCP identity), SSH host keys and Tailscale node.
+6. `incus stop`, `incus publish box:province-bake box: --alias province/debian-13 --reuse`, `incus delete box:province-bake`.
 
 Tailscale in the image uses userspace networking, the only mode province allows in a VM. With `--docker`, Docker is in the image but disabled: an env created with `--docker` enables it, and one without does not run it. `--locales` defaults to `en_US.UTF-8`, the default of `guest_locales`; bake the locales your site's `guest_locales` lists, or bootstrap still installs them. With `--packages "rsync git"`, bake in a recipe's `packages` (names only), so creating an env does not run apt for them. Leave out a package the recipe pins (`name=version`): the recipe skips a package once any version is installed, so the pinned one would never be installed.
 
 The image has no apt package lists (they would be stale by the time an env uses them). Bootstrap and a recipe's `packages` run `apt-get update` themselves when they install something, but a recipe `run` step that calls `apt-get install` must run `apt-get update` first, as it should on any image.
 
 The image is a cache, not the source of truth: bootstrap still runs on every create and installs what is missing, so a stale image costs time, not correctness. It does not refresh itself the way `images:debian/13` does, so rebake it on a schedule (weekly, say) to pick up security updates. If the host uses a project, pass it with `--project`, so the image is published where the host's envs are created.
+
+### Bake an image per project
+
+**No secrets in an image, ever.** An image is shared: every env created from it gets a copy of everything the bake wrote, and on an agent host those envs run code nobody has read. Never put a token, an auth key, a private key, an `.npmrc` or `.netrc` with credentials, or a private registry login into a recipe or a bake script, not even to delete it before the seal: a deleted file can survive in the image's disk blocks. A project that needs a credential to fetch its dependencies does not get a warm cache; its envs install at create, where the agent's rules apply.
+
+On a stock or base image, an env is ready in under a minute, but the project's install (`pnpm install`, say) then downloads everything again. A project image carries a recipe's packages and tools and a warm dependency cache, so the install mostly reads from disk:
+
+```sh
+# on the agent host, with province and the repo; agent.yaml is the agent's site config
+scripts/incus-bake-image.sh --remote local --alias province/web \
+  --recipe web --config agent.yaml --disk 8 \
+  --script warm-pnpm.sh --input /path/to/project/pnpm-lock.yaml
+```
+
+```yaml
+# the parts of the agent site config that matter here
+defaults: { recipe: web }
+hosts:
+  - { name: agent, backend: incus, remote: local, network: incusbr0, isolated: true, untrusted: true, max_ttl: 72h, image: province/web }
+recipes:
+  web:
+    packages: [rsync, git]
+    tools: { node: "22.12.0", pnpm: "9.15.0" }
+```
+
+- **Which image an env gets:** the host's `image:`, nothing else. There is no `env create --image`, so agents never pick an image.
+- **Several projects:** either one image for all of them, from a superset recipe that `include`s each project's recipe, or one agent site config per project, each with its own host `image:`, `state_dir` and gc timer. Several hosts in one config would need `--host`, which the [agent skill](../skills/province-agent-envs/SKILL.md) forbids.
+- **What `--recipe` bakes:** the recipe's packages (version pins included, which `--packages` refuses) and its mise tools, includes merged, for the site's `user:`. Never its dotfiles (personal) or its `run` commands (they use the env's hostname and enable services). `province recipe bake-vars <recipe>` prints exactly what goes in; it reads only the site config.
+- **The recipe still runs at create.** Bootstrap and the recipe run on every create and install whatever is missing, so a stale image costs time, not correctness. Everything an env needs must be in the recipe: the script only warms caches. Pin tool versions exactly (`22.12.0`, not `22` or `latest`), or the recipe may resolve a newer one at create and install it again.
+- **The user:** the bake creates the site's `user:` with no SSH key and no sudo; bootstrap adds those at create. An env with another user installs the tools again.
+- **Disk:** a recipe and a cache need room, so raise `--disk`. Envs from the image need at least that much `--disk`.
+- **Rebake** weekly for security updates, and when the lockfile changes. A failed bake publishes nothing and keeps the old image.
+
+The script (`--script`) is a hook you write. It is copied with each `--input` file to `/run/province-bake` (tmpfs, not the image disk) and runs there as root, with stdin closed and `P_USER` set to the site's user. Rules for it:
+
+- **Download only.** The builder is not isolated, and whatever the bake leaves on disk is in every env. Fetch packages (`pnpm fetch`, `go mod download`); never run project code, build scripts or package install scripts.
+- **No secrets,** as above.
+- Run the download as `$P_USER`, from a directory under the user's home, with the mise shims on `PATH`, and delete that directory afterwards: the cache stays, the copy of the lockfile does not.
+- Pin the package manager's major version the project uses, so the cache matches what the env's install expects.
+
+```sh
+# warm-pnpm.sh: fills the user's pnpm store from the lockfile, runs no package scripts
+home=$(getent passwd "$P_USER" | cut -d: -f6)
+dir="$home/.province-warm"
+install -d -o "$P_USER" -g "$P_USER" "$dir"
+install -o "$P_USER" -g "$P_USER" -m 0644 pnpm-lock.yaml "$dir/"
+sudo -u "$P_USER" -H env -C "$dir" PATH="$home/.local/share/mise/shims:$PATH" \
+  pnpm fetch --ignore-scripts
+rm -rf "$dir"
+```
+
+In the env, install from the store with `pnpm install --frozen-lockfile --prefer-offline` (or `--offline`, which fails if the store lacks a package).
 
 ## Free page reporting
 
