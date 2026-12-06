@@ -585,3 +585,30 @@ func TestCreateApplyWithoutVMIDOutput(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// Create works in env o.Name's directory, whatever name the record in it
+// carries: every write and tofu call goes there.
+func TestCreateUsesTheNamedDirectory(t *testing.T) {
+	r := newRig(t)
+	dir := r.dir("demo")
+	if err := mkdirAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.m.writeMetadata(dir, &Metadata{Name: "other", Host: "pve1", Node: "pve1", Status: StatusPlanned}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range r.j.Entries() {
+		if strings.HasPrefix(e, "tofu ") && !strings.HasSuffix(e, " "+dir) {
+			t.Errorf("tofu call outside %s: %s", dir, e)
+		}
+	}
+	if _, err := os.Stat(r.dir("other")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("created %s: %v", r.dir("other"), err)
+	}
+	if md := r.metadata(t, "demo"); md.Status != StatusBootstrapped {
+		t.Fatalf("record in %s = %+v", dir, md)
+	}
+}

@@ -139,11 +139,11 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		return nil, err
 	}
 	b := m.backendFor(host)
-	tf, p, keys, err := m.writePlan(ctx, b, md, host)
+	dir := m.dir(o.Name)
+	tf, p, keys, err := m.writePlan(ctx, b, md, host, dir)
 	if err != nil {
 		return nil, err
 	}
-	dir := m.dir(o.Name)
 	// Logged on failure too; the result shares the map, so it has total.
 	timings := map[string]int64{}
 	defer func() {
@@ -170,11 +170,11 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		return res, nil
 	}
 
-	ip, err := m.applyAndBootstrap(ctx, tf, b, host, md, keys, res)
+	ip, err := m.applyAndBootstrap(ctx, tf, b, host, md, keys, o.Name, dir, res)
 	if err != nil {
 		return nil, err
 	}
-	if err := m.postBootstrap(ctx, b, host, md, recipe, ip, timings); err != nil {
+	if err := m.postBootstrap(ctx, b, host, md, recipe, o.Name, dir, ip, timings); err != nil {
 		return nil, err
 	}
 	res.Status, res.VMID, res.Instance, res.TailscaleIP, res.PublicURL, res.Changes = md.Status, md.VMID, md.Instance, ip, md.PublicURL, true
@@ -256,7 +256,7 @@ func (m *Manager) resolve(o CreateOpts) (*Metadata, config.Host, *Recipe, error)
 // guest, the host's plan), then writes the env's tofu config and record.
 // It returns what the later phases need: tofu for the host, the plan and
 // the public keys.
-func (m *Manager) writePlan(ctx context.Context, b backend, md *Metadata, host config.Host) (tofu.Tofu, planned, []string, error) {
+func (m *Manager) writePlan(ctx context.Context, b backend, md *Metadata, host config.Host, dir string) (tofu.Tofu, planned, []string, error) {
 	if err := b.check(); err != nil {
 		return nil, planned{}, nil, err
 	}
@@ -282,7 +282,6 @@ func (m *Manager) writePlan(ctx context.Context, b backend, md *Metadata, host c
 		m.logf("warning: %s", s)
 	}
 
-	dir := m.dir(md.Name)
 	if err := mkdirAll(dir); err != nil {
 		return nil, planned{}, nil, err
 	}
@@ -301,15 +300,15 @@ func (m *Manager) writePlan(ctx context.Context, b backend, md *Metadata, host c
 // applyAndBootstrap runs tofu apply, records the guest it made, then
 // bootstraps it and records the tailnet address and device. It returns
 // the guest's tailnet IP; a device lookup warning goes on res.
-func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend, host config.Host, md *Metadata, keys []string, res *CreateResult) (string, error) {
-	dir, timings := m.dir(md.Name), res.Timings
+func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend, host config.Host, md *Metadata, keys []string, name, dir string, res *CreateResult) (string, error) {
+	timings := res.Timings
 	// A planned env's guest comes from this apply (or one that failed
 	// before it was recorded): province never bootstrapped it, so it has
 	// not joined the tailnet.
 	fresh := md.Status == StatusPlanned
-	m.logf("applying %s on %s", md.Name, host.Name)
+	m.logf("applying %s on %s", name, host.Name)
 	if err := m.timed(timings, "tofu_apply", func() error { return tf.Apply(ctx, dir) }); err != nil {
-		return "", fmt.Errorf("%w; fix the cause and re-run `province env create %s --apply`", err, md.Name)
+		return "", fmt.Errorf("%w; fix the cause and re-run `province env create %s --apply`", err, name)
 	}
 	outputs := func() (map[string]json.RawMessage, error) { return tf.Output(ctx, dir) }
 	if err := b.adopt(outputs, md); err != nil {
@@ -327,7 +326,7 @@ func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend
 			err = errors.Join(err, werr)
 		}
 		return "", fmt.Errorf("bootstrap of %s (%s on %s) failed: %w; the %s and %s are kept: fix the cause and re-run `province env create %s --apply`",
-			md.Name, md.guestRef(host), host.Name, err, md.guestNoun(), dir, md.Name)
+			name, md.guestRef(host), host.Name, err, md.guestNoun(), dir, name)
 	}
 	md.Status, md.TailscaleIP, md.PublicURL = StatusBootstrapped, ip, ""
 	if w := m.recordDevice(ctx, md); w != "" {
@@ -343,7 +342,7 @@ func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend
 // postBootstrap publishes the env's recorded port, if any, then applies
 // its recipe, if any. A failure here leaves a bootstrapped, recorded env;
 // the error names the command that retries the step.
-func (m *Manager) postBootstrap(ctx context.Context, b backend, host config.Host, md *Metadata, recipe *Recipe, ip string, timings map[string]int64) error {
+func (m *Manager) postBootstrap(ctx context.Context, b backend, host config.Host, md *Metadata, recipe *Recipe, name, dir, ip string, timings map[string]int64) error {
 	g, err := b.guest(md)
 	if err != nil {
 		return err
@@ -351,7 +350,7 @@ func (m *Manager) postBootstrap(ctx context.Context, b backend, host config.Host
 	if md.ExposePort != 0 {
 		// The env is bootstrapped and recorded as such; a Funnel failure
 		// only leaves it unpublished. `tailscale funnel --bg` is idempotent.
-		m.logf("publishing %s port %d through Tailscale Funnel", md.Name, md.ExposePort)
+		m.logf("publishing %s port %d through Tailscale Funnel", name, md.ExposePort)
 		var url string
 		err := m.timed(timings, "funnel", func() (err error) {
 			url, err = m.funnelOn(ctx, g, md, md.ExposePort)
@@ -361,10 +360,10 @@ func (m *Manager) postBootstrap(ctx context.Context, b backend, host config.Host
 			// The guest exists, so this is a failure after changes, whatever
 			// the cause; env expose is the retry.
 			return &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("created %s (%s on %s, tailnet IP %s) but did not publish port %d (retry with `province env expose %s --port %d --yes`): %w",
-				md.Name, md.guestRef(host), host.Name, ip, md.ExposePort, md.Name, md.ExposePort, err)}
+				name, md.guestRef(host), host.Name, ip, md.ExposePort, name, md.ExposePort, err)}
 		}
 		md.PublicURL = url
-		if err := m.writeMetadata(m.dir(md.Name), md); err != nil {
+		if err := m.writeMetadata(dir, md); err != nil {
 			return err
 		}
 	}
@@ -372,7 +371,7 @@ func (m *Manager) postBootstrap(ctx context.Context, b backend, host config.Host
 		if err := m.timed(timings, "recipe", func() error { return m.applyRecipe(ctx, g, md, recipe) }); err != nil {
 			// The env is bootstrapped and usable; env provision is the retry.
 			return &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("created %s (%s on %s, tailnet IP %s) but recipe %s failed (fix it, then run `province env provision %s`): %w",
-				md.Name, md.guestRef(host), host.Name, ip, recipe.Name, md.Name, err)}
+				name, md.guestRef(host), host.Name, ip, recipe.Name, name, err)}
 		}
 	}
 	return nil
