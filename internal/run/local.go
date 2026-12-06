@@ -79,7 +79,7 @@ func wrap(ctx context.Context, c Cmd, err error, t *Tail) error {
 		return nil
 	}
 	if ctx.Err() != nil {
-		return fmt.Errorf("%s: %w", c.Name, ctx.Err())
+		return &CanceledError{Cmd: c.Name, Err: ctx.Err(), Stderr: t.String()}
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {

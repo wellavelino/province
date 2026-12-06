@@ -223,3 +223,23 @@ func TestTailCutEdges(t *testing.T) {
 		t.Fatalf("cut on a line boundary over two writes: %q", got)
 	}
 }
+
+// A command ended by its context keeps its stderr tail: the error still
+// reads "<name>: <ctx error>" and is the ctx error, and once marked as a
+// guest command its tail is its GuestOutput.
+func TestCanceledCommandKeepsStderrTail(t *testing.T) {
+	cctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	// exec: sh is replaced, so the kill closes stderr at once.
+	err := Local{}.Run(cctx, Cmd{Name: "sh", Args: []string{"-c", "echo diag: backend unreachable >&2; exec sleep 5"}})
+	if !errors.Is(err, context.DeadlineExceeded) || err.Error() != "sh: context deadline exceeded" {
+		t.Fatalf("err = %v", err)
+	}
+	var ce *CanceledError
+	if !errors.As(MarkGuest(err), &ce) || ce.GuestOutput() != "diag: backend unreachable" {
+		t.Fatalf("err = %#v", err)
+	}
+	if strings.Contains(err.Error(), "diag") {
+		t.Fatalf("guest text in the message: %v", err)
+	}
+}

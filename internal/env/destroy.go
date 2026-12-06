@@ -113,8 +113,8 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 				warn("%s: guest logout timed out after %s; node will be removed through the API if TS_API_KEY is set", name, guestExecTimeout)
 			case err != nil:
 				warn("tailscale logout in %s failed: %v", name, err)
-				res.GuestOutput = errs.GuestOutput(err)
 			}
+			res.GuestOutput = errs.GuestOutput(err)
 		}
 		m.revokeNode(ctx, md, warn, timings)
 	}
