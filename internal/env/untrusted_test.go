@@ -109,13 +109,13 @@ func TestUntrustedExposeRefused(t *testing.T) {
 	box := withIncus(t, r)
 	untrust(r, box)
 	seed(t, r, Metadata{Name: "api", Host: "box", Backend: "incus", Kind: KindVM, Instance: "api", Status: StatusBootstrapped, TailscaleIP: "100.64.0.9", Untrusted: true})
-	_, err := r.m.Expose(ctx, "api", 3000, true)
+	_, err := r.m.Expose(ctx, "api", 3000)
 	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "untrusted") {
 		t.Fatalf("err = %v", err)
 	}
 	// Recorded untrusted, host no longer untrusted: still refused.
 	r.m.Cfg.Hosts[2].Untrusted = false
-	if _, err := r.m.Expose(ctx, "api", 3000, true); errs.KindOf(err) != errs.Refused {
+	if _, err := r.m.Expose(ctx, "api", 3000); errs.KindOf(err) != errs.Refused {
 		t.Fatalf("recorded untrusted: %v", err)
 	}
 	if len(box.Calls()) != 0 || r.mutations() != 0 {
@@ -123,7 +123,7 @@ func TestUntrustedExposeRefused(t *testing.T) {
 	}
 	// Unexpose, the safe direction, still reaches the guest.
 	box.List = []incus.Instance{{Name: "api", Type: "virtual-machine", Status: "running", Env: "api"}}
-	_, _ = r.m.Unexpose(ctx, "api", true)
+	_, _ = r.m.Unexpose(ctx, "api")
 	if len(box.Calls()) == 0 {
 		t.Fatal("unexpose was refused on an untrusted env")
 	}

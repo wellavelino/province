@@ -118,6 +118,27 @@ func (m *Manager) tagOf(md *Metadata) string {
 	return m.Cfg.Tailscale.Tag
 }
 
+// untrusted reports whether env md is untrusted: recorded so, or on a
+// host that is untrusted now.
+func (m *Manager) untrusted(md *Metadata) bool {
+	if md.Untrusted {
+		return true
+	}
+	h, err := m.Cfg.HostByName(md.Host)
+	return err == nil && h.Untrusted
+}
+
+// sshHint is how to reach env name once it is on the tailnet.
+func (m *Manager) sshHint(name string) string { return "ssh " + m.Cfg.User + "@" + name }
+
+// sleep is m.Sleep, or a real sleep that returns early with ctx's error.
+func (m *Manager) sleep(ctx context.Context, d time.Duration) error {
+	if m.Sleep == nil {
+		return sleepCtx(ctx, d)
+	}
+	return m.Sleep(ctx, d)
+}
+
 // Manager runs environment operations against one site.
 type Manager struct {
 	Cfg     *config.Config
@@ -182,13 +203,21 @@ func (md *Metadata) refuseOutOfSync(op string) error {
 		md.Name, op, strings.Join(md.TofuFix, "\n  "))
 }
 
-// guestLabel names the env's guest without its host: "vmid 105" or
-// "instance api".
+// GuestRef names a guest without its host, for messages: "instance api"
+// when instance is set, else "vmid 105".
+func GuestRef(vmid int, instance string) string {
+	if instance != "" {
+		return "instance " + instance
+	}
+	return fmt.Sprintf("vmid %d", vmid)
+}
+
+// guestLabel is GuestRef for env md, also before an Incus guest exists.
 func (md *Metadata) guestLabel() string {
 	if md.backend() == config.BackendIncus {
-		return "instance " + md.Name
+		return GuestRef(0, md.Name)
 	}
-	return fmt.Sprintf("vmid %d", md.VMID)
+	return GuestRef(md.VMID, "")
 }
 
 // guestRef names the env's guest for messages: "vmid 105" or

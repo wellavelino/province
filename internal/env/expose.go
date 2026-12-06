@@ -34,7 +34,8 @@ func exposeArgv(port int) []string {
 type ExposeResult struct {
 	Name      string `json:"name"`
 	Host      string `json:"host"`
-	VMID      int    `json:"vmid"`
+	VMID      int    `json:"vmid,omitempty"`
+	Instance  string `json:"instance,omitempty"`
 	Port      int    `json:"expose_port,omitempty"`
 	PublicURL string `json:"public_url,omitempty"`
 	Exposed   bool   `json:"exposed"`
@@ -48,24 +49,24 @@ func validPort(p int) error {
 }
 
 // Expose publishes port of env name to the internet through Tailscale
-// Funnel and records it. Without yes it refuses before touching anything.
-func (m *Manager) Expose(ctx context.Context, name string, port int, yes bool) (*ExposeResult, error) {
+// Funnel and records it. The caller has the operator's confirmation (the
+// CLI's --yes).
+func (m *Manager) Expose(ctx context.Context, name string, port int) (*ExposeResult, error) {
 	if err := validPort(port); err != nil {
 		return nil, err
 	}
-	if !yes {
-		return nil, errs.Refusedf("env expose %s publishes port %d to the public internet (Tailscale Funnel): pass --yes", name, port)
-	}
-	if md, err := m.load(name); err != nil {
-		return nil, err
-	} else if h, herr := m.Cfg.HostByName(md.Host); md.Untrusted || (herr == nil && h.Untrusted) {
-		return nil, errs.Refusedf("env %s is on an untrusted host (%s): untrusted envs are never published to the internet", name, md.Host)
-	}
-	md, host, err := m.runningEnv(ctx, name, "expose")
+	md, err := m.load(name)
 	if err != nil {
 		return nil, err
 	}
-	url, err := m.funnelOn(ctx, host, md, port)
+	if m.untrusted(md) {
+		return nil, errs.Refusedf("env %s is on an untrusted host (%s): untrusted envs are never published to the internet", name, md.Host)
+	}
+	g, err := m.runningGuest(ctx, md, "expose")
+	if err != nil {
+		return nil, err
+	}
+	url, err := m.funnelOn(ctx, g, md, port)
 	if err != nil {
 		return nil, err
 	}
@@ -73,14 +74,12 @@ func (m *Manager) Expose(ctx context.Context, name string, port int, yes bool) (
 	if err := m.writeMetadata(m.dir(name), md); err != nil {
 		return nil, err
 	}
-	return &ExposeResult{Name: name, Host: md.Host, VMID: md.VMID, Port: port, PublicURL: url, Exposed: true}, nil
+	return &ExposeResult{Name: name, Host: md.Host, VMID: md.VMID, Instance: md.Instance, Port: port, PublicURL: url, Exposed: true}, nil
 }
 
-// Unexpose turns Funnel off in env name and clears the record.
-func (m *Manager) Unexpose(ctx context.Context, name string, yes bool) (*ExposeResult, error) {
-	if !yes {
-		return nil, errs.Refusedf("env unexpose %s turns off its public URL: pass --yes", name)
-	}
+// Unexpose turns Funnel off in env name and clears the record. The caller
+// has the operator's confirmation (the CLI's --yes).
+func (m *Manager) Unexpose(ctx context.Context, name string) (*ExposeResult, error) {
 	md, g, err := m.runningEnv(ctx, name, "unexpose")
 	if err != nil {
 		return nil, err
@@ -93,7 +92,7 @@ func (m *Manager) Unexpose(ctx context.Context, name string, yes bool) (*ExposeR
 	if err := m.writeMetadata(m.dir(name), md); err != nil {
 		return nil, err
 	}
-	return &ExposeResult{Name: name, Host: md.Host, VMID: md.VMID}, nil
+	return &ExposeResult{Name: name, Host: md.Host, VMID: md.VMID, Instance: md.Instance}, nil
 }
 
 // runningEnv loads a bootstrapped env whose container is running: Funnel
@@ -103,33 +102,48 @@ func (m *Manager) runningEnv(ctx context.Context, name, verb string) (*Metadata,
 	if err != nil {
 		return nil, nil, err
 	}
+	g, err := m.runningGuest(ctx, md, verb)
+	if err != nil {
+		return nil, nil, err
+	}
+	return md, g, nil
+}
+
+// runningGuest is runningEnv for a record already loaded.
+func (m *Manager) runningGuest(ctx context.Context, md *Metadata, verb string) (guest, error) {
+	name := md.Name
 	if md.Status != StatusBootstrapped || !md.created() {
-		return nil, nil, errs.Refusedf("env %s is %s, not bootstrapped: finish `province env create %s --apply` before env %s", name, md.Status, name, verb)
+		return nil, errs.Refusedf("env %s is %s, not bootstrapped: finish `province env create %s --apply` before env %s", name, md.Status, name, verb)
 	}
 	h, err := m.hostOf(md)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	b := m.backendFor(h)
-	switch found, err := b.verify(ctx, md); {
+	st, err := verify(ctx, b, md)
+	switch {
 	case err != nil:
-		return nil, nil, err
-	case !found:
-		return nil, nil, errs.Preflightf("env %s's container (%s) is not on %s", name, md.guestRef(h), md.Host)
+		return nil, err
+	case st == LiveMissing:
+		return nil, errs.Preflightf("env %s's %s (%s) is not on %s", name, md.guestNoun(), md.guestRef(h), md.Host)
 	}
 	g, err := b.guest(md)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	st, err := g.Status(ctx)
-	if err != nil {
-		return nil, nil, &errs.Error{Kind: errs.Preflight, Err: err}
+	if st == "running" && !h.IsIncus() {
+		// The API listed it running; exec on Proxmox also needs the host's
+		// SSH. Check it before any change, as `pct status` did: Incus's
+		// listing already came through the same client.
+		if err := g.Exec(ctx, nil, nil, "true"); err != nil {
+			return nil, &errs.Error{Kind: errs.Preflight, Err: fmt.Errorf("env %s (%s on %s) is running, but province cannot run commands in it: %w", name, md.guestRef(h), md.Host, err)}
+		}
 	}
 	if st != "running" {
-		return nil, nil, errs.Refusedf("env %s (%s on %s) is %s; start it first (%s), then re-run env %s",
+		return nil, errs.Refusedf("env %s (%s on %s) is %s; start it first (%s), then re-run env %s",
 			name, md.guestRef(h), md.Host, st, g.StartHint(), verb)
 	}
-	return md, g, nil
+	return g, nil
 }
 
 // funnelOn checks that the guest's node may use Funnel, publishes port and

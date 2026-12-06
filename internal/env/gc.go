@@ -4,10 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -69,7 +65,7 @@ func (m *Manager) Protect(name string, on bool) (*ProtectResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if h, herr := m.Cfg.HostByName(md.Host); on && (md.Untrusted || (herr == nil && h.Untrusted)) {
+	if on && m.untrusted(md) {
 		return nil, errs.Refusedf("env %s is on an untrusted host (%s): untrusted envs are disposable and cannot be protected", name, md.Host)
 	}
 	md.Protected = on
@@ -189,31 +185,4 @@ func (m *Manager) GC(ctx context.Context, yes bool) (*GCResult, error) {
 		return res, fmt.Errorf("env gc: %d of %d expired env(s) could not be destroyed", res.Failed, len(doomed))
 	}
 	return res, nil
-}
-
-// allMetadata returns the record of every env in state_dir, by name.
-func (m *Manager) allMetadata() ([]*Metadata, error) {
-	entries, err := os.ReadDir(m.Cfg.StateDir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var mds []*Metadata
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		md, err := readMetadata(filepath.Join(m.Cfg.StateDir, e.Name()))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		mds = append(mds, md)
-	}
-	sort.Slice(mds, func(i, j int) bool { return mds[i].Name < mds[j].Name })
-	return mds, nil
 }

@@ -6,6 +6,7 @@
 #   incus-bake-image.sh [--remote local] [--project P] [--alias A]
 #                       [--base images:debian/13] [--docker]
 #                       [--locales "en_US.UTF-8 ..."]
+#                       [--packages "rsync git ..."]
 #                       [--disk GiB] [--print-payload]
 #
 # It launches a builder VM, runs the real bootstrap script's install
@@ -20,6 +21,19 @@
 # With --docker, Docker is installed but disabled: bootstrap enables it
 # for envs created with --docker, so the others do not run it.
 #
+# --locales (default en_US.UTF-8, guest_locales' default) lists the
+# locales to generate in the image, space-separated; match your site's
+# guest_locales, or bootstrap generates the missing ones. --locales ""
+# bakes none.
+#
+# --packages lists extra Debian packages to install, space-separated:
+# bake in a recipe's `packages` (an agent host's rsync and git, say) so
+# bootstrap finds them installed instead of running apt for every env.
+# Names only: a version pin (name=1.2-3) is refused. Leave a package the
+# recipe pins out of --packages altogether: the recipe skips a package
+# once any version is installed, so baking the bare name would keep the
+# pinned version from ever being installed.
+#
 # The image is a cache, not a source of truth: bootstrap still runs and
 # installs anything missing. It does not update itself the way images:
 # does, so rebake it regularly for security updates.
@@ -27,7 +41,7 @@
 set -euo pipefail
 
 remote=local project="" alias=province/debian-13 base=images:debian/13
-docker=0 locales="" disk=4 print=0
+docker=0 locales=en_US.UTF-8 packages="" disk=4 print=0
 here=$(cd "$(dirname "$0")" && pwd)
 src="$here/../internal/bootstrap/bootstrap.sh"
 
@@ -44,11 +58,19 @@ while [ $# -gt 0 ]; do
   --base) base=$2; shift 2 ;;
   --docker) docker=1; shift ;;
   --locales) locales=$2; shift 2 ;;
+  --packages) packages=$2; shift 2 ;;
   --disk) disk=$2; shift 2 ;;
   --print-payload) print=1; shift ;;
   -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
   *) die "unknown argument: $1" ;;
   esac
+done
+
+# One array, split on blanks only and never glob-expanded; the payload is
+# built from the checked names, never from the raw string.
+read -r -a pkgs <<<"${packages//$'\n'/ }"
+for pkg in ${pkgs[@]+"${pkgs[@]}"}; do
+  [[ $pkg =~ ^[a-z0-9][a-z0-9.+-]+$ ]] || die "--packages: $pkg is not a package name"
 done
 
 payload() {
@@ -68,6 +90,9 @@ install_base
 setup_locales
 install_tailscale
 STEPS
+  if [ "${#pkgs[@]}" -gt 0 ]; then
+    echo "apt_install ${pkgs[*]}"
+  fi
   if [ "$docker" = 1 ]; then
     cat <<'STEPS'
 docker_package

@@ -31,11 +31,11 @@ func exposable(t *testing.T, r *rig) {
 func TestExposePublishesAndRecordsURL(t *testing.T) {
 	r := newRig(t)
 	exposable(t, r)
-	res, err := r.m.Expose(ctx, "demo", 3000, true)
+	res, err := r.m.Expose(ctx, "demo", 3000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"pve1 Status lxc 105", "pve1 Exec 105 " + statusCmd, "pve1 Exec 105 " + funnelCmd}
+	want := []string{"pve1 Exec 105 true", "pve1 Exec 105 " + statusCmd, "pve1 Exec 105 " + funnelCmd}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -53,7 +53,7 @@ func TestExposePublishesAndRecordsURL(t *testing.T) {
 	}
 
 	// Re-running is idempotent: same commands, same record.
-	if _, err := r.m.Expose(ctx, "demo", 3000, true); err != nil {
+	if _, err := r.m.Expose(ctx, "demo", 3000); err != nil {
 		t.Fatal(err)
 	}
 	if md := r.metadata(t, "demo"); md.PublicURL != demoURL {
@@ -64,20 +64,18 @@ func TestExposePublishesAndRecordsURL(t *testing.T) {
 func TestExposeRefusalsTouchNothing(t *testing.T) {
 	cases := map[string]struct {
 		port  int
-		yes   bool
 		state string
 		want  string
 	}{
-		"no --yes":      {3000, false, "running", "public internet"},
-		"port 0":        {0, true, "running", "between 1 and 65535"},
-		"port too high": {70000, true, "running", "between 1 and 65535"},
-		"stopped":       {3000, true, "stopped", "`pct start 105` on pve1"},
+		"port 0":        {0, "running", "between 1 and 65535"},
+		"port too high": {70000, "running", "between 1 and 65535"},
+		"stopped":       {3000, "stopped", "`pct start 105` on pve1"},
 	}
 	for name, c := range cases {
 		r := newRig(t)
 		exposable(t, r)
-		r.hosts["pve1"].State = c.state
-		_, err := r.m.Expose(ctx, "demo", c.port, c.yes)
+		r.clients["pve1"].Guests[0].Status = c.state
+		_, err := r.m.Expose(ctx, "demo", c.port)
 		if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v", name, err)
 		}
@@ -94,7 +92,7 @@ func TestExposeRefusalsTouchNothing(t *testing.T) {
 	// A planned env has no guest to publish from.
 	r := newRig(t)
 	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", Status: StatusPlanned})
-	if _, err := r.m.Expose(ctx, "demo", 3000, true); errs.KindOf(err) != errs.Refused || r.mutations() != 0 {
+	if _, err := r.m.Expose(ctx, "demo", 3000); errs.KindOf(err) != errs.Refused || r.mutations() != 0 {
 		t.Fatalf("planned: err = %v, calls %v", err, r.j.Entries())
 	}
 }
@@ -105,7 +103,7 @@ func TestExposeFunnelNotAllowedHint(t *testing.T) {
 	r := newRig(t)
 	exposable(t, r)
 	r.hosts["pve1"].ExecOuts[statusCmd] = statusNoFunnel
-	_, err := r.m.Expose(ctx, "demo", 3000, true)
+	_, err := r.m.Expose(ctx, "demo", 3000)
 	if errs.KindOf(err) != errs.Preflight ||
 		!strings.Contains(err.Error(), `the "funnel" node attribute is not set`) ||
 		!strings.Contains(err.Error(), `"nodeAttrs": [{"target": ["tag:dev"], "attr": ["funnel"]}]`) ||
@@ -134,7 +132,7 @@ func TestExposeFunnelNotAllowedHint(t *testing.T) {
 			}
 			return nil
 		}
-		_, err := r.m.Expose(ctx, "demo", 3000, true)
+		_, err := r.m.Expose(ctx, "demo", 3000)
 		if err == nil || strings.Contains(err.Error(), `"attr": ["funnel"]`) != hint {
 			t.Errorf("%q: hint %v, err = %v", msg, hint, err)
 		}
@@ -172,19 +170,16 @@ func TestParseSelf(t *testing.T) {
 func TestUnexpose(t *testing.T) {
 	r := newRig(t)
 	exposable(t, r)
-	if _, err := r.m.Unexpose(ctx, "demo", false); errs.KindOf(err) != errs.Refused || r.mutations() != 0 {
-		t.Fatalf("no --yes: err = %v, calls %v", err, r.j.Entries())
-	}
-	if _, err := r.m.Expose(ctx, "demo", 3000, true); err != nil {
+	if _, err := r.m.Expose(ctx, "demo", 3000); err != nil {
 		t.Fatal(err)
 	}
 
 	// Stopped: refused, record kept (the funnel config comes back on start).
-	r.hosts["pve1"].State = "stopped"
-	if _, err := r.m.Unexpose(ctx, "demo", true); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "pct start 105") {
+	r.clients["pve1"].Guests[0].Status = "stopped"
+	if _, err := r.m.Unexpose(ctx, "demo"); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "pct start 105") {
 		t.Fatalf("stopped: err = %v", err)
 	}
-	r.hosts["pve1"].State = "running"
+	r.clients["pve1"].Guests[0].Status = "running"
 
 	// A failure keeps the record.
 	r.hosts["pve1"].Fail = func(call string) error {
@@ -193,7 +188,7 @@ func TestUnexpose(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := r.m.Unexpose(ctx, "demo", true); err == nil {
+	if _, err := r.m.Unexpose(ctx, "demo"); err == nil {
 		t.Fatal("failure ignored")
 	}
 	if md := r.metadata(t, "demo"); md.PublicURL != demoURL {
@@ -201,7 +196,7 @@ func TestUnexpose(t *testing.T) {
 	}
 
 	r.hosts["pve1"].Fail = nil
-	res, err := r.m.Unexpose(ctx, "demo", true)
+	res, err := r.m.Unexpose(ctx, "demo")
 	if err != nil || res.Exposed || res.PublicURL != "" {
 		t.Fatalf("res = %+v, %v", res, err)
 	}
@@ -219,7 +214,7 @@ func TestUnexpose(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := r.m.Unexpose(ctx, "demo", true); err != nil {
+	if _, err := r.m.Unexpose(ctx, "demo"); err != nil {
 		t.Fatalf("already off: %v", err)
 	}
 }

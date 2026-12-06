@@ -39,7 +39,7 @@ func TestIncusCreateApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := r.dir("api")
-	want := []string{"box HasStoragePool default", "tofu Init " + dir, "tofu Apply " + dir, "tofu Output " + dir, "box Exec api sh -c tailscale ip -4 2>/dev/null || true", "box Exec api bash -s"}
+	want := []string{"box HasStoragePool default", "tofu Init " + dir, "tofu Apply " + dir, "box Exec api bash -s"}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -114,12 +114,12 @@ func TestIncusDestroy(t *testing.T) {
 	seed(t, r, Metadata{Name: "api", Backend: "incus", Host: "box", Instance: "api", Status: StatusBootstrapped, TailscaleIP: "100.64.0.9"})
 	box.List = []incus.Instance{{Name: "api", Type: "container", Status: "running", Env: "api"}}
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
-	res, err := r.m.Destroy(ctx, "api", true)
+	res, err := r.m.Destroy(ctx, "api")
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := r.dir("api")
-	want := []string{"box Instances", "box Instances", "box Exec api tailscale logout", "tailnet delete api", "tofu Init " + dir, "tofu Destroy " + dir}
+	want := []string{"box Instances", "box Exec api tailscale logout", "tailnet delete api", "tofu Init " + dir, "tofu Destroy " + dir}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
 	}
@@ -132,7 +132,7 @@ func TestEnvOnHostThatChangedBackendIsRefused(t *testing.T) {
 	r := newRig(t)
 	withIncus(t, r)
 	seed(t, r, Metadata{Name: "api", Host: "box", VMID: 105, Status: StatusBootstrapped}) // recorded as proxmox
-	if _, err := r.m.Destroy(ctx, "api", true); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "backend incus") {
+	if _, err := r.m.Destroy(ctx, "api"); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "backend incus") {
 		t.Fatalf("destroy: %v", err)
 	}
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "api"}); err == nil {
@@ -160,7 +160,7 @@ func isolate(r *rig, f *incustest.Fake) {
 	h.Network, h.Isolated = "incusbr0", true
 	f.ServerInfo = incus.Server{Extensions: []string{"network_acl", incus.ExtBridgeACLDevices}, Firewall: "nftables"}
 	f.NetworkInfo = map[string]incus.Network{"incusbr0": {Name: "incusbr0", Type: "bridge", Managed: true,
-		Config: map[string]string{"ipv4.address": "10.148.12.1/24", "ipv6.address": "fd42:4c6f:2f3a:1b2c::1/64"}}}
+		Config: map[string]string{"ipv4.address": "10.0.100.1/24", "ipv6.address": "fd42::1/64"}}}
 }
 
 func TestIncusIsolatedCreate(t *testing.T) {
@@ -178,7 +178,7 @@ func TestIncusIsolatedCreate(t *testing.T) {
 		t.Fatalf("metadata = %+v", md)
 	}
 	tf, _ := os.ReadFile(filepath.Join(r.dir("api"), "main.tf.json"))
-	for _, s := range []string{`"incus_network_acl"`, `"security.acls": "province-api"`, `"destination": "10.148.12.1,fd42:4c6f:2f3a:1b2c::1"`} {
+	for _, s := range []string{`"incus_network_acl"`, `"security.acls": "province-api"`, `"destination": "10.0.100.1,fd42::1"`} {
 		if !strings.Contains(string(tf), s) {
 			t.Errorf("main.tf.json lacks %s:\n%s", s, tf)
 		}
@@ -225,9 +225,50 @@ func TestIncusIsolatedPreflight(t *testing.T) {
 	box := withIncus(t, r)
 	isolate(r, box)
 	n := box.NetworkInfo["incusbr0"]
-	n.Config = map[string]string{"ipv4.address": "none", "ipv6.address": "fd42:4c6f:2f3a:1b2c::1/64"}
+	n.Config = map[string]string{"ipv4.address": "none", "ipv6.address": "fd42::1/64"}
 	box.NetworkInfo["incusbr0"] = n
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An Incus env's expose and unexpose results name its instance and carry
+// no vmid.
+func TestIncusExposeResultNamesTheInstance(t *testing.T) {
+	r := newRig(t)
+	box := withIncus(t, r)
+	seed(t, r, Metadata{Name: "api", Backend: "incus", Host: "box", Instance: "api", Status: StatusBootstrapped, TailscaleIP: "100.64.0.9"})
+	box.List = []incus.Instance{{Name: "api", Type: "container", Status: "running", Env: "api"}}
+	box.ExecOuts = map[string]string{statusCmd: strings.ReplaceAll(statusFunnelOK, "demo", "api")}
+	res, err := r.m.Expose(ctx, "api", 3000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(res)
+	if !strings.Contains(string(b), `"instance":"api"`) || strings.Contains(string(b), `"vmid"`) {
+		t.Fatalf("expose JSON = %s", b)
+	}
+	un, err := r.m.Unexpose(ctx, "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ = json.Marshal(un); !strings.Contains(string(b), `"instance":"api"`) || strings.Contains(string(b), `"vmid"`) {
+		t.Fatalf("unexpose JSON = %s", b)
+	}
+}
+
+// Messages about a VM env's guest call it a VM.
+func TestVMEnvMessagesSayVM(t *testing.T) {
+	r := newRig(t)
+	withIncus(t, r)
+	seed(t, r, Metadata{Name: "api", Backend: "incus", Kind: KindVM, Host: "box", Instance: "api", Status: StatusBootstrapped})
+	if _, err := r.m.Unexpose(ctx, "api"); errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), "env api's VM (") {
+		t.Fatalf("unexpose of a missing VM: %v", err)
+	}
+	if _, err := r.m.Destroy(ctx, "api"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.log.String(), "api's VM is gone from box") {
+		t.Fatalf("log:\n%s", r.log)
 	}
 }

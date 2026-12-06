@@ -68,7 +68,7 @@ func TestRehomeSuccess(t *testing.T) {
 			t.Errorf("main.tf.json lacks %s", s)
 		}
 	}
-	if len(r.hosts["pve1"].Calls())+len(r.hosts["pve2"].Calls()) != 2 { // only create's probe and bootstrap Execs
+	if len(r.hosts["pve1"].Calls())+len(r.hosts["pve2"].Calls()) != 1 { // only create's bootstrap Exec (a fresh guest is not probed)
 		t.Fatal("rehome touched a guest")
 	}
 }
@@ -108,7 +108,7 @@ func TestRehomeImportFailureMarksOutOfSyncAndDestroyRefuses(t *testing.T) {
 	}
 
 	before := len(r.j.Entries())
-	_, err := r.m.Destroy(ctx, "demo", true)
+	_, err := r.m.Destroy(ctx, "demo")
 	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "tofu import proxmox_virtual_environment_container.env pve2/900") {
 		t.Fatalf("destroy: %v", err)
 	}

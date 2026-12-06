@@ -219,11 +219,11 @@ hosts:
 What the script does, so you can do it by hand without the repo:
 
 1. `incus launch images:debian/13 box:province-bake --vm -d root,size=4GiB` and wait until `incus exec` answers.
-2. Run the install functions of `internal/bootstrap/bootstrap.sh` in it (`wait_network`, `install_base`, `setup_locales`, `install_tailscale`, and for Docker `docker_package`, then `systemctl disable --now docker.service docker.socket containerd.service`), with `P_TUN=userspace`. No auth key, no user, no tailnet join.
+2. Run the install functions of `internal/bootstrap/bootstrap.sh` in it (`wait_network`, `install_base`, `setup_locales`, `install_tailscale`, `apt_install <packages>` for any `--packages`, and for Docker `docker_package`, then `systemctl disable --now docker.service docker.socket containerd.service`), with `P_TUN=userspace`. No auth key, no user, no tailnet join.
 3. Seal it: stop `tailscaled` and empty `/var/lib/tailscale`, `apt-get clean`, remove `/var/lib/apt/lists/*` and `/etc/ssh/ssh_host_*`, empty `/etc/machine-id`, vacuum the journal, `fstrim -a`. Each clone then gets its own machine-id (and so its own DHCP identity), SSH host keys and Tailscale node.
 4. `incus stop`, `incus publish box:province-bake box: --alias province/debian-13 --reuse`, `incus delete box:province-bake`.
 
-Tailscale in the image uses userspace networking, the only mode province allows in a VM. With `--docker`, Docker is in the image but disabled: an env created with `--docker` enables it, and one without does not run it. With `--locales`, bake the locales your site's `guest_locales` lists, or bootstrap still installs them.
+Tailscale in the image uses userspace networking, the only mode province allows in a VM. With `--docker`, Docker is in the image but disabled: an env created with `--docker` enables it, and one without does not run it. `--locales` defaults to `en_US.UTF-8`, the default of `guest_locales`; bake the locales your site's `guest_locales` lists, or bootstrap still installs them. With `--packages "rsync git"`, bake in a recipe's `packages` (names only), so creating an env does not run apt for them. Leave out a package the recipe pins (`name=version`): the recipe skips a package once any version is installed, so the pinned one would never be installed.
 
 The image has no apt package lists (they would be stale by the time an env uses them). Bootstrap and a recipe's `packages` run `apt-get update` themselves when they install something, but a recipe `run` step that calls `apt-get install` must run `apt-get update` first, as it should on any image.
 

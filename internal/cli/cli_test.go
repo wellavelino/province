@@ -28,10 +28,10 @@ import (
 
 const (
 	tmpl     = "local:vztmpl/debian-13-standard_13.0-1_amd64.tar.zst"
-	apiToken = "province@pve!cli=0b8e7d6c-1111-2222-3333-444455556666"
-	token2   = "province@pve!cli2=7f3a9c1e-aaaa-bbbb-cccc-ddddeeeeffff"
-	authKey  = "tskey-auth-kSECRET-0123456789"
-	apiKey   = "tskey-api-kSECRET-9876543210"
+	apiToken = "province@pve!cli=FAKE-EXAMPLE-0000-1111-222233334444"
+	token2   = "province@pve!cli2=FAKE-EXAMPLE-5555-6666-777788889999"
+	authKey  = "tskey-auth-test"
+	apiKey   = "tskey-api-test"
 )
 
 type world struct {
@@ -259,6 +259,36 @@ func TestYesRequiredBeforeAnyCall(t *testing.T) {
 	}
 }
 
+// The CLI is the only --yes check of destroy, expose and unexpose: on a
+// live env it still refuses before any call.
+func TestYesRequiredOnALiveEnv(t *testing.T) {
+	w := newWorld(t)
+	if o := w.run("--json", "env", "create", "demo", "--apply"); o.code != 0 {
+		t.Fatalf("apply: %d %s", o.code, o.stderr)
+	}
+	w.api["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: "lxc"}}
+	w.hosts["pve1"].State = "running"
+	before := w.calls()
+	for _, args := range [][]string{
+		{"--json", "env", "destroy", "demo"},
+		{"--json", "env", "expose", "demo", "--port", "3000"},
+		{"--json", "env", "unexpose", "demo"},
+	} {
+		o := w.run(args...)
+		var doc errorDoc
+		decodeOne(t, o.stdout, &doc)
+		if o.code != 2 || doc.Code != "refused" || !strings.Contains(doc.Error, "--yes") {
+			t.Errorf("%v: %d %+v", args, o.code, doc)
+		}
+	}
+	if w.calls() != before {
+		t.Fatalf("calls made: %v", w.j.Entries())
+	}
+	if _, err := os.Stat(filepath.Join(w.stateDir, "demo", "province.json")); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+}
+
 func TestSecretsRedactedInBothModes(t *testing.T) {
 	w := newWorld(t)
 	w.api["pve1"].Err = errors.New("proxy said: Authorization PVEAPIToken=" + apiToken + " rejected, key " + authKey)
@@ -269,7 +299,7 @@ func TestSecretsRedactedInBothModes(t *testing.T) {
 		t.Fatalf("json: %d %+v", o.code, doc)
 	}
 	for _, out := range []string{o.stdout, o.stderr} {
-		if strings.Contains(out, apiToken) || strings.Contains(out, authKey) || strings.Contains(out, "0b8e7d6c-1111") {
+		if strings.Contains(out, apiToken) || strings.Contains(out, authKey) || strings.Contains(out, "FAKE-EXAMPLE-0000") {
 			t.Fatalf("secret printed: %s", out)
 		}
 	}

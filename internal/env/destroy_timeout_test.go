@@ -114,12 +114,12 @@ func TestDestroyTimesOutAHangingLogoutAndCarriesOn(t *testing.T) {
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
 	var res *DestroyResult
 	var err error
-	destroyBounded(t, func() { res, err = r.m.Destroy(ctx, "demo", true) })
+	destroyBounded(t, func() { res, err = r.m.Destroy(ctx, "demo") })
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := r.dir("demo")
-	want := []string{"pve1 Status lxc 105", "pve1 Exec 105 tailscale logout [cancelled]", "tailnet delete demo", "tofu Init " + dir, "tofu Destroy " + dir}
+	want := []string{"pve1 Exec 105 tailscale logout [cancelled]", "tailnet delete demo", "tofu Init " + dir, "tofu Destroy " + dir}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
 	}
@@ -142,7 +142,7 @@ func TestDestroyLogoutInTimeLeavesNoWarning(t *testing.T) {
 	h := newHangs()
 	r.m.Sleep = h.clock
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
-	res, err := r.m.Destroy(ctx, "demo", true)
+	res, err := r.m.Destroy(ctx, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestDestroyCancelledIsNotATimeout(t *testing.T) {
 	}
 	var res *DestroyResult
 	var err error
-	destroyBounded(t, func() { res, err = r.m.Destroy(cctx, "demo", true) })
+	destroyBounded(t, func() { res, err = r.m.Destroy(cctx, "demo") })
 	if res == nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -193,12 +193,12 @@ func TestIncusDestroyTimesOutAHangingLogout(t *testing.T) {
 	r.m.Tailnet = &fakeTailnet{j: r.j}
 	var res *DestroyResult
 	var err error
-	destroyBounded(t, func() { res, err = r.m.Destroy(ctx, "api", true) })
+	destroyBounded(t, func() { res, err = r.m.Destroy(ctx, "api") })
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := r.dir("api")
-	want := []string{"box Instances", "box Instances", "tailnet delete id nodeAPI", "tofu Init " + dir, "tofu Destroy " + dir}
+	want := []string{"box Instances", "tailnet delete id nodeAPI", "tofu Init " + dir, "tofu Destroy " + dir}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
 	}
@@ -217,7 +217,6 @@ func TestGCCarriesOnPastAHangingGuest(t *testing.T) {
 		Metadata{Name: "a", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapped, ExpiresAt: past, TailscaleIP: "100.64.0.7"},
 		Metadata{Name: "b", Host: "pve1", Node: "pve1", VMID: 106, Status: StatusBootstrapped, ExpiresAt: past, TailscaleIP: "100.64.0.8"},
 	)
-	r.hosts["pve1"].State = "running"
 	r.clients["pve1"].Guests = []proxmox.Guest{
 		{VMID: 105, Name: "a", Status: "running", Type: proxmox.TypeLXC},
 		{VMID: 106, Name: "b", Status: "running", Type: proxmox.TypeLXC},

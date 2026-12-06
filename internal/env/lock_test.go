@@ -31,7 +31,7 @@ func TestLockedEnvRefusesDestroyProtectAndApply(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = r.m.Destroy(ctx, "demo", true)
+	_, err = r.m.Destroy(ctx, "demo")
 	busy(t, "destroy", err, "demo")
 	_, err = r.m.Protect("demo", true)
 	busy(t, "protect", err, "demo")
@@ -105,7 +105,7 @@ func TestGCSkipsBusyEnv(t *testing.T) {
 func TestDestroyRemovesTheStateDirAndAWaiterFindsNoEnv(t *testing.T) {
 	r := newRig(t)
 	bootstrapped(t, r)
-	if _, err := r.m.Destroy(ctx, "demo", true); err != nil {
+	if _, err := r.m.Destroy(ctx, "demo"); err != nil {
 		t.Fatal(err)
 	}
 	if exists(r, "demo") {
@@ -171,7 +171,7 @@ func TestRecordlessDirGetsNoFileFromALockedCommand(t *testing.T) {
 	if err := mkdirAll(r.dir("demo")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.m.Destroy(ctx, "demo", true); err == nil || !strings.Contains(err.Error(), "env demo not found") {
+	if _, err := r.m.Destroy(ctx, "demo"); err == nil || !strings.Contains(err.Error(), "env demo not found") {
 		t.Fatalf("destroy: %v", err)
 	}
 	if _, err := r.m.Protect("demo", true); err == nil || !strings.Contains(err.Error(), "env demo not found") {
@@ -210,7 +210,7 @@ func TestLockFailureIsPreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, cerr := r.m.Create(ctx, CreateOpts{Name: "demo"})
-	_, derr := r.m.Destroy(ctx, "demo", true)
+	_, derr := r.m.Destroy(ctx, "demo")
 	_, perr := r.m.Protect("demo", true)
 	for what, err := range map[string]error{"create": cerr, "destroy": derr, "protect": perr} {
 		if errs.KindOf(err) != errs.Preflight || errs.ExitCode(err) != 2 || !strings.Contains(err.Error(), "lock env demo") {

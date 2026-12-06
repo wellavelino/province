@@ -21,7 +21,7 @@ func TestIncusGolden(t *testing.T) {
 	vm := full
 	vm.VM = true
 	isolated := incusBase()
-	isolated.Network, isolated.Isolated, isolated.Gateways = "incusbr0", true, []string{"10.148.12.1", "fd42:4c6f:2f3a:1b2c::1"}
+	isolated.Network, isolated.Isolated, isolated.Gateways = "incusbr0", true, []string{"10.0.100.1", "fd42::1"}
 	// An untrusted host's env: a VM, isolated, with Docker.
 	vmIsolated := isolated
 	vmIsolated.VM, vmIsolated.Docker = true, true
@@ -117,7 +117,7 @@ func TestIncusInvariants(t *testing.T) {
 
 func TestIncusIsolated(t *testing.T) {
 	i := incusBase()
-	i.Project, i.Network, i.Isolated, i.Gateways = "dev", "incusbr0", true, []string{"10.148.12.1"}
+	i.Project, i.Network, i.Isolated, i.Gateways = "dev", "incusbr0", true, []string{"10.0.100.1"}
 	i.TunDevice = true
 	b, err := GenerateIncus(i)
 	if err != nil {
@@ -182,7 +182,7 @@ func TestIncusIsolated(t *testing.T) {
 			dns = append(dns, r.Protocol+" "+r.Destination+" "+r.Port)
 		}
 	}
-	if strings.Join(dns, "; ") != "udp 10.148.12.1 53,67,547; tcp 10.148.12.1 53" {
+	if strings.Join(dns, "; ") != "udp 10.0.100.1 53,67,547; tcp 10.0.100.1 53" {
 		t.Errorf("gateway rules = %q", dns)
 	}
 	// No egress to the tailnet ranges: on a host that runs Tailscale, a

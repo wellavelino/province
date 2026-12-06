@@ -20,9 +20,9 @@ func (a *app) envCmd() *cobra.Command {
 	return c
 }
 
-// guestLabel names a guest in human output: its VMID on Proxmox, its
+// guestColumn names a guest in a table cell: its VMID on Proxmox, its
 // instance name on Incus, "-" before it exists.
-func guestLabel(vmid int, instance string) string {
+func guestColumn(vmid int, instance string) string {
 	switch {
 	case instance != "":
 		return instance
@@ -30,14 +30,6 @@ func guestLabel(vmid int, instance string) string {
 		return fmt.Sprint(vmid)
 	}
 	return "-"
-}
-
-// guestRef is "vmid 105" or "instance api".
-func guestRef(vmid int, instance string) string {
-	if instance != "" {
-		return "instance " + instance
-	}
-	return fmt.Sprintf("vmid %d", vmid)
 }
 
 func printRecipe(w io.Writer, r *env.Recipe) {
@@ -67,10 +59,9 @@ func (a *app) envCreateCmd() *cobra.Command {
 		Short: "Plan (default) or, with --apply, create and bootstrap an environment",
 		Args:  exactArgs(1, "name"),
 		RunE: a.action(func(cmd *cobra.Command, args []string) error {
-			switch o.Kind {
-			case "", env.KindLXC, env.KindVM: // env.Create checks vm against the host
-			default:
-				return errs.Refusedf("--kind must be lxc or vm, got %q", o.Kind)
+			// Before the config loads; env.Create checks vm against the host.
+			if err := env.CheckKind(o.Kind); err != nil {
+				return err
 			}
 			if cmd.Flags().Changed("ttl") {
 				d, err := parseTTL(ttl)
@@ -96,7 +87,7 @@ func (a *app) envCreateCmd() *cobra.Command {
 					fmt.Fprintf(w, "warning: %s\n", s)
 				}
 				if res.Status == env.StatusBootstrapped {
-					fmt.Fprintf(w, "Created %s on %s (%s), tailnet IP %s\n%s\n", res.Name, res.Host, guestRef(res.VMID, res.Instance), res.TailscaleIP, res.SSH)
+					fmt.Fprintf(w, "Created %s on %s (%s), tailnet IP %s\n%s\n", res.Name, res.Host, env.GuestRef(res.VMID, res.Instance), res.TailscaleIP, res.SSH)
 					if res.Recipe != nil {
 						fmt.Fprintf(w, "Applied recipe %s\n", res.Recipe.Name)
 					}
@@ -107,9 +98,9 @@ func (a *app) envCreateCmd() *cobra.Command {
 				}
 				fmt.Fprintf(w, "%s\n", strings.TrimRight(res.Plan, "\n"))
 				printRecipe(w, res.Recipe)
-				as := fmt.Sprintf("vmid %d", res.VMID)
-				if res.Backend == "incus" {
-					as = "instance " + res.Name
+				as := env.GuestRef(res.VMID, "")
+				if res.Backend == config.BackendIncus {
+					as = env.GuestRef(0, res.Name)
 				}
 				fmt.Fprintf(w, "Planned %s on %s as %s (state in %s). Re-run with --apply to create it.\n", res.Name, res.Host, as, res.Dir)
 			})
@@ -121,7 +112,7 @@ func (a *app) envCreateCmd() *cobra.Command {
 	fl.IntVar(&o.CPU, "cpu", 0, "CPU cores (default: defaults.cpu)")
 	fl.IntVar(&o.RAM, "ram", 0, "memory in MiB (default: defaults.ram)")
 	fl.IntVar(&o.Disk, "disk", 0, "root disk in GiB (default: defaults.disk)")
-	fl.BoolVar(&o.Docker, "docker", false, "install Docker and enable keyctl")
+	fl.BoolVar(&o.Docker, "docker", false, "install Docker in the guest (on a Proxmox container this also sets keyctl, over SSH)")
 	fl.IntVar(&o.Expose, "expose", 0, "publish this guest port on the public internet through Tailscale Funnel (https://<name>.<tailnet>.ts.net/); refused on untrusted hosts")
 	fl.StringVar(&o.Recipe, "recipe", "", "recipe from the site config to apply after bootstrap (default: the recorded one, then defaults.recipe; none for none)")
 	fl.BoolVar(&o.Apply, "apply", false, "apply the plan and bootstrap the guest")
@@ -175,7 +166,7 @@ func (a *app) envListCmd() *cobra.Command {
 				tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 				fmt.Fprintln(tw, "NAME\tHOST\tGUEST\tSTATUS\tLIVE\tRECIPE\tTAILNET IP\tPUBLIC URL\tEXPIRES")
 				for _, v := range views {
-					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.Host, guestLabel(v.VMID, v.Instance), v.Status, v.LiveStatus, v.Recipe, v.TailscaleIP, v.PublicURL, expiry(v))
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.Host, guestColumn(v.VMID, v.Instance), v.Status, v.LiveStatus, v.Recipe, v.TailscaleIP, v.PublicURL, expiry(v))
 				}
 				tw.Flush()
 				for _, v := range views {
@@ -203,9 +194,9 @@ func (a *app) envShowCmd() *cobra.Command {
 				return err
 			}
 			return a.emit(v, func(w io.Writer) {
-				if v.Instance != "" || v.Backend == "incus" {
+				if v.Instance != "" || v.Backend == config.BackendIncus {
 					fmt.Fprintf(w, "name:         %s\nhost:         %s (incus)\ninstance:     %s\nstatus:       %s\nlive:         %s\n",
-						v.Name, v.Host, guestLabel(0, v.Instance), v.Status, v.LiveStatus)
+						v.Name, v.Host, guestColumn(0, v.Instance), v.Status, v.LiveStatus)
 				} else {
 					fmt.Fprintf(w, "name:         %s\nhost:         %s (node %s)\nvmid:         %d\nstatus:       %s\nlive:         %s\n",
 						v.Name, v.Host, v.Node, v.VMID, v.Status, v.LiveStatus)
@@ -259,12 +250,12 @@ func (a *app) envDestroyCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := m.Destroy(cmd.Context(), args[0], yes)
+			res, err := m.Destroy(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
 			return a.emit(res, func(w io.Writer) {
-				fmt.Fprintf(w, "Destroyed %s (%s on %s)\n", res.Name, guestRef(res.VMID, res.Instance), res.Host)
+				fmt.Fprintf(w, "Destroyed %s (%s on %s)\n", res.Name, env.GuestRef(res.VMID, res.Instance), res.Host)
 				for _, s := range res.Warnings {
 					fmt.Fprintf(w, "warning: %s\n", s)
 				}
@@ -293,7 +284,7 @@ func (a *app) envExposeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := m.Expose(cmd.Context(), args[0], port, yes)
+			res, err := m.Expose(cmd.Context(), args[0], port)
 			if err != nil {
 				return err
 			}
@@ -321,7 +312,7 @@ func (a *app) envUnexposeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := m.Unexpose(cmd.Context(), args[0], yes)
+			res, err := m.Unexpose(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -409,7 +400,7 @@ func (a *app) envGCCmd() *cobra.Command {
 				for _, e := range res.Envs {
 					switch e.Outcome {
 					case env.GCDestroyed:
-						fmt.Fprintf(w, "Destroyed %s (%s on %s), expired %s\n", e.Name, guestRef(e.VMID, e.Instance), e.Host, e.ExpiresAt.Format(time.RFC3339))
+						fmt.Fprintf(w, "Destroyed %s (%s on %s), expired %s\n", e.Name, env.GuestRef(e.VMID, e.Instance), e.Host, e.ExpiresAt.Format(time.RFC3339))
 						for _, s := range e.Warnings {
 							fmt.Fprintf(w, "warning: %s: %s\n", e.Name, s)
 						}

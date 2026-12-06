@@ -2,11 +2,14 @@ package env
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/proxmox"
@@ -39,35 +42,19 @@ func (f *fakeTailnet) DeleteDeviceByHostname(_ context.Context, h, _, _ string) 
 func bootstrapped(t *testing.T, r *rig) {
 	t.Helper()
 	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapped, TailscaleIP: "100.64.0.7"})
-	r.hosts["pve1"].State = "running"
 	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
-}
-
-func TestDestroyWithoutYesTouchesNothing(t *testing.T) {
-	r := newRig(t)
-	bootstrapped(t, r)
-	_, err := r.m.Destroy(ctx, "demo", false)
-	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "--yes") {
-		t.Fatalf("err = %v", err)
-	}
-	if r.mutations() != 0 || r.apiCalls() != 0 {
-		t.Fatalf("calls: %v", r.j.Entries())
-	}
-	if _, err := os.Stat(r.dir("demo")); err != nil {
-		t.Fatal("state removed")
-	}
 }
 
 func TestDestroyOrder(t *testing.T) {
 	r := newRig(t)
 	bootstrapped(t, r)
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
-	res, err := r.m.Destroy(ctx, "demo", true)
+	res, err := r.m.Destroy(ctx, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := r.dir("demo")
-	want := []string{"pve1 Status lxc 105", "pve1 Exec 105 tailscale logout", "tailnet delete demo", "tofu Init " + dir, "tofu Destroy " + dir}
+	want := []string{"pve1 Exec 105 tailscale logout", "tailnet delete demo", "tofu Init " + dir, "tofu Destroy " + dir}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -89,7 +76,7 @@ func TestDestroyTailscaleStepsAreBestEffort(t *testing.T) {
 		return nil
 	}
 	// No TS_API_KEY: no API call, a warning instead.
-	res, err := r.m.Destroy(ctx, "demo", true)
+	res, err := r.m.Destroy(ctx, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +87,7 @@ func TestDestroyTailscaleStepsAreBestEffort(t *testing.T) {
 	r = newRig(t)
 	bootstrapped(t, r)
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: false}
-	res, err = r.m.Destroy(ctx, "demo", true)
+	res, err = r.m.Destroy(ctx, "demo")
 	if err != nil || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "NOT revoked") {
 		t.Fatalf("not found: %+v, %v", res, err)
 	}
@@ -115,7 +102,7 @@ func TestDestroyFailureKeepsState(t *testing.T) {
 		}
 		return nil
 	}
-	_, err := r.m.Destroy(ctx, "demo", true)
+	_, err := r.m.Destroy(ctx, "demo")
 	if err == nil || errs.ExitCode(err) != 1 || !strings.Contains(err.Error(), "is kept") {
 		t.Fatalf("err = %v", err)
 	}
@@ -128,7 +115,7 @@ func TestDestroyPlannedSkipsTailscale(t *testing.T) {
 	r := newRig(t)
 	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", Status: StatusPlanned})
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
-	if _, err := r.m.Destroy(ctx, "demo", true); err != nil {
+	if _, err := r.m.Destroy(ctx, "demo"); err != nil {
 		t.Fatal(err)
 	}
 	dir := r.dir("demo")
@@ -139,7 +126,7 @@ func TestDestroyPlannedSkipsTailscale(t *testing.T) {
 
 func TestDestroyUnknownEnv(t *testing.T) {
 	r := newRig(t)
-	_, err := r.m.Destroy(ctx, "ghost", true)
+	_, err := r.m.Destroy(ctx, "ghost")
 	if err == nil || errs.ExitCode(err) != 1 || r.mutations() != 0 {
 		t.Fatalf("err = %v, calls = %v", err, r.j.Entries())
 	}
@@ -148,14 +135,14 @@ func TestDestroyUnknownEnv(t *testing.T) {
 func TestDestroyStoppedGuestSkipsLogoutButDeletesNode(t *testing.T) {
 	r := newRig(t)
 	bootstrapped(t, r)
-	r.hosts["pve1"].State = "stopped"
+	r.clients["pve1"].Guests[0].Status = "stopped"
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
-	res, err := r.m.Destroy(ctx, "demo", true)
+	res, err := r.m.Destroy(ctx, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := r.dir("demo")
-	want := []string{"pve1 Status lxc 105", "tailnet delete demo", "tofu Init " + dir, "tofu Destroy " + dir}
+	want := []string{"tailnet delete demo", "tofu Init " + dir, "tofu Destroy " + dir}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls = %v", got)
 	}
@@ -165,4 +152,95 @@ func TestDestroyStoppedGuestSkipsLogoutButDeletesNode(t *testing.T) {
 	if !strings.Contains(r.log.String(), "info: demo is stopped; skipping tailscale logout") {
 		t.Fatalf("log = %q", r.log.String())
 	}
+}
+
+// onAdd journals to j and calls fn with each entry.
+type onAdd struct {
+	j  interface{ Add(string) }
+	fn func(string)
+}
+
+func (o onAdd) Add(s string) { o.j.Add(s); o.fn(s) }
+
+func TestDestroyReportsPhaseTimings(t *testing.T) {
+	r := newRig(t)
+	bootstrapped(t, r)
+	now := clock(r)
+	advance := func(d time.Duration) { *now = now.Add(d) }
+	r.tofu.OnCall = func(c string) {
+		r.j.Add("tofu " + c)
+		switch {
+		case strings.HasPrefix(c, "Init"):
+			advance(2 * time.Second)
+		case strings.HasPrefix(c, "Destroy"):
+			advance(5 * time.Second)
+		}
+	}
+	r.hosts["pve1"].Fail = func(call string) error {
+		if call == "pve1 Exec 105 tailscale logout" {
+			advance(time.Second)
+		}
+		return nil
+	}
+	r.m.Tailnet = &fakeTailnet{j: onAdd{r.j, func(string) { advance(300 * time.Millisecond) }}, deleted: true}
+	res, err := r.m.Destroy(ctx, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int64{"logout": 1000, "revoke": 300, "tofu_init": 2000, "tofu_destroy": 5000, "total": 8300}
+	if !maps.Equal(res.Timings, want) {
+		t.Fatalf("timings = %v, want %v", res.Timings, want)
+	}
+	if !strings.Contains(r.log.String(), "province: timings of demo: logout 1s, revoke 300ms, tofu_init 2s, tofu_destroy 5s, total 8.3s") {
+		t.Fatalf("log = %s", r.log.String())
+	}
+	if b, _ := json.Marshal(res); !strings.Contains(string(b), `"timings_ms":{`) {
+		t.Fatalf("JSON = %s", b)
+	}
+}
+
+// A planned env has no guest: only tofu runs, and only it is timed.
+func TestDestroyPlannedTimesOnlyTofu(t *testing.T) {
+	r := newRig(t)
+	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", Status: StatusPlanned})
+	res, err := r.m.Destroy(ctx, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Sorted(maps.Keys(res.Timings)); !slices.Equal(got, []string{"tofu_destroy", "tofu_init", "total"}) {
+		t.Fatalf("timings = %v", res.Timings)
+	}
+}
+
+// revoke is timed only when a delete is attempted.
+func TestDestroyTimesRevokeOnlyWhenItDeletes(t *testing.T) {
+	for name, set := range map[string]func(r *rig){
+		"never joined":  func(r *rig) { seedFailed(t, r, Metadata{}) },
+		"no TS_API_KEY": func(r *rig) { bootstrapped(t, r); r.m.Tailnet = nil },
+		"nothing recorded": func(r *rig) {
+			bootstrapped(t, r)
+			seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapped})
+			r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
+		},
+	} {
+		r := newRig(t)
+		set(r)
+		res, err := r.m.Destroy(ctx, "demo")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, ok := res.Timings["revoke"]; ok {
+			t.Errorf("%s: revoke timed: %v", name, res.Timings)
+		}
+	}
+}
+
+// seedFailed seeds demo as a running guest whose bootstrap failed, with
+// md's tailnet fields.
+func seedFailed(t *testing.T, r *rig, md Metadata) {
+	t.Helper()
+	md.Name, md.Host, md.Node, md.VMID, md.Status = "demo", "pve1", "pve1", 105, StatusBootstrapFailed
+	seed(t, r, md)
+	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
+	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
 }

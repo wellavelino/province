@@ -13,8 +13,8 @@ import (
 
 var update = flag.Bool("update", false, "rewrite golden files")
 
-func base() LXC {
-	return LXC{
+func base() Proxmox {
+	return Proxmox{
 		Name:     "demo",
 		VMID:     105,
 		Node:     "pve1",
@@ -35,8 +35,8 @@ func TestGolden(t *testing.T) {
 	docker.Docker = true
 	tun := base()
 	tun.TunDevice = true
-	for name, l := range map[string]LXC{"default": base(), "docker": docker, "tun-device": tun} {
-		got, err := Generate(l)
+	for name, l := range map[string]Proxmox{"default": base(), "docker": docker, "tun-device": tun} {
+		got, err := GenerateProxmox(l)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -53,16 +53,16 @@ func TestGolden(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Errorf("%s: output differs from %s (run go test ./internal/tfgen -update after checking)\n%s", name, path, got)
 		}
-		again, _ := Generate(l)
+		again, _ := GenerateProxmox(l)
 		if !bytes.Equal(got, again) {
 			t.Errorf("%s: output not deterministic", name)
 		}
 	}
 }
 
-func generic(t *testing.T, l LXC) map[string]any {
+func generic(t *testing.T, l Proxmox) map[string]any {
 	t.Helper()
-	b, err := Generate(l)
+	b, err := GenerateProxmox(l)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,12 +78,12 @@ func container0(m map[string]any) map[string]any {
 }
 
 func TestInvariants(t *testing.T) {
-	variants := []LXC{base(), base(), base(), base()}
+	variants := []Proxmox{base(), base(), base(), base()}
 	variants[1].Docker = true
 	variants[2].TunDevice = true
 	variants[3].Docker, variants[3].TunDevice = true, true
 	for _, l := range variants {
-		b, _ := Generate(l)
+		b, _ := GenerateProxmox(l)
 		s := string(b)
 		// device passthrough needs root@pam; it is set over SSH, never here.
 		if strings.Contains(s, `"device_passthrough": {`) || strings.Contains(s, `"device_passthrough": [`) {
@@ -96,7 +96,7 @@ func TestInvariants(t *testing.T) {
 		}
 		m := generic(t, l)
 		rp := m["terraform"].(map[string]any)["required_providers"].(map[string]any)["proxmox"].(map[string]any)
-		if rp["source"] != "bpg/proxmox" || rp["version"] != ProviderVersion {
+		if rp["source"] != "bpg/proxmox" || rp["version"] != ProxmoxProviderVersion {
 			t.Errorf("provider pin = %v", rp)
 		}
 		if v := m["output"].(map[string]any)["vmid"].(map[string]any)["value"]; v != "${proxmox_virtual_environment_container.env.vm_id}" {

@@ -33,10 +33,8 @@ Anything else belongs to the host platform (Proxmox, Incus) or to the user's rec
 
 Measure before changing anything: `timings_ms` from `env create --json`, at least five runs each, before and after alternated.
 
-- [ ] **Timings for `env destroy`** (`timings_ms`: logout, revoke, tofu), so destroy can be measured at all.
 - [ ] **Explain the spread of `tofu_apply`.** On the test host it lands at either 4-7 s or 12-15 s. Time `incus init` and `incus start` directly against `tofu apply`, on a `dir` pool and on a copy-on-write pool (zfs, btrfs), to tell the provider from the storage.
 - [ ] **Trim the guest's boot in the baked image.** Waiting for the VM's agent is the largest part of a create, and most of it is the guest's own boot. Find what the agent waits on (`systemd-analyze critical-chain incus-agent.service`) and leave the rest out of the image.
-- [ ] **Bake the default locale.** `scripts/incus-bake-image.sh` bakes no locale unless `--locales` is given, while `guest_locales` defaults to `en_US.UTF-8`.
 
 ### Later, if needed
 
@@ -98,3 +96,4 @@ Each of these was considered and set aside. Reopen one only with a concrete need
 - [x] `env destroy` bounds each command it runs in the guest to 30 s, so a hung guest cannot block its own destroy or `env gc` (#12).
 - [x] One agent skill for throwaway untrusted VMs: `skills/province-agent-envs/SKILL.md` (#14).
 - [x] **Name the `check` symptom in the agent skill.** A tailnet SSH rule with `"action": "check"` asks for a browser re-authentication, which an unattended agent cannot answer: its `ssh` prints a login URL and hangs, even with `BatchMode=yes`. The fix is in the tailnet policy, not in province: an `accept` rule from the agent host's tag to the agent tag (see [Agent host](incus.md#agent-host) and [Tailscale setup](../README.md#tailscale-setup)). Province cannot see the policy, so it cannot warn. `skills/province-agent-envs/SKILL.md` now has agents probe first and, on a hang or a login URL, stop and report it.
+- [x] `env destroy` reports `timings_ms` per phase; `province --version`; the bake script defaults `--locales` to `en_US.UTF-8` and bakes a recipe's packages with `--packages`; one state-dir walk, `Create` in four phases, one listing per command (#16).

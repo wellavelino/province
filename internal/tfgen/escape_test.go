@@ -77,7 +77,7 @@ func TestEscapingGolden(t *testing.T) {
 	l.Storage = "local-lvm" + nasty
 	l.Bridge = "vmbr0" + nasty
 	l.Keys = []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa dev " + nasty}
-	lb, err := Generate(l)
+	lb, err := GenerateProxmox(l)
 	if err != nil {
 		t.Fatal(err)
 	}

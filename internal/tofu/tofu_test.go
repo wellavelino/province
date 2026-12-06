@@ -10,7 +10,7 @@ import (
 	"github.com/wellavelino/province/internal/run/runtest"
 )
 
-const token = "province@pve!cli=0b8e7d6c-1111-2222-3333-444455556666"
+const token = "province@pve!cli=FAKE-EXAMPLE-0000-1111-222233334444"
 
 func found(string) (string, error) { return "/usr/bin/tofu", nil }
 

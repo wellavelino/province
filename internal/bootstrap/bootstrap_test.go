@@ -19,7 +19,7 @@ func params() Params {
 		Docker:   true,
 		TSSSH:    true,
 		Locales:  []string{"en_US.UTF-8", "pt_BR.UTF-8"},
-		AuthKey:  "tskey-auth-k123-abc",
+		AuthKey:  "tskey-auth-k123",
 	}
 }
 
@@ -30,7 +30,7 @@ func TestPayloadIsAssignmentsThenScript(t *testing.T) {
 	}
 	want := "P_USER=dev\n" +
 		"P_KEYS='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHk+/9Qx= dev@laptop\nssh-ed25519 AAAAB ci'\\''s key'\n" +
-		"P_HOSTNAME=demo\nP_TAG=tag:dev\nP_TUN=userspace\nP_DOCKER=1\nP_TS_SSH=1\nP_LOCALES='en_US.UTF-8\npt_BR.UTF-8'\nTS_AUTHKEY=tskey-auth-k123-abc\n"
+		"P_HOSTNAME=demo\nP_TAG=tag:dev\nP_TUN=userspace\nP_DOCKER=1\nP_TS_SSH=1\nP_LOCALES='en_US.UTF-8\npt_BR.UTF-8'\nTS_AUTHKEY=tskey-auth-k123\n"
 	if !bytes.HasPrefix(p, []byte(want)) {
 		t.Fatalf("payload head:\n%s\nwant:\n%s", p[:len(want)], want)
 	}

@@ -3,6 +3,7 @@ package env
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 	"github.com/wellavelino/province/internal/bootstrap"
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
+	"github.com/wellavelino/province/internal/tofu"
 )
 
 // CreateOpts are the env create flags. Zero sizes fall back to the
@@ -68,8 +70,11 @@ type CreateResult struct {
 	Timings map[string]int64 `json:"timings_ms"`
 }
 
-// phases is the order timings are logged in.
-var phases = []string{"tofu_init", "tofu_plan", "tofu_apply", "prepare", "bootstrap", "funnel", "recipe", "total"}
+// createPhases and destroyPhases are the orders timings are logged in.
+var (
+	createPhases  = []string{"tofu_init", "tofu_plan", "tofu_apply", "prepare", "bootstrap", "funnel", "recipe", "total"}
+	destroyPhases = []string{"logout", "revoke", "tofu_init", "tofu_destroy", "total"}
+)
 
 // timed runs fn and records how long it took as phase in t.
 func (m *Manager) timed(t map[string]int64, phase string, fn func() error) error {
@@ -79,16 +84,17 @@ func (m *Manager) timed(t map[string]int64, phase string, fn func() error) error
 	return err
 }
 
-// logTimings logs the phases in t on one line, in phase order.
-func (m *Manager) logTimings(t map[string]int64) {
+// logTimings logs the phases in t on one line after label, in the order
+// given.
+func (m *Manager) logTimings(label string, t map[string]int64, order []string) {
 	var parts []string
-	for _, p := range phases {
+	for _, p := range order {
 		if ms, ok := t[p]; ok {
 			parts = append(parts, fmt.Sprintf("%s %s", p, time.Duration(ms)*time.Millisecond))
 		}
 	}
 	if len(parts) > 0 {
-		m.logf("timings: %s", strings.Join(parts, ", "))
+		m.logf("%s: %s", label, strings.Join(parts, ", "))
 	}
 }
 
@@ -129,34 +135,86 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		return nil, err
 	}
 	defer unlock()
+	md, host, recipe, err := m.resolve(o)
+	if err != nil {
+		return nil, err
+	}
+	b := m.backendFor(host)
 	dir := m.dir(o.Name)
-	md, err := readMetadata(dir)
+	tf, p, keys, err := m.writePlan(ctx, b, md, host, dir)
+	if err != nil {
+		return nil, err
+	}
+	// Logged on failure too; the result shares the map, so it has total.
+	timings := map[string]int64{}
+	defer func() {
+		timings["total"] = m.Now().Sub(start).Milliseconds()
+		m.logTimings("timings", timings, createPhases)
+	}()
+	res := &CreateResult{Timings: timings, Name: o.Name, Host: host.Name, Backend: host.BackendName(), Kind: md.Kind, Dir: dir, VMID: p.VMID, Recipe: recipe,
+		ExposePort: md.ExposePort, Warnings: append([]string{}, p.Warnings...)}
+
+	if err := m.timed(timings, "tofu_init", func() error { return tf.Init(ctx, dir) }); err != nil {
+		return nil, err
+	}
+	if !o.Apply {
+		var text string
+		var changes bool
+		err := m.timed(timings, "tofu_plan", func() (err error) {
+			text, changes, err = tf.Plan(ctx, dir)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		res.Status, res.Changes, res.Plan = md.Status, changes, text
+		return res, nil
+	}
+
+	ip, err := m.applyAndBootstrap(ctx, tf, b, host, md, keys, o.Name, dir, res)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.postBootstrap(ctx, b, host, md, recipe, o.Name, dir, ip, timings); err != nil {
+		return nil, err
+	}
+	res.Status, res.VMID, res.Instance, res.TailscaleIP, res.PublicURL, res.Changes = md.Status, md.VMID, md.Instance, ip, md.PublicURL, true
+	res.SSH = m.sshHint(o.Name)
+	return res, nil
+}
+
+// resolve merges the flags o with env o.Name's record, if any, and the
+// site defaults into the record create works on, with its host and
+// recipe. It refuses what the record or the host does not allow. Nothing
+// is written.
+func (m *Manager) resolve(o CreateOpts) (*Metadata, config.Host, *Recipe, error) {
+	md, err := readMetadata(m.dir(o.Name))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		md = nil
 	case err != nil:
-		return nil, err
+		return nil, config.Host{}, nil, err
 	case o.Apply && md.TofuOutOfSync:
 		// The recorded guest moved but tofu still tracks the old one.
-		return nil, md.refuseOutOfSync("tofu apply")
+		return nil, config.Host{}, nil, md.refuseOutOfSync("tofu apply")
 	case md.Status == StatusBootstrapped:
-		return nil, errs.Refusedf("env %s already exists on %s (%s); destroy it first", o.Name, md.Host, md.guestLabel())
+		return nil, config.Host{}, nil, errs.Refusedf("env %s already exists on %s (%s); destroy it first", o.Name, md.Host, md.guestLabel())
 	}
 	if o.Apply && md != nil && md.ExposePort != 0 && !o.Yes {
-		return nil, errs.Refusedf("env %s has port %d recorded for publishing; --apply publishes it to the public internet (Tailscale Funnel): pass --yes, or run `province env destroy %s --yes` and plan again without --expose", o.Name, md.ExposePort, o.Name)
+		return nil, config.Host{}, nil, errs.Refusedf("env %s has port %d recorded for publishing; --apply publishes it to the public internet (Tailscale Funnel): pass --yes, or run `province env destroy %s --yes` and plan again without --expose", o.Name, md.ExposePort, o.Name)
 	}
 
 	host, err := m.createHost(o, md)
 	if err != nil {
-		return nil, err
+		return nil, config.Host{}, nil, err
 	}
 	if md != nil && md.backend() != host.BackendName() {
-		return nil, errs.Refusedf("env %s was planned on %s as a %s guest, but host %s is now configured with backend %s; destroy it first",
+		return nil, config.Host{}, nil, errs.Refusedf("env %s was planned on %s as a %s guest, but host %s is now configured with backend %s; destroy it first",
 			o.Name, md.Host, md.backend(), host.Name, host.BackendName())
 	}
 	kind, err := m.createKind(o, md, host)
 	if err != nil {
-		return nil, err
+		return nil, config.Host{}, nil, err
 	}
 	recorded := ""
 	if md != nil {
@@ -164,7 +222,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	}
 	recipe, err := m.recipe(o.Recipe, recorded)
 	if err != nil {
-		return nil, err
+		return nil, config.Host{}, nil, err
 	}
 	if md == nil {
 		md = &Metadata{Name: o.Name, Status: StatusPlanned, CreatedAt: m.Now().UTC()}
@@ -187,100 +245,89 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		md.FreePageReporting = host.FreePageReporting
 	}
 	if err := m.untrustedRules(&o, md, host); err != nil {
-		return nil, err
+		return nil, config.Host{}, nil, err
 	}
 	md.lifetime(o, m.Now())
 	md.Isolated = host.Isolated
 	md.Untrusted = host.Untrusted
+	return md, host, recipe, nil
+}
 
-	b := m.backendFor(host)
+// writePlan runs the read-only preflight (credentials, keys, the recorded
+// guest, the host's plan), then writes the env's tofu config and record.
+// It returns what the later phases need: tofu for the host, the plan and
+// the public keys.
+func (m *Manager) writePlan(ctx context.Context, b backend, md *Metadata, host config.Host, dir string) (tofu.Tofu, planned, []string, error) {
 	if err := b.check(); err != nil {
-		return nil, err
+		return nil, planned{}, nil, err
 	}
 	tf, err := m.Tofu(host)
 	if err != nil {
-		return nil, err
+		return nil, planned{}, nil, err
 	}
 	keys, err := m.readKeys()
 	if err != nil {
-		return nil, err
+		return nil, planned{}, nil, err
 	}
 	if md.created() && md.Status != StatusPlanned {
 		// tofu apply and the bootstrap act on the recorded guest.
-		if _, err := b.verify(ctx, md); err != nil {
-			return nil, err
+		if _, err := verify(ctx, b, md); err != nil {
+			return nil, planned{}, nil, err
 		}
 	}
 	p, err := b.plan(ctx, md)
 	if err != nil {
-		return nil, err
+		return nil, planned{}, nil, err
 	}
 	for _, s := range p.Warnings {
 		m.logf("warning: %s", s)
 	}
 
 	if err := mkdirAll(dir); err != nil {
-		return nil, err
+		return nil, planned{}, nil, err
 	}
 	if err := m.writeMainTF(dir, md, host, p, keys); err != nil {
-		return nil, err
+		return nil, planned{}, nil, err
 	}
 	if err := writeFileAtomic(filepath.Join(dir, ".gitignore"), []byte(".terraform/\n")); err != nil {
-		return nil, err
+		return nil, planned{}, nil, err
 	}
 	if err := m.writeMetadata(dir, md); err != nil {
-		return nil, err
+		return nil, planned{}, nil, err
 	}
-	// Logged on failure too; the result shares the map, so it has total.
-	timings := map[string]int64{}
-	defer func() {
-		timings["total"] = m.Now().Sub(start).Milliseconds()
-		m.logTimings(timings)
-	}()
-	res := &CreateResult{Timings: timings, Name: o.Name, Host: host.Name, Backend: host.BackendName(), Kind: kind, Dir: dir, VMID: p.VMID, Recipe: recipe,
-		ExposePort: md.ExposePort, Warnings: append([]string{}, p.Warnings...)}
+	return tf, p, keys, nil
+}
 
-	if err := m.timed(timings, "tofu_init", func() error { return tf.Init(ctx, dir) }); err != nil {
-		return nil, err
-	}
-	if !o.Apply {
-		var text string
-		var changes bool
-		err := m.timed(timings, "tofu_plan", func() (err error) {
-			text, changes, err = tf.Plan(ctx, dir)
-			return err
-		})
-		if err != nil {
-			return nil, err
-		}
-		res.Status, res.Changes, res.Plan = md.Status, changes, text
-		return res, nil
-	}
-
-	m.logf("applying %s on %s", o.Name, host.Name)
+// applyAndBootstrap runs tofu apply, records the guest it made, then
+// bootstraps it and records the tailnet address and device. It returns
+// the guest's tailnet IP; a device lookup warning goes on res.
+func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend, host config.Host, md *Metadata, keys []string, name, dir string, res *CreateResult) (string, error) {
+	timings := res.Timings
+	// A planned env's guest comes from this apply (or one that failed
+	// before it was recorded): province never bootstrapped it, so it has
+	// not joined the tailnet.
+	fresh := md.Status == StatusPlanned
+	m.logf("applying %s on %s", name, host.Name)
 	if err := m.timed(timings, "tofu_apply", func() error { return tf.Apply(ctx, dir) }); err != nil {
-		return nil, fmt.Errorf("%w; fix the cause and re-run `province env create %s --apply`", err, o.Name)
+		return "", fmt.Errorf("%w; fix the cause and re-run `province env create %s --apply`", err, name)
 	}
-	out, err := tf.Output(ctx, dir)
-	if err != nil {
-		return nil, err
-	}
-	if err := b.adopt(out, md); err != nil {
-		return nil, fmt.Errorf("tofu output in %s has %w", dir, err)
+	outputs := func() (map[string]json.RawMessage, error) { return tf.Output(ctx, dir) }
+	if err := b.adopt(outputs, md); err != nil {
+		return "", err
 	}
 	md.Status, md.TailscaleIP, md.TailscaleDeviceID = StatusApplied, "", ""
 	if err := m.writeMetadata(dir, md); err != nil {
-		return nil, err
+		return "", err
 	}
 
-	ip, err := m.bootstrap(ctx, host, md, keys, timings)
+	ip, err := m.bootstrap(ctx, host, md, keys, fresh, timings)
 	if err != nil {
 		md.Status = StatusBootstrapFailed
 		if werr := m.writeMetadata(dir, md); werr != nil {
 			err = errors.Join(err, werr)
 		}
-		return nil, fmt.Errorf("bootstrap of %s (%s on %s) failed: %w; the %s and %s are kept: fix the cause and re-run `province env create %s --apply`",
-			o.Name, md.guestRef(host), host.Name, err, md.guestNoun(), dir, o.Name)
+		return "", fmt.Errorf("bootstrap of %s (%s on %s) failed: %w; the %s and %s are kept: fix the cause and re-run `province env create %s --apply`",
+			name, md.guestRef(host), host.Name, err, md.guestNoun(), dir, name)
 	}
 	md.Status, md.TailscaleIP, md.PublicURL = StatusBootstrapped, ip, ""
 	if w := m.recordDevice(ctx, md); w != "" {
@@ -288,16 +335,23 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		res.Warnings = append(res.Warnings, w)
 	}
 	if err := m.writeMetadata(dir, md); err != nil {
-		return nil, err
+		return "", err
 	}
+	return ip, nil
+}
+
+// postBootstrap publishes the env's recorded port, if any, then applies
+// its recipe, if any. A failure here leaves a bootstrapped, recorded env;
+// the error names the command that retries the step.
+func (m *Manager) postBootstrap(ctx context.Context, b backend, host config.Host, md *Metadata, recipe *Recipe, name, dir, ip string, timings map[string]int64) error {
 	g, err := b.guest(md)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if md.ExposePort != 0 {
 		// The env is bootstrapped and recorded as such; a Funnel failure
 		// only leaves it unpublished. `tailscale funnel --bg` is idempotent.
-		m.logf("publishing %s port %d through Tailscale Funnel", o.Name, md.ExposePort)
+		m.logf("publishing %s port %d through Tailscale Funnel", name, md.ExposePort)
 		var url string
 		err := m.timed(timings, "funnel", func() (err error) {
 			url, err = m.funnelOn(ctx, g, md, md.ExposePort)
@@ -306,24 +360,22 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		if err != nil {
 			// The guest exists, so this is a failure after changes, whatever
 			// the cause; env expose is the retry.
-			return nil, &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("created %s (%s on %s, tailnet IP %s) but did not publish port %d (retry with `province env expose %s --port %d --yes`): %w",
-				o.Name, md.guestRef(host), host.Name, ip, md.ExposePort, o.Name, md.ExposePort, err)}
+			return &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("created %s (%s on %s, tailnet IP %s) but did not publish port %d (retry with `province env expose %s --port %d --yes`): %w",
+				name, md.guestRef(host), host.Name, ip, md.ExposePort, name, md.ExposePort, err)}
 		}
 		md.PublicURL = url
 		if err := m.writeMetadata(dir, md); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if recipe != nil {
 		if err := m.timed(timings, "recipe", func() error { return m.applyRecipe(ctx, g, md, recipe) }); err != nil {
 			// The env is bootstrapped and usable; env provision is the retry.
-			return nil, &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("created %s (%s on %s, tailnet IP %s) but recipe %s failed (fix it, then run `province env provision %s`): %w",
-				o.Name, md.guestRef(host), host.Name, ip, recipe.Name, o.Name, err)}
+			return &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("created %s (%s on %s, tailnet IP %s) but recipe %s failed (fix it, then run `province env provision %s`): %w",
+				name, md.guestRef(host), host.Name, ip, recipe.Name, name, err)}
 		}
 	}
-	res.Status, res.VMID, res.Instance, res.TailscaleIP, res.PublicURL, res.Changes = md.Status, md.VMID, md.Instance, ip, md.PublicURL, true
-	res.SSH = fmt.Sprintf("ssh %s@%s", m.Cfg.User, o.Name)
-	return res, nil
+	return nil
 }
 
 // recordDevice looks the env's node up in the Tailscale API (name, tag and
@@ -375,9 +427,18 @@ func (m *Manager) createKind(o CreateOpts, md *Metadata, h config.Host) (string,
 			return "", errs.Preflightf("tailscale.tun is device, which passes the host's /dev/net/tun into a container; env %s would be a VM, which has its own kernel and /dev/net/tun, so there is nothing to pass through: set tailscale.tun to userspace (the default) to create VMs", o.Name)
 		}
 	default:
-		return "", errs.Refusedf("--kind must be lxc or vm, got %q", kind)
+		return "", CheckKind(kind)
 	}
 	return kind, nil
+}
+
+// CheckKind refuses a --kind other than lxc, vm or empty (the default).
+func CheckKind(kind string) error {
+	switch kind {
+	case "", KindLXC, KindVM:
+		return nil
+	}
+	return errs.Refusedf("--kind must be lxc or vm, got %q", kind)
 }
 
 func (m *Manager) createHost(o CreateOpts, md *Metadata) (config.Host, error) {
@@ -428,11 +489,11 @@ func (m *Manager) readKeys() ([]string, error) {
 }
 
 // bootstrap applies what tofu could not set, then runs the bootstrap
-// script in the container. The auth key travels only on the script's
-// stdin, and only to a guest that has not joined the tailnet yet: a re-run
-// on a joined guest (one whose bootstrap failed after `tailscale up`)
-// sends none.
-func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, keys []string, timings map[string]int64) (string, error) {
+// script in the guest. The auth key travels only on the script's stdin,
+// and only to a guest that has not joined the tailnet yet: a re-run on a
+// joined guest (one whose bootstrap failed after `tailscale up`) sends
+// none. A fresh guest, never bootstrapped, is not probed.
+func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, keys []string, fresh bool, timings map[string]int64) (string, error) {
 	b := m.backendFor(h)
 	if err := m.timed(timings, "prepare", func() error { return b.prepare(ctx, md) }); err != nil {
 		return "", err
@@ -446,7 +507,7 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 	// No address (no tailscale yet, not logged in) or a failed exec, which
 	// the bootstrap itself will then report, means not joined: send the key.
 	var probe strings.Builder
-	joined := g.Exec(ctx, nil, &probe, bootstrap.ProbeArgv()...) == nil && bootstrap.Joined(probe.String())
+	joined := !fresh && g.Exec(ctx, nil, &probe, bootstrap.ProbeArgv()...) == nil && bootstrap.Joined(probe.String())
 	authKey := m.Secrets.AuthKey
 	if joined {
 		m.logf("%s is already on the tailnet; not sending the auth key again", md.Name)
@@ -484,27 +545,19 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 	if timeout <= 0 {
 		timeout = DefaultAgentTimeout
 	}
-	sleep := m.Sleep
-	if sleep == nil {
-		sleep = sleepCtx
-	}
-	now := m.Now
-	if now == nil {
-		now = time.Now
-	}
 	// An Incus guest probes quietly: a booting VM fails many tries, and
 	// each would print the same error.
 	probe := func(ctx context.Context) error { return g.Exec(ctx, nil, nil, "true") }
 	if p, ok := g.(agentPinger); ok {
 		probe = p.ping
 	}
-	deadline := now().Add(timeout)
+	deadline := m.Now().Add(timeout)
 	m.logf("waiting for the guest agent in %s (%s)", md.Name, md.guestRef(h))
 	// No exec starts at or after the deadline, and each one may run only
 	// for the time left, so the wait ends within timeout.
 	last := ""
 	for {
-		execCtx, cancel := context.WithTimeout(ctx, deadline.Sub(now()))
+		execCtx, cancel := context.WithTimeout(ctx, deadline.Sub(m.Now()))
 		err := probe(execCtx)
 		cancel()
 		if err == nil {
@@ -523,12 +576,12 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 			m.logf("the guest agent in %s does not answer yet: %s", md.Name, why)
 			last = why
 		}
-		left := deadline.Sub(now())
+		left := deadline.Sub(m.Now())
 		if left > 0 {
-			if err := sleep(ctx, min(agentPoll, left)); err != nil {
+			if err := m.sleep(ctx, min(agentPoll, left)); err != nil {
 				return err
 			}
-			left = deadline.Sub(now())
+			left = deadline.Sub(m.Now())
 		}
 		if left <= 0 {
 			return fmt.Errorf("the guest agent in VM %s did not answer within %s (is it running? see `incus info %s:%s`): %w", md.Name, timeout, h.Remote, md.Name, err)

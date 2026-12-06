@@ -51,13 +51,13 @@ func TestEnvIsBoundToItsGuestNotJustItsVMID(t *testing.T) {
 	}
 
 	before := len(r.j.Entries())
-	if _, err := r.m.Expose(ctx, "demo", 3000, true); errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), "prod-db") {
+	if _, err := r.m.Expose(ctx, "demo", 3000); errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), "prod-db") {
 		t.Fatalf("expose: err = %v", err)
 	}
 	if _, err := r.m.Provision(ctx, "demo", ""); errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), "prod-db") {
 		t.Fatalf("provision: err = %v", err)
 	}
-	if _, err := r.m.Destroy(ctx, "demo", true); errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), "prod-db") {
+	if _, err := r.m.Destroy(ctx, "demo"); errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), "prod-db") {
 		t.Fatalf("destroy: err = %v", err)
 	}
 	for _, e := range r.j.Entries()[before:] {
@@ -80,7 +80,7 @@ func TestEnvDestroyRefusesAVMAtItsVMID(t *testing.T) {
 	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeQEMU}}
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
 	before := len(r.j.Entries())
-	if _, err := r.m.Destroy(ctx, "demo", true); errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), "qemu") {
+	if _, err := r.m.Destroy(ctx, "demo"); errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), "qemu") {
 		t.Fatalf("destroy: err = %v", err)
 	}
 	if len(r.j.Entries()) != before {
@@ -94,11 +94,11 @@ func TestEnvGuestOfTheRightNameIsUsed(t *testing.T) {
 	bootstrapped(t, r)
 	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
 	r.hosts["pve1"].ExecOuts = map[string]string{statusCmd: statusFunnelOK}
-	if _, err := r.m.Expose(ctx, "demo", 3000, true); err != nil {
+	if _, err := r.m.Expose(ctx, "demo", 3000); err != nil {
 		t.Fatal(err)
 	}
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
-	if _, err := r.m.Destroy(ctx, "demo", true); err != nil {
+	if _, err := r.m.Destroy(ctx, "demo"); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(r.j.Entries(), func(e string) bool { return strings.HasPrefix(e, "tofu Destroy") }) {
@@ -122,10 +122,10 @@ func TestIncusEnvIsBoundByItsMarker(t *testing.T) {
 		t.Fatalf("show: live_status=%q error=%q", v.LiveStatus, v.Error)
 	}
 	before := len(r.j.Entries())
-	if _, err := r.m.Expose(ctx, "api", 3000, true); errs.KindOf(err) != errs.Preflight {
+	if _, err := r.m.Expose(ctx, "api", 3000); errs.KindOf(err) != errs.Preflight {
 		t.Fatalf("expose: err = %v", err)
 	}
-	if _, err := r.m.Destroy(ctx, "api", true); errs.KindOf(err) != errs.Preflight {
+	if _, err := r.m.Destroy(ctx, "api"); errs.KindOf(err) != errs.Preflight {
 		t.Fatalf("destroy: err = %v", err)
 	}
 	for _, e := range r.j.Entries()[before:] {

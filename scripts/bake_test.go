@@ -66,8 +66,17 @@ func TestBakePayloadWithoutDocker(t *testing.T) {
 	if strings.Contains(steps, "docker") {
 		t.Errorf("steps install Docker without --docker:\n%s", steps)
 	}
-	if !strings.Contains(steps, "P_LOCALES=''") {
-		t.Errorf("steps set locales without --locales:\n%s", steps)
+}
+
+// Without --locales the image has guest_locales' default, en_US.UTF-8, so
+// a bootstrap with the default config does not generate it; --locales ""
+// bakes none.
+func TestBakeLocalesDefault(t *testing.T) {
+	if _, steps := bakePayload(t); !strings.Contains(steps, "P_LOCALES=en_US.UTF-8\n") {
+		t.Errorf("steps without --locales do not bake en_US.UTF-8:\n%s", steps)
+	}
+	if _, steps := bakePayload(t, "--locales", ""); !strings.Contains(steps, "P_LOCALES=''") {
+		t.Errorf("steps with --locales \"\" set locales:\n%s", steps)
 	}
 }
 
@@ -104,5 +113,35 @@ exit 0
 	launch := strings.Contains(string(argv), "incus launch images:debian/13 box:province-bake-")
 	if !launch || !strings.Contains(string(argv), "--vm --project p1") || !strings.Contains(string(argv), "root,size=4GiB") {
 		t.Fatalf("launch:\n%s", argv)
+	}
+}
+
+// --packages bakes a recipe's apt packages in, so a recipe that lists
+// them finds them installed; a name that is not a Debian package name is
+// refused before anything is launched.
+func TestBakePackages(t *testing.T) {
+	_, steps := bakePayload(t, "--packages", "rsync git xz-utils")
+	if !strings.Contains(steps, "apt_install rsync git xz-utils\n") {
+		t.Errorf("steps do not install --packages:\n%s", steps)
+	}
+	i := strings.Index(steps, "apt_install rsync")
+	if i < strings.Index(steps, "install_tailscale\n") || i > strings.Index(steps, "apt-get clean") {
+		t.Errorf("--packages not installed between install_tailscale and the seal:\n%s", steps)
+	}
+	// One name per line (as yq prints a list) is the same list, never a
+	// second command; a glob is a name, checked as written.
+	if _, steps := bakePayload(t, "--packages", "rsync\ngit"); !strings.Contains(steps, "apt_install rsync git\n") || strings.Contains(steps, "\ngit\n") {
+		t.Errorf("multi-line --packages:\n%s", steps)
+	}
+	if _, steps := bakePayload(t); strings.Contains(steps, "apt_install") {
+		t.Errorf("steps install packages without --packages:\n%s", steps)
+	}
+	for _, bad := range []string{"rsync; rm -rf /", "*", "postgresql-16=16.4-1"} {
+		cmd := exec.Command("bash", "incus-bake-image.sh", "--print-payload", "--packages", bad)
+		cmd.Env = []string{"PATH=/usr/bin:/bin"}
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "--packages: "+strings.Fields(bad)[0]+" is not a package name") {
+			t.Errorf("--packages %q accepted: err=%v\n%s", bad, err, out)
+		}
 	}
 }

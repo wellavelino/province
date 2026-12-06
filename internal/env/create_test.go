@@ -2,6 +2,7 @@ package env
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -126,7 +127,7 @@ func TestCreateApplyOrderAndStatuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"tofu Init " + dir, "tofu Apply " + dir, "tofu Output " + dir, "pve1 Exec 105 sh -c tailscale ip -4 2>/dev/null || true", "pve1 Exec 105 bash -s"}
+	want := []string{"tofu Init " + dir, "tofu Apply " + dir, "tofu Output " + dir, "pve1 Exec 105 bash -s"}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -147,8 +148,8 @@ func TestCreateAuthKeyOnlyInBootstrapStdin(t *testing.T) {
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
-	stdins := r.hosts["pve1"].ExecStdins() // the joined probe, then the bootstrap
-	if len(stdins) != 2 || stdins[0] != "" || !strings.Contains(stdins[1], "TS_AUTHKEY="+authKey+"\n") {
+	stdins := r.hosts["pve1"].ExecStdins() // the bootstrap only: a fresh guest is not probed
+	if len(stdins) != 1 || !strings.Contains(stdins[0], "TS_AUTHKEY="+authKey+"\n") {
 		t.Fatalf("auth key not on bootstrap stdin")
 	}
 	for _, e := range r.j.Entries() {
@@ -174,30 +175,64 @@ func TestCreateAuthKeyOnlyInBootstrapStdin(t *testing.T) {
 	}
 }
 
-// A re-run on a guest that already joined the tailnet (its bootstrap
-// failed after tailscale up, say in the Docker install) does not send the
-// auth key again.
-func TestCreateRerunOnJoinedGuestSendsNoKey(t *testing.T) {
+// failedBootstrap seeds demo as a guest whose bootstrap failed.
+func failedBootstrap(t *testing.T, r *rig) { createdAs(t, r, StatusBootstrapFailed) }
+
+// createdAs seeds demo as a created guest recorded with status st.
+func createdAs(t *testing.T, r *rig, st Status) {
+	t.Helper()
+	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: st})
+	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
+}
+
+// A guest this run's tofu apply made from a planned env was never
+// bootstrapped, so it cannot have joined: no probe, the key is sent.
+func TestCreateFreshGuestSkipsJoinedProbe(t *testing.T) {
 	r := newRig(t)
-	r.hosts["pve1"].ExecOuts = map[string]string{"sh -c tailscale ip -4 2>/dev/null || true": "100.64.0.7\n"}
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
-	stdins := r.hosts["pve1"].ExecStdins()
-	if len(stdins) != 2 || strings.Contains(stdins[1], authKey) || !strings.Contains(stdins[1], "\nTS_AUTHKEY=''\n") {
-		t.Fatalf("bootstrap stdin for a joined guest carries the auth key or no empty TS_AUTHKEY")
+	for _, c := range r.hosts["pve1"].Calls() {
+		if strings.Contains(c, "tailscale ip -4") {
+			t.Fatalf("probed a fresh guest: %v", r.hosts["pve1"].Calls())
+		}
 	}
-	if !strings.Contains(r.log.String(), "already on the tailnet; not sending the auth key") {
-		t.Fatalf("log = %q", r.log.String())
+	if stdins := r.hosts["pve1"].ExecStdins(); len(stdins) != 1 || !strings.Contains(stdins[0], "TS_AUTHKEY="+authKey+"\n") {
+		t.Fatal("auth key not sent to a fresh guest")
 	}
-	if md := r.metadata(t, "demo"); md.Status != StatusBootstrapped || md.TailscaleIP != "100.64.0.7" {
-		t.Fatalf("metadata = %+v", md)
+}
+
+// A re-run on a guest that already joined the tailnet (its bootstrap
+// failed after tailscale up, say in the Docker install) does not send the
+// auth key again.
+// It holds for a guest whose apply was recorded but whose bootstrap never
+// ran (applied) as for one whose bootstrap failed.
+func TestCreateRerunOnJoinedGuestSendsNoKey(t *testing.T) {
+	for _, st := range []Status{StatusApplied, StatusBootstrapFailed} {
+		r := newRig(t)
+		createdAs(t, r, st)
+		r.hosts["pve1"].ExecOuts = map[string]string{"sh -c tailscale ip -4 2>/dev/null || true": "100.64.0.7\n"}
+		if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
+			t.Fatalf("%s: %v", st, err)
+		}
+		stdins := r.hosts["pve1"].ExecStdins()
+		// The probe gets no stdin; the bootstrap gets an empty key.
+		if len(stdins) != 2 || stdins[0] != "" || strings.Contains(stdins[1], authKey) || !strings.Contains(stdins[1], "\nTS_AUTHKEY=''\n") {
+			t.Fatalf("%s: bootstrap stdin for a joined guest carries the auth key or no empty TS_AUTHKEY", st)
+		}
+		if !strings.Contains(r.log.String(), "already on the tailnet; not sending the auth key") {
+			t.Fatalf("%s: log = %q", st, r.log.String())
+		}
+		if md := r.metadata(t, "demo"); md.Status != StatusBootstrapped || md.TailscaleIP != "100.64.0.7" {
+			t.Fatalf("%s: metadata = %+v", st, md)
+		}
 	}
 }
 
 // A probe that fails (the guest could not run it) counts as not joined.
 func TestCreateFailedProbeSendsKey(t *testing.T) {
 	r := newRig(t)
+	failedBootstrap(t, r)
 	r.hosts["pve1"].Fail = func(call string) error {
 		if call == "pve1 Exec 105 sh -c tailscale ip -4 2>/dev/null || true" {
 			return errors.New("pct exec 105: exit status 255")
@@ -207,7 +242,7 @@ func TestCreateFailedProbeSendsKey(t *testing.T) {
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
-	if stdins := r.hosts["pve1"].ExecStdins(); len(stdins) != 2 || !strings.Contains(stdins[1], "TS_AUTHKEY="+authKey+"\n") {
+	if stdins := r.hosts["pve1"].ExecStdins(); len(stdins) != 2 || stdins[0] != "" || !strings.Contains(stdins[1], "TS_AUTHKEY="+authKey+"\n") {
 		t.Fatal("auth key not sent after a failed probe")
 	}
 }
@@ -327,11 +362,11 @@ func TestCreateHostPreparationBeforeBootstrap(t *testing.T) {
 		if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true, Docker: c.docker}); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		want := append(c.want, "pve1 Exec 105 sh -c tailscale ip -4 2>/dev/null || true", "pve1 Exec 105 bash -s")
+		want := append(c.want, "pve1 Exec 105 bash -s")
 		if got := r.hosts["pve1"].Calls(); !slices.Equal(got, want) {
 			t.Errorf("%s: host calls = %v, want %v", name, got, want)
 		}
-		stdin := r.hosts["pve1"].ExecStdins()[1]
+		stdin := r.hosts["pve1"].ExecStdins()[0]
 		if !strings.Contains(stdin, "P_TUN="+c.tun+"\n") {
 			t.Errorf("%s: payload tun wrong", name)
 		}
@@ -393,7 +428,7 @@ func TestCreateTailscaleSSHOffReachesPayload(t *testing.T) {
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
-	if stdin := r.hosts["pve1"].ExecStdins()[1]; !strings.Contains(stdin, "P_TS_SSH=0\n") {
+	if stdin := r.hosts["pve1"].ExecStdins()[0]; !strings.Contains(stdin, "P_TS_SSH=0\n") {
 		t.Fatal("payload does not turn Tailscale SSH off")
 	}
 }
@@ -545,5 +580,42 @@ func TestCreateReportsPhaseTimings(t *testing.T) {
 	}
 	if !strings.Contains(r.log.String(), "province: timings: tofu_init 2s, tofu_apply 30s, prepare 0s, bootstrap 1m30s, funnel 3s, recipe 7s, total 2m12s") {
 		t.Fatalf("log = %s", r.log.String())
+	}
+}
+
+// A Proxmox apply whose outputs lack the VMID is an error naming the dir.
+func TestCreateApplyWithoutVMIDOutput(t *testing.T) {
+	r := newRig(t)
+	r.tofu.Outputs = map[string]json.RawMessage{}
+	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true})
+	if err == nil || !strings.Contains(err.Error(), "tofu output in "+r.dir("demo")+" has no numeric vmid") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Create works in env o.Name's directory, whatever name the record in it
+// carries: every write and tofu call goes there.
+func TestCreateUsesTheNamedDirectory(t *testing.T) {
+	r := newRig(t)
+	dir := r.dir("demo")
+	if err := mkdirAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.m.writeMetadata(dir, &Metadata{Name: "other", Host: "pve1", Node: "pve1", Status: StatusPlanned}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range r.j.Entries() {
+		if strings.HasPrefix(e, "tofu ") && !strings.HasSuffix(e, " "+dir) {
+			t.Errorf("tofu call outside %s: %s", dir, e)
+		}
+	}
+	if _, err := os.Stat(r.dir("other")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("created %s: %v", r.dir("other"), err)
+	}
+	if md := r.metadata(t, "demo"); md.Status != StatusBootstrapped {
+		t.Fatalf("record in %s = %+v", dir, md)
 	}
 }

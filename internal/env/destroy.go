@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"time"
-
-	"github.com/wellavelino/province/internal/errs"
 )
 
 // DestroyResult is the outcome of env destroy.
@@ -18,21 +16,24 @@ type DestroyResult struct {
 	Instance  string   `json:"instance,omitempty"`
 	Destroyed bool     `json:"destroyed"`
 	Warnings  []string `json:"warnings"`
+	// Timings is how long each phase that ran took, in milliseconds:
+	// logout (tailscale logout in a running guest), revoke (the tailnet
+	// node's deletion, when one was attempted), tofu_init, tofu_destroy; total is the whole
+	// command, preflight included.
+	Timings map[string]int64 `json:"timings_ms"`
 }
 
 // Destroy removes the environment's tailnet node (best effort), its guest
-// (tofu destroy) and finally its state directory. Without yes it refuses
-// before touching anything.
-func (m *Manager) Destroy(ctx context.Context, name string, yes bool) (*DestroyResult, error) {
-	if !yes {
-		return nil, errs.Refusedf("env destroy %s deletes its guest (container or VM) and disk: pass --yes", name)
-	}
+// (tofu destroy) and finally its state directory. The caller has the
+// operator's confirmation (the CLI's --yes).
+func (m *Manager) Destroy(ctx context.Context, name string) (*DestroyResult, error) {
 	return m.destroy(ctx, name, nil)
 }
 
-// destroy is Destroy with yes. A non-nil check runs on the env's record as
+// destroy is Destroy with a check. A non-nil check runs on the env's record as
 // loaded, before anything is changed; its error stops the destroy.
 func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata) error) (*DestroyResult, error) {
+	start := m.Now()
 	unlock, err := m.lock(name, false)
 	if err != nil {
 		return nil, err
@@ -68,42 +69,55 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 	if err != nil {
 		return nil, err
 	}
-	if md.Status != StatusPlanned && md.created() {
-		b := m.backendFor(h)
+	b := m.backendFor(h)
+	hasGuest := md.Status != StatusPlanned && md.created()
+	st := LiveMissing
+	if hasGuest {
 		// Before any change: tofu destroy and the logout act on whatever
 		// guest has the env's VMID (or name), so it must be the env's own.
-		found, err := b.verify(ctx, md)
-		if err != nil {
+		if st, err = verify(ctx, b, md); err != nil {
 			return nil, err
 		}
+	}
+	// Logged on failure too; the result shares the map, so it has total.
+	timings := map[string]int64{}
+	res.Timings = timings
+	defer func() {
+		timings["total"] = m.Now().Sub(start).Milliseconds()
+		m.logTimings("timings of "+name, timings, destroyPhases)
+	}()
+	if hasGuest {
 		g, err := b.guest(md)
 		if err != nil {
 			return nil, err
 		}
-		// exec fails on a stopped container, so only log out a running one.
-		switch st, err := g.Status(ctx); {
-		case !found:
-			m.logf("info: %s's container is gone from %s; skipping tailscale logout", name, md.Host)
-		case err != nil:
-			warn("skipped tailscale logout in %s: status check failed: %v", name, err)
+		// exec fails on a stopped guest, so only log out a running one.
+		switch {
+		case st == LiveMissing:
+			m.logf("info: %s's %s is gone from %s; skipping tailscale logout", name, md.guestNoun(), md.Host)
 		case st != "running":
 			m.logf("info: %s is %s; skipping tailscale logout", name, st)
 		default:
-			switch timedOut, err := m.boundedExec(ctx, g, "tailscale", "logout"); {
+			var timedOut bool
+			err := m.timed(timings, "logout", func() (err error) {
+				timedOut, err = m.boundedExec(ctx, g, "tailscale", "logout")
+				return err
+			})
+			switch {
 			case timedOut:
 				warn("%s: guest logout timed out after %s; node will be removed through the API if TS_API_KEY is set", name, guestExecTimeout)
 			case err != nil:
 				warn("tailscale logout in %s failed: %v", name, err)
 			}
 		}
-		m.revokeNode(ctx, md, warn)
+		m.revokeNode(ctx, md, warn, timings)
 	}
 
 	dir := m.dir(name)
-	if err := tf.Init(ctx, dir); err != nil {
+	if err := m.timed(timings, "tofu_init", func() error { return tf.Init(ctx, dir) }); err != nil {
 		return nil, fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name)
 	}
-	if err := tf.Destroy(ctx, dir); err != nil {
+	if err := m.timed(timings, "tofu_destroy", func() error { return tf.Destroy(ctx, dir) }); err != nil {
 		return nil, fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name)
 	}
 	if err := os.RemoveAll(dir); err != nil {
@@ -116,8 +130,8 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 // revokeNode deletes env md's tailnet device: by the ID recorded at
 // bootstrap, else by name and tag only if the device so named holds the
 // recorded address. An env that never joined is skipped: a device of its
-// name is someone else's.
-func (m *Manager) revokeNode(ctx context.Context, md *Metadata, warn func(string, ...any)) {
+// name is someone else's. A delete it attempts is timed as revoke.
+func (m *Manager) revokeNode(ctx context.Context, md *Metadata, warn func(string, ...any), timings map[string]int64) {
 	name := md.Name
 	if md.Status != StatusBootstrapped && md.TailscaleDeviceID == "" && md.TailscaleIP == "" {
 		m.logf("info: %s never joined the tailnet; no tailnet node to delete", name)
@@ -130,13 +144,17 @@ func (m *Manager) revokeNode(ctx context.Context, md *Metadata, warn func(string
 	case m.Tailnet == nil:
 		notRevoked("TS_API_KEY is not set")
 	case md.TailscaleDeviceID != "":
-		if err := m.Tailnet.DeleteDevice(ctx, md.TailscaleDeviceID); err != nil {
+		if err := m.timed(timings, "revoke", func() error { return m.Tailnet.DeleteDevice(ctx, md.TailscaleDeviceID) }); err != nil {
 			notRevoked(fmt.Sprintf("deleting device %s: %v", md.TailscaleDeviceID, err))
 		}
 	case md.TailscaleIP == "":
 		notRevoked("no device ID or tailnet address recorded")
 	default:
-		deleted, err := m.Tailnet.DeleteDeviceByHostname(ctx, name, md.TailscaleIP, m.tagOf(md))
+		var deleted bool
+		err := m.timed(timings, "revoke", func() (err error) {
+			deleted, err = m.Tailnet.DeleteDeviceByHostname(ctx, name, md.TailscaleIP, m.tagOf(md))
+			return err
+		})
 		switch {
 		case err != nil:
 			notRevoked(err.Error())
@@ -162,15 +180,11 @@ var errGuestExecTimeout = errors.New("guest exec timed out")
 // left running when this returns. What the guest (or, on Proxmox, the
 // host's `pct exec`) still runs ends when tofu destroy stops the guest.
 func (m *Manager) boundedExec(ctx context.Context, g guest, argv ...string) (timedOut bool, err error) {
-	sleep := m.Sleep
-	if sleep == nil {
-		sleep = sleepCtx
-	}
 	execCtx, cancel := context.WithCancelCause(ctx)
 	timer := make(chan struct{})
 	go func() {
 		defer close(timer)
-		if sleep(execCtx, guestExecTimeout) == nil {
+		if m.sleep(execCtx, guestExecTimeout) == nil {
 			cancel(errGuestExecTimeout)
 		}
 	}()
