@@ -19,6 +19,10 @@ SSH_HOST_KEY=/etc/ssh/ssh_host_ed25519_key
 # The unit a baked image makes its SSH host keys with at boot
 # (internal/bake, scripts/incus-bake-image.sh).
 SSH_KEYGEN_UNIT=province-ssh-hostkeys.service
+# One file of each base package (openssh-server, curl, sudo,
+# ca-certificates): all there, bootstrap skips dpkg.
+BASE_FILES=(/usr/sbin/sshd /usr/bin/curl /usr/bin/sudo /etc/ssl/certs/ca-certificates.crt)
+LOCALE_GEN_BIN=/usr/sbin/locale-gen
 TAILSCALED_DEFAULTS=/etc/default/tailscaled
 TUN_DEV=/dev/net/tun
 APT_UPDATED=0
@@ -68,8 +72,22 @@ apt_install() {
   apt-get install -y -q "${missing[@]}"
 }
 
+# have_files reports whether every path given exists: a cheap check
+# before dpkg-query, which costs up to half a second each on a booting
+# guest.
+have_files() {
+  local f
+  for f in "$@"; do
+    if [ ! -e "$f" ]; then
+      return 1
+    fi
+  done
+}
+
 install_base() {
-  apt_install curl ca-certificates sudo openssh-server
+  if ! have_files "${BASE_FILES[@]}"; then
+    apt_install curl ca-certificates sudo openssh-server
+  fi
   # A baked image ships without host keys, so every clone gets its own:
   # its keygen unit makes them at boot, before ssh starts.
   local baked=0
@@ -110,7 +128,9 @@ setup_locales() {
   if [ -z "$P_LOCALES" ]; then
     return 0
   fi
-  apt_install locales
+  if ! have_files "$LOCALE_GEN_BIN"; then
+    apt_install locales
+  fi
   touch "$LOCALE_GEN"
   while IFS= read -r loc; do
     if [ -z "$loc" ]; then

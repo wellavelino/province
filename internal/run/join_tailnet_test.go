@@ -232,6 +232,7 @@ func TestJoinTailnetRerunAppliesSSHSetting(t *testing.T) {
 func setupLocales(t *testing.T, dir string, p bootstrap.Params) []string {
 	t.Helper()
 	stubs := `LOCALE_GEN=$T/locale.gen
+LOCALE_GEN_BIN=$T/no-locale-gen
 apt-get() {
   printf 'apt-get %s\n' "$*" >>"$T/calls"
   if [ "$1" = install ]; then printf '%s\n' "${*: -1}" >>"$T/installed"; fi

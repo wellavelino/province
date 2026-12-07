@@ -13,9 +13,13 @@ import (
 // to $T/calls; `systemctl is-active` and `is-enabled` succeed for units
 // listed in $T/active and $T/enabled, `list-jobs` shows a start job for
 // units listed in $T/jobs, and starting the keygen unit makes the key.
+// The base packages' files are under $T/base, none there unless a test
+// makes them.
 const skipStubs = `SSH_HOST_KEY=$T/ssh_host_ed25519_key
 TAILSCALED_DEFAULTS=$T/tailscaled
 TUN_DEV=/dev/null
+BASE_FILES=($T/base/sshd $T/base/curl $T/base/sudo $T/base/ca-certificates.crt)
+LOCALE_GEN_BIN=$T/base/locale-gen
 dpkg-query() { grep -qx "${*: -1}" "$T/installed" 2>/dev/null && printf 'install ok installed'; }
 apt-get() { printf 'apt-get %s\n' "$*" >>"$T/calls"; }
 ssh-keygen() { printf 'ssh-keygen %s\n' "$*" >>"$T/calls"; }
@@ -97,6 +101,31 @@ func TestInstallBaseGeneratesMissingHostKeys(t *testing.T) {
 	calls := skipRun(t, dir, "install_base")
 	// ssh failed at boot without keys and hit its start limit: clear it.
 	if strings.Join(calls, "|") != "ssh-keygen -A|systemctl reset-failed ssh.service|systemctl enable --now ssh" {
+		t.Fatalf("calls = %q", calls)
+	}
+}
+
+// Each base package's file there (any baked image): bootstrap does not
+// ask dpkg, which costs up to half a second a query on a booting guest.
+// dpkg here says nothing is installed, so asking it would install.
+func TestInstallBaseSkipsDpkgWhenTheFilesAreThere(t *testing.T) {
+	dir := t.TempDir()
+	writeLines(t, filepath.Join(dir, "active"), "ssh")
+	writeLines(t, filepath.Join(dir, "ssh_host_ed25519_key"), "k")
+	base := filepath.Join(dir, "base")
+	if err := os.Mkdir(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"sshd", "curl", "sudo", "ca-certificates.crt", "locale-gen"} {
+		writeLines(t, filepath.Join(base, f), "")
+	}
+	if calls := skipRun(t, dir, "LOCALE_GEN=$T/locale.gen; locale-gen() { :; }; install_base; setup_locales"); len(calls) != 0 {
+		t.Fatalf("calls = %q", calls)
+	}
+	// One missing: dpkg decides, as before.
+	os.Remove(filepath.Join(base, "sudo"))
+	writeLines(t, filepath.Join(dir, "installed"), "curl", "ca-certificates", "openssh-server")
+	if calls := skipRun(t, dir, "install_base"); strings.Join(calls, "|") != "apt-get update -q|apt-get install -y -q sudo" {
 		t.Fatalf("calls = %q", calls)
 	}
 }
