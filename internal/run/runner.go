@@ -111,13 +111,19 @@ func TailCut(s string) bool {
 // stderrTail is the last ErrorLines lines of Stderr, trimmed.
 func (e *ExitError) stderrTail() string { return stderrTail(e.Stderr) }
 
-// stderrTail is the last ErrorLines lines of s, trimmed.
+// stderrTail is the last ErrorLines lines of s, trimmed. A line redrawn
+// with carriage returns (a progress bar) keeps only its last version, as a
+// terminal shows it.
 func stderrTail(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return ""
 	}
 	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		l = strings.TrimRight(l, "\r")
+		lines[i] = l[strings.LastIndexByte(l, '\r')+1:]
+	}
 	if n := len(lines) - ErrorLines; n > 0 {
 		lines = append([]string{fmt.Sprintf("(%d"+omitted, n)}, lines[n:]...)
 	}

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -96,6 +97,12 @@ func (a *app) envCreateCmd() *cobra.Command {
 			o.Name = args[0]
 			res, err := m.Create(cmd.Context(), o)
 			if err != nil {
+				if res != nil && res.SSH != "" && !a.json {
+					// The env is usable: stdout says how to reach it.
+					if perr := a.print(escapeControl(res.SSH + "\n")); perr != nil {
+						return errors.Join(err, perr)
+					}
+				}
 				return err
 			}
 			return a.emit(res, func(w io.Writer) {
@@ -109,11 +116,17 @@ func (a *app) envCreateCmd() *cobra.Command {
 					if res.PublicURL != "" {
 						fmt.Fprintf(w, "Public (internet): %s -> port %d\n", res.PublicURL, res.ExposePort)
 					}
+					if s := createOptions(res); s != "" {
+						fmt.Fprintf(w, "Options: %s\n", s)
+					}
 					return
 				}
 				fmt.Fprintf(w, "%s\n", strings.TrimRight(res.Plan, "\n"))
 				printRecipe(w, res.Recipe)
 				printImage(w, res.Image)
+				if s := createOptions(res); s != "" {
+					fmt.Fprintf(w, "Options for --apply: %s\n", s)
+				}
 				as := env.GuestRef(res.VMID, "")
 				if res.Backend == config.BackendIncus {
 					as = env.GuestRef(0, res.Name)
@@ -132,10 +145,41 @@ func (a *app) envCreateCmd() *cobra.Command {
 	fl.IntVar(&o.Expose, "expose", 0, "publish this guest port on the public internet through Tailscale Funnel (https://<name>.<tailnet>.ts.net/); refused on untrusted hosts")
 	fl.StringVar(&o.Recipe, "recipe", "", "recipe from the site config to apply after bootstrap (default: the recorded one, then defaults.recipe; none for none)")
 	fl.BoolVar(&o.Apply, "apply", false, "apply the plan and bootstrap the guest")
-	fl.StringVar(&ttl, "ttl", "", "time to live from --apply, a `duration` such as 2h, 24h or 7d; env gc --yes destroys the env once it has expired (untrusted hosts: at most, and by default, their max_ttl)")
+	fl.StringVar(&ttl, "ttl", "", "time to live, counted from the end of the --apply bootstrap, a `duration` such as 2h, 24h or 7d; env gc --yes destroys the env once it has expired (untrusted hosts: at most, and by default, their max_ttl)")
 	fl.BoolVar(&o.Protect, "protect", false, "protect the env: env destroy and env gc refuse it until env protect --off (refused on untrusted hosts)")
 	fl.BoolVar(&o.Yes, "yes", false, "confirm publishing a port on the public internet (--expose, or a port recorded by an earlier plan)")
 	return cmd
+}
+
+// createOptions lists a create's docker, ttl and protection choices, or
+// is "" when it has none.
+func createOptions(res *env.CreateResult) string {
+	var parts []string
+	if res.Docker {
+		parts = append(parts, "docker")
+	}
+	switch {
+	case !res.ExpiresAt.IsZero():
+		parts = append(parts, fmt.Sprintf("ttl %s (expires %s)", shortTTL(res.TTL), res.ExpiresAt.Format(time.RFC3339)))
+	case res.TTL != "":
+		parts = append(parts, fmt.Sprintf("ttl %s (counted from the end of the bootstrap)", shortTTL(res.TTL)))
+	}
+	if res.Protected {
+		parts = append(parts, "protected")
+	}
+	return strings.Join(parts, ", ")
+}
+
+// shortTTL drops a recorded ttl's zero minutes and seconds: 6m0s is 6m,
+// 24h0m0s is 24h.
+func shortTTL(s string) string {
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }
 
 // parseTTL reads --ttl: a Go duration (90m, 24h) or a whole number of
@@ -239,7 +283,7 @@ func (a *app) envShowCmd() *cobra.Command {
 				if !v.ExpiresAt.IsZero() {
 					fmt.Fprintf(w, "expires:      %s\n", expiry(*v))
 				} else if v.TTL != "" {
-					fmt.Fprintf(w, "ttl:          %s (counted from --apply)\n", v.TTL)
+					fmt.Fprintf(w, "ttl:          %s (counted from the end of the --apply bootstrap)\n", v.TTL)
 				}
 				if v.Protected {
 					fmt.Fprintf(w, "protected:    yes (env destroy and env gc refuse it)\n")

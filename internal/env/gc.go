@@ -13,6 +13,9 @@ import (
 // lifetime records create's --ttl and --protect on md. The expiry is set
 // when --apply first runs (a planned env has no guest to collect), or
 // again when --apply is given a new --ttl; it is rounded up to the second.
+// That --apply run restarts the clock once the env is ready (startClock),
+// so the bootstrap does not use up the ttl; the expiry set here covers a
+// create that fails before then.
 func (md *Metadata) lifetime(o CreateOpts, now time.Time) {
 	if o.Protect {
 		md.Protected = true
@@ -23,15 +26,22 @@ func (md *Metadata) lifetime(o CreateOpts, now time.Time) {
 	if !o.Apply || md.TTL == "" || (!md.ExpiresAt.IsZero() && o.TTL == 0) {
 		return
 	}
+	md.clockSet = md.startClock(now)
+}
+
+// startClock sets md's expiry to its ttl from now, rounded up to the
+// second, and reports whether it did (md has a valid ttl).
+func (md *Metadata) startClock(now time.Time) bool {
 	d, err := time.ParseDuration(md.TTL)
 	if err != nil || d <= 0 {
-		return
+		return false
 	}
 	t := now.UTC().Add(d)
 	if r := t.Truncate(time.Second); !r.Equal(t) {
 		t = r.Add(time.Second)
 	}
 	md.ExpiresAt = t
+	return true
 }
 
 // expired reports whether md has an expiry and it has passed at now.

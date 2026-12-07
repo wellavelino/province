@@ -109,12 +109,12 @@ func (a *app) incus(log io.Writer) func(config.Host) incus.Client {
 }
 
 // guestLog is where the env manager's host and guest commands stream:
-// stderr with --verbose, else nowhere.
+// stderr with --verbose, else only the guests' step lines (stepLines).
 func (a *app) guestLog() io.Writer {
 	if a.verbose {
 		return a.stderr
 	}
-	return nil
+	return &stepLines{w: a.stderr}
 }
 
 // manager builds an env.Manager.
