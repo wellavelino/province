@@ -80,9 +80,7 @@ func (a *app) guestMoveCmd() *cobra.Command {
 				if res.Dump != "" {
 					fmt.Fprintf(w, "dump left at %s on %s\n", res.Dump, res.To)
 				}
-				for _, s := range res.Warnings {
-					fmt.Fprintf(w, "warning: %s\n", s)
-				}
+				// Warnings went to stderr as they happened.
 				if e := res.Env; e != nil {
 					if !e.TofuOutOfSync {
 						fmt.Fprintf(w, "env %s now recorded on %s as vmid %d (tofu state re-imported)\n", e.Name, e.Host, e.VMID)
@@ -136,9 +134,7 @@ func (a *app) guestPruneCmd() *cobra.Command {
 					fmt.Fprintf(w, "; copy remains on %s", strings.Join(res.CopiesOn, ", "))
 				}
 				fmt.Fprintln(w)
-				for _, s := range res.Warnings {
-					fmt.Fprintf(w, "warning: %s\n", s)
-				}
+				// Warnings went to stderr as they happened.
 			})
 		}),
 	}

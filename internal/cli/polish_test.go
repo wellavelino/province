@@ -105,6 +105,8 @@ func TestUnknownEnvRefused(t *testing.T) {
 		{"--json", "env", "destroy", "nosuch", "--yes"},
 		{"--json", "env", "protect", "nosuch"},
 		{"--json", "env", "provision", "nosuch"},
+		{"--json", "env", "expose", "nosuch", "--port", "3000", "--yes"},
+		{"--json", "env", "unexpose", "nosuch", "--yes"},
 	} {
 		o := w.run(args...)
 		var doc errorDoc
@@ -166,12 +168,12 @@ func TestWarningsOnceOnStderr(t *testing.T) {
 		if o.code != 0 {
 			t.Fatalf("create json=%v: %+v", json, o)
 		}
-		checkWarnedOnce(t, "create", json, o, "")
+		checkWarnedOnce(t, "create", json, o, "no tailnet device named demo")
 	}
 }
 
-// checkWarnedOnce asserts text mode has warn (any "warning:" when warn is
-// "") once on stderr and none on stdout, and --json lists it in warnings.
+// checkWarnedOnce asserts text mode has warn once on stderr and no
+// warning on stdout, and --json lists it in warnings.
 func checkWarnedOnce(t *testing.T, cmd string, json bool, o outcome, warn string) {
 	t.Helper()
 	if !strings.Contains(o.stderr, "province: warning: ") {
@@ -186,7 +188,7 @@ func checkWarnedOnce(t *testing.T, cmd string, json bool, o outcome, warn string
 	if strings.Contains(o.stdout, "warning:") {
 		t.Errorf("%s: warning repeated on stdout: %q", cmd, o.stdout)
 	}
-	if warn != "" && strings.Count(o.stderr, warn) != 1 {
+	if strings.Count(o.stderr, warn) != 1 {
 		t.Errorf("%s: %q not once on stderr: %q", cmd, warn, o.stderr)
 	}
 }
@@ -238,5 +240,35 @@ func TestProvisionFailureJSON(t *testing.T) {
 	if o.code != 1 || doc.Code != "failed" || !strings.HasPrefix(doc.Error, "recipe rp failed at run[1] (exit 1); fix it, then run `province env provision demo`: ") ||
 		!strings.Contains(doc.GuestOutput, "echo x > /etc/f && false") || strings.Contains(doc.Error, "echo") {
 		t.Fatalf("provision: %d %+v", o.code, doc)
+	}
+}
+
+// F11 for guest move: a preflight warning and a dump left behind are each
+// printed once, on stderr; --json keeps both in warnings.
+func TestGuestMoveWarningsOnce(t *testing.T) {
+	for _, json := range []bool{false, true} {
+		w := newWorld(t)
+		w.api["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: "lxc"}}
+		w.api["pve1"].Configs[105] = map[string]string{"rootfs": "local-lvm:vm-105-disk-0,size=8G", "net0": "name=eth0,bridge=vmbr0", "lxc.cgroup2.devices.allow": "c 10:200 rwm"}
+		w.hosts["pve1"].State = "running"
+		w.hosts["pve2"].Fail = func(c string) error {
+			if strings.Contains(c, " Remove ") {
+				return fmt.Errorf("rm: permission denied")
+			}
+			return nil
+		}
+		args := []string{"guest", "move", "105", "--from", "pve1", "--to", "pve2", "--yes"}
+		if json {
+			args = append(args, "--json")
+		}
+		o := w.run(args...)
+		if o.code != 0 {
+			t.Fatalf("json=%v: %+v", json, o)
+		}
+		for _, warn := range []string{"lxc.cgroup2.devices.allow: c 10:200 rwm is tied to pve1", "not removed: rm: permission denied"} {
+			if strings.Count(o.stderr, warn) != 1 || strings.Count(o.stdout, warn) != map[bool]int{false: 0, true: 1}[json] {
+				t.Errorf("json=%v: %q: stdout %q stderr %q", json, warn, o.stdout, o.stderr)
+			}
+		}
 	}
 }
