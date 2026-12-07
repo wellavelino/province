@@ -27,6 +27,7 @@ type View struct {
 
 func (m *Manager) view(md *Metadata) View {
 	v := View{Metadata: *md, Expired: md.expired(m.Now())}
+	v.Kind = md.kind() // a record from before kinds is a container
 	if md.Status == StatusBootstrapped {
 		v.SSH = m.sshHint(md.Name)
 	}

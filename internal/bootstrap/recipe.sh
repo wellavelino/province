@@ -21,6 +21,18 @@ SHIMS_LINE='export PATH="$HOME/.local/share/mise/shims:$PATH" # province: mise t
 
 log() { printf 'province-recipe: %s\n' "$*" >&2; }
 
+# STEP names the step running now. On a failure the last line of stderr
+# names it and the exit status; province reads that line (see
+# RecipeFailedStep) to say where the recipe stopped.
+STEP=inputs
+on_exit() {
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then
+    log "failed at $STEP (exit $rc)"
+  fi
+}
+trap on_exit EXIT
+
 check_inputs() {
   : "${P_USER:?}" "${P_HOSTNAME:?}" "${P_RUN_N:?}"
   : "${P_PACKAGES?}" "${P_TOOLS?}" "${P_DOTFILES?}" # may be empty
@@ -113,6 +125,7 @@ run_commands() {
   export P_USER P_HOSTNAME
   for ((i = 0; i < P_RUN_N; i++)); do
     var="P_RUN_$i"
+    STEP="run[$i]"
     log "run[$i]: ${!var}"
     bash -euo pipefail -c "${!var}"
   done
@@ -121,8 +134,11 @@ run_commands() {
 main() {
   exec 1>&2
   check_inputs
+  STEP=packages
   install_packages
+  STEP=tools
   install_tools
+  STEP=dotfiles
   install_dotfiles
   run_commands
   log "done"

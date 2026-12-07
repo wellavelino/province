@@ -13,17 +13,30 @@ import (
 func (a *app) emit(result any, human func(w io.Writer)) error {
 	var buf bytes.Buffer
 	if a.json {
-		b, err := json.MarshalIndent(result, "", "  ")
+		s, err := encodeJSON(result, "  ")
 		if err != nil {
 			return err
 		}
-		buf.Write(b)
-		buf.WriteByte('\n')
+		buf.WriteString(s)
 	} else {
 		human(&buf)
 		return a.print(escapeControl(buf.String()))
 	}
 	return a.print(buf.String())
+}
+
+// encodeJSON renders v as JSON with a trailing newline, indented by
+// indent ("" for one line). <, > and & stay as they are: the output is
+// read by people and agents, never embedded in HTML.
+func encodeJSON(v any, indent string) (string, error) {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", indent)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	return b.String(), nil
 }
 
 // escapeControl makes text safe for a terminal: stored strings, some of

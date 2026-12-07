@@ -156,7 +156,7 @@ func TestProtectCommand(t *testing.T) {
 	if o = w.run("--json", "env", "destroy", "demo", "--yes"); o.code != 0 {
 		t.Fatalf("destroy: %+v", o)
 	}
-	if o = w.run("--json", "env", "protect", "nope"); o.code != 1 {
+	if o = w.run("--json", "env", "protect", "nope"); o.code != 2 {
 		t.Fatalf("unknown env: %+v", o)
 	}
 }

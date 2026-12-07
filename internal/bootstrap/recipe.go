@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,4 +81,35 @@ func RecipePayload(p RecipeParams) ([]byte, error) {
 		return nil, err
 	}
 	return append(a, recipeScript...), nil
+}
+
+// recipeFailedPrefix starts the line recipe.sh writes last when it fails.
+const recipeFailedPrefix = "province-recipe: failed at "
+
+// recipeFailedLine is that line in full: a step, then the exit status.
+var recipeFailedLine = regexp.MustCompile(`^province-recipe: failed at (packages|tools|dotfiles|run\[(0|[1-9][0-9]{0,5})\]) \(exit [0-9]{1,3}\)$`)
+
+// RecipeFailedStep returns the step a failed recipe run stopped at
+// (packages, tools, dotfiles or run[N] with N < runs), from the last
+// "province-recipe: failed at" line of its guest output, or "" when that
+// line is missing or is not one the script writes. The output is the
+// guest's, so only these exact forms are accepted.
+func RecipeFailedStep(guestOutput string, runs int) string {
+	lines := strings.Split(guestOutput, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !strings.HasPrefix(lines[i], recipeFailedPrefix) {
+			continue
+		}
+		m := recipeFailedLine.FindStringSubmatch(lines[i])
+		if m == nil {
+			return ""
+		}
+		if m[2] != "" {
+			if n, err := strconv.Atoi(m[2]); err != nil || n >= runs {
+				return ""
+			}
+		}
+		return m[1]
+	}
+	return ""
 }

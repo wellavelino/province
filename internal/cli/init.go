@@ -62,6 +62,7 @@ func (a *app) initCmd() *cobra.Command {
 		Use:   "init",
 		Short: "Check this machine for Incus, OpenTofu, an SSH key and Tailscale keys, then write a starter site config",
 		Long: "Checks what an env on the local Incus needs: tofu on PATH, the incus daemon (initialised, usable by you), " +
+			"a storage pool and a managed bridge network, " +
 			"an SSH public key and TS_AUTHKEY (TS_API_KEY recommended). It also advises on Incus's version (isolated hosts need 6.0.4 or later), " +
 			"QEMU for --kind vm, and Tailscale on this machine (ssh dev@<env> needs it). It installs nothing; each failed check names its fix. " +
 			"When every required check passes it writes a starter site config to --config, else $PROVINCE_CONFIG, " +

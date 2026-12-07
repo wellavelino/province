@@ -388,8 +388,8 @@ func (m *Manager) postBootstrap(ctx context.Context, b backend, host config.Host
 	if recipe != nil {
 		if err := m.timed(timings, "recipe", func() error { return m.applyRecipe(ctx, g, md, recipe) }); err != nil {
 			// The env is bootstrapped and usable; env provision is the retry.
-			return &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("created %s (%s on %s, tailnet IP %s) but recipe %s failed (fix it, then run `province env provision %s`): %w",
-				name, md.guestRef(host), host.Name, ip, recipe.Name, name, err)}
+			return &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("created %s (%s on %s, tailnet IP %s) but %w",
+				name, md.guestRef(host), host.Name, ip, err)}
 		}
 	}
 	return nil
