@@ -214,7 +214,7 @@ check_docker() {
   fi
   log "Docker is installed but cannot run a container: $out"
   if grep -q ip_unprivileged_port_start <<<"$out"; then
-    log "on Incus, this is its AppArmor profile for nested containers (lxc/incus#2623; Ubuntu 24.04's own incus 6.0.0 has it): upgrade Incus to 6.0.6 or later (6.19 or later outside the 6.0 LTS), stop and start the env's instance so it gets the new profile, then re-run \`province env create $P_HOSTNAME --apply\`"
+    log "on Incus, this is its AppArmor profile for nested containers (lxc/incus#2623; Ubuntu 24.04's own incus 6.0.0 has it): upgrade Incus to 6.0.6 or later (6.19 or later outside the 6.0 LTS), stop and start the env's instance so it gets the new profile, then re-run \`province env create $P_HOSTNAME --apply\`; or destroy the env and create it as a VM (--kind vm), which has its own kernel"
   fi
   return 1
 }

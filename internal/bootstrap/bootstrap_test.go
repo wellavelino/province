@@ -281,7 +281,7 @@ func TestCheckDockerFailsWhenNoContainerRuns(t *testing.T) {
 	if code == 0 {
 		t.Fatalf("check_docker passed; stderr:\n%s", stderr)
 	}
-	for _, s := range []string{"cannot run a container", "ip_unprivileged_port_start", "lxc/incus#2623", "6.0.6", "6.19", "stop and start", "`province env create demo --apply`"} {
+	for _, s := range []string{"cannot run a container", "ip_unprivileged_port_start", "lxc/incus#2623", "6.0.6", "6.19", "stop and start", "`province env create demo --apply`", "--kind vm"} {
 		if !strings.Contains(stderr, s) {
 			t.Errorf("stderr lacks %q:\n%s", s, stderr)
 		}

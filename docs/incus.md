@@ -80,13 +80,17 @@ A guest that is stopped can be started with `incus start <remote>:<name>`; comma
 
 ## Docker
 
+`--docker` in a container needs Incus 6.0.6 or later (6.19 or later outside the 6.0 LTS), or a distribution build with the fix. Ubuntu 24.04's own `incus` package (6.0.0) does not work, even after `apt upgrade`: use the [Zabbly](https://github.com/zabbly/incus) 6.0 LTS packages, or make the env a VM (`--kind vm`), which works on 6.0.0.
+
 With `--docker`, the bootstrap ends by running one container: Docker's own `docker-init` (`/usr/libexec/docker/docker-init`), imported as a one-file image, so it needs no registry. If that container cannot start, the bootstrap fails (`status: bootstrap_failed`) and shows Docker's error. A guest whose Docker has no `docker-init` there skips the check (the `--verbose` output says so).
 
-In a container env, Ubuntu 24.04's own `incus` package, 6.0.0, fails this check. Its AppArmor profile for nested containers stops runc with `open sysctl net.ipv4.ip_unprivileged_port_start file: reopen fd 8: permission denied` ([lxc/incus#2623](https://github.com/lxc/incus/issues/2623)). Incus 6.0.6 or later in the 6.0 LTS series, and 6.19 or later otherwise, have the fix, and so do some distribution builds of older versions (Debian 13's 6.0.4, for one). The [Zabbly](https://github.com/zabbly/incus) packages are recent. To recover:
+In a container env, Ubuntu 24.04's own `incus` package, 6.0.0, fails this check. Its AppArmor profile for nested containers stops runc with `open sysctl net.ipv4.ip_unprivileged_port_start file: reopen fd 8: permission denied` ([lxc/incus#2623](https://github.com/lxc/incus/issues/2623)). Incus 6.0.6 or later in the 6.0 LTS series, and 6.19 or later otherwise, have the fix, and so do some distribution builds of older versions (Debian 13's 6.0.4, for one). The [Zabbly](https://github.com/zabbly/incus) packages are recent. To recover, either upgrade:
 
 1. Upgrade Incus on the host.
 2. Stop and start the env's container, so it gets the new profile: `incus stop <remote>:<name>`, then `incus start <remote>:<name>`.
 3. Re-run `province env create <name> --apply`.
+
+Or destroy the env (`province env destroy <name> --yes`) and create it again with `--kind vm`. A VM has its own kernel, so the host's AppArmor profile for containers does not apply; Docker in a VM works on Ubuntu's 6.0.0.
 
 ## VMs
 

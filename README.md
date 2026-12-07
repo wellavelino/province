@@ -57,6 +57,8 @@ Status: v1. Containers on both backends; VMs (`--kind vm`) on Incus only, Proxmo
 
 **A Tailscale tailnet**, where every environment joins tagged (for example `tag:dev`): an auth key (`TS_AUTHKEY`) and, recommended, an API access token (`TS_API_KEY`). See [Tailscale setup](#tailscale-setup). The machine you ssh from must be on the same tailnet, with MagicDNS on (the default): [install Tailscale](https://tailscale.com/download) there and run `sudo tailscale up`.
 
+**For `--docker` in a container on Incus**: Incus 6.0.6 or later (6.19 or later outside the 6.0 LTS). Ubuntu 24.04's own `incus` package (6.0.0) does not work, even after `apt upgrade`: use the Zabbly 6.0 LTS packages (see the [Quick start](#quick-start-incus-on-this-machine)), or `--kind vm`. Details: [Docker on Incus](docs/incus.md#docker).
+
 **Your site config**, a YAML file in your own private repo. Province reads its path from `--config`, else `PROVINCE_CONFIG`, else `~/.config/province/province.yaml` (`$XDG_CONFIG_HOME/province/province.yaml`) if it exists, which is where `province init` writes it.
 
 ## Install
@@ -550,7 +552,7 @@ Incus hosts add no secret: the incus remote's client certificate lives in your I
 
 - **Recipe failed**: the env is bootstrapped and on the tailnet; the command exits 1 and names the step that failed (`packages`, `tools`, `dotfiles` or `run[N]`, counting from 0) and its exit status. Fix the recipe and run the `province env provision <name> --recipe <recipe>` command the error gives.
 - **Bootstrap failed** (`status: bootstrap_failed`): the guest (container or VM) and its state are kept. Fix the cause and re-run `province env create <name> --apply`; apply is a no-op if nothing changed and the bootstrap is idempotent.
-- **Docker cannot run a container** (the bootstrap of a `--docker` env fails after installing Docker, showing Docker's error): on Incus, see [Docker](docs/incus.md#docker) for the versions that work and the steps.
+- **Docker cannot run a container** (the bootstrap of a `--docker` env fails after installing Docker, showing Docker's error): on Incus, see [Docker](docs/incus.md#docker) for the versions that work and the steps (upgrade Incus, or re-create the env with `--kind vm`).
 - **tofu apply failed**: fix the cause (often a token privilege) and re-run `province env create <name> --apply`.
 - **Destroy failed**: the state dir is kept; re-run `province env destroy <name> --yes`.
 - **Another guest at the env's VMID**: before `expose`, `unexpose`, `provision`, `destroy` or a re-run of `create --apply`, province checks that the guest at the env's VMID is an LXC container named after the env (on Incus: an instance whose `user.province.env` is the env's name). If not, it refuses (exit 2) and names the guest it found; `show` and `list` report the env as `unknown` with that error. If you renamed the env's container, rename it back (`pct set <vmid> --hostname <env>`); if it is gone, remove the env's state dir by hand. A new env never gets a VMID that another env in the state dir records, even when that env's guest is gone.
