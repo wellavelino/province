@@ -453,6 +453,16 @@ func TestInitNextStepsOmitConfigFlagForTheDefaultPath(t *testing.T) {
 	if o.code != 0 || !slices.Contains(d.Next, "province env create demo --apply") {
 		t.Fatalf("--config <default>: code = %d, next = %q", o.code, d.Next)
 	}
+	w.env["XDG_CONFIG_HOME"] = filepath.Join(w.home, "xdg")
+	xdgDef := filepath.Join(w.home, "xdg", "province", "province.yaml")
+	o, d = w.runJSON()
+	if o.code != 0 || d.Config.Path != xdgDef || !slices.Contains(d.Next, "province env create demo --apply") {
+		t.Fatalf("XDG_CONFIG_HOME: code = %d, path = %q, next = %q", o.code, d.Config.Path, d.Next)
+	}
+	o, d = w.runJSON("--config", def, "--force")
+	if o.code != 0 || !slices.Contains(d.Next, "province --config "+def+" env create demo --apply") {
+		t.Fatalf("~/.config under another XDG_CONFIG_HOME: code = %d, next = %q", o.code, d.Next)
+	}
 	w.env["PROVINCE_CONFIG"] = filepath.Join(w.home, "other.yaml")
 	o, d = w.runJSON("--config", def, "--force")
 	if o.code != 0 || !slices.Contains(d.Next, "province --config "+def+" env create demo --apply") {
@@ -512,6 +522,13 @@ func TestInitDaemonErrorKeepsOnlyIncusErrorLine(t *testing.T) {
 
 	w = newInitWorld(t)
 	incusDownWith(t, w, "you incus-admin", "you incus-admin", "first line\nlast line\n\n")
+	defer func() {
+		w = newInitWorld(t)
+		incusDownWith(t, w, "you incus-admin", "you incus-admin", "Error: first\nhint\nError: second\n")
+		if det := requiredFails(t, w, "incus_daemon", "systemctl start incus").detail(t, "incus_daemon"); !strings.HasSuffix(det, "Error: second") {
+			t.Errorf("detail = %q, want the last Error line", det)
+		}
+	}()
 	d = requiredFails(t, w, "incus_daemon", "systemctl start incus")
 	if det := d.detail(t, "incus_daemon"); !strings.Contains(det, "last line") || strings.Contains(det, "first line") {
 		t.Fatalf("detail = %q", det)

@@ -79,9 +79,11 @@ func (a *app) rootCmd() *cobra.Command {
 				a.configPath = a.deps.Getenv("PROVINCE_CONFIG")
 			}
 			// The file province init writes, when nothing names another.
+			// Lstat, as init's: a dangling symlink there is a config that
+			// does not load, not a missing one.
 			if a.configPath == "" {
 				if p := a.defaultConfigPath(); p != "" {
-					if _, err := os.Stat(p); err == nil {
+					if _, err := os.Lstat(p); err == nil {
 						a.configPath = p
 					}
 				}

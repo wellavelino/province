@@ -421,6 +421,25 @@ func TestFlagAndEnvWinOverTheDefaultConfigPath(t *testing.T) {
 	}
 }
 
+// A dangling symlink at the default path is a config that does not load,
+// as province init sees it, not a missing one.
+func TestDefaultConfigPathDanglingSymlink(t *testing.T) {
+	w := newWorld(t)
+	delete(w.env, "PROVINCE_CONFIG")
+	home := t.TempDir()
+	w.env["HOME"] = home
+	dir := filepath.Join(home, ".config", "province")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "gone.yaml"), filepath.Join(dir, "province.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if o := w.run("--json", "env", "list"); o.code == 0 || !strings.Contains(o.stdout, "province.yaml") || strings.Contains(o.stdout, "province init") {
+		t.Fatalf("%+v", o)
+	}
+}
+
 func TestHelpNamesTheDefaultConfigPath(t *testing.T) {
 	o := runCLI(t, Deps{Getenv: noEnv}, "--help")
 	if !strings.Contains(o.stdout, "province/province.yaml") {

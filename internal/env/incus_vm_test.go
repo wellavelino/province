@@ -151,6 +151,25 @@ func TestIncusVMPreflightNeedsQEMU(t *testing.T) {
 	}
 }
 
+// A server that does not answer fails a VM's plan as a preflight.
+func TestIncusVMPreflightServerFails(t *testing.T) {
+	r := newRig(t)
+	box := withIncus(t, r)
+	box.Fail = func(call string) error {
+		if call == "box Server" {
+			return errors.New("incus query /1.0: boom")
+		}
+		return nil
+	}
+	_, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Kind: KindVM})
+	if errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("err = %v (%v)", err, errs.KindOf(err))
+	}
+	if _, err := os.Stat(r.dir("api")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the env dir was left behind: %v", err)
+	}
+}
+
 // A container's plan does not ask the server about itself.
 func TestIncusContainerPlanDoesNotAskForTheServer(t *testing.T) {
 	r := newRig(t)

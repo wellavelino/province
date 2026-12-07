@@ -106,7 +106,7 @@ Then install [OpenTofu](https://opentofu.org/docs/intro/install/) so `tofu` is o
 
 ## Quick start: Incus on this machine
 
-The shortest path: Incus on the machine that runs province, through its built-in `local` remote. Install province (see [Install](#install)) and [Incus](https://linuxcontainers.org/incus/docs/main/installing/). On Ubuntu and Debian, prefer the [Zabbly](https://github.com/zabbly/incus) packages (the 6.0 LTS): Ubuntu 24.04's own `incus` is 6.0.0, which runs containers but lacks network ACLs on bridges, which [isolated](docs/incus.md#isolated-envs) hosts need. For VMs (`--kind vm`), also install QEMU (`sudo apt install qemu-system`), then restart Incus (`sudo systemctl restart incus`), which looks for QEMU only when it starts. Then run:
+The shortest path: Incus on the machine that runs province, through its built-in `local` remote. Install province (see [Install](#install)) and [Incus](https://linuxcontainers.org/incus/docs/main/installing/). On Ubuntu and Debian, prefer the [Zabbly](https://github.com/zabbly/incus) packages (the 6.0 LTS): Ubuntu 24.04's own `incus` is 6.0.0, which runs containers but lacks network ACLs on bridges, which [isolated](docs/incus.md#isolated-envs) hosts need. For VMs (`--kind vm`) on Ubuntu's own `incus` package, also install QEMU (`sudo apt install qemu-system`), then restart Incus (`sudo systemctl restart incus`), which looks for QEMU only when it starts. Then run:
 
 ```
 export TS_AUTHKEY='tskey-auth-…'    # an auth key for tag:dev: steps 1 to 5 of Tailscale setup
@@ -145,7 +145,7 @@ ssh dev@demo                       # from a machine on the tailnet
 province env destroy demo --yes
 ```
 
-If the config is somewhere else (`--config`, or a `PROVINCE_CONFIG` that names another file), the printed commands carry `--config` and its full path; set `PROVINCE_CONFIG` to the file to leave it out. Keep the file in a private repo if you like; it is yours to edit (see [Site config reference](#site-config-reference)).
+If you wrote the config elsewhere with `--config`, and `PROVINCE_CONFIG` does not name that file, the printed commands carry `--config` and its full path; set `PROVINCE_CONFIG` to the file to leave it out. Keep the file in a private repo if you like; it is yours to edit (see [Site config reference](#site-config-reference)).
 
 The plan run prints tofu's plan and where the env's state goes (shortened here):
 

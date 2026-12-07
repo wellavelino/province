@@ -306,7 +306,7 @@ func (a *app) checkIncusServer(s incus.Server, version, vm *initCheck) {
 		vm.OK, vm.Detail = true, "drivers: "+d
 	} else {
 		vm.Detail = "no qemu driver (drivers: " + d + "): --kind vm will be refused"
-		vm.Fix = "for --kind vm: sudo apt install qemu-system (with /dev/kvm), then sudo systemctl restart incus"
+		vm.Fix = "for --kind vm, on Ubuntu's own incus package: sudo apt install qemu-system (with /dev/kvm), then sudo systemctl restart incus"
 	}
 }
 
@@ -316,15 +316,18 @@ func (a *app) checkIncusServer(s incus.Server, version, vm *initCheck) {
 func lastErrorLine(err error) string {
 	var ee *run.ExitError
 	if errors.As(err, &ee) {
-		var last string
+		var last, lastErr string
 		for _, l := range strings.Split(ee.Stderr, "\n") {
 			l = strings.TrimSpace(l)
 			if strings.HasPrefix(l, "Error:") {
-				return l
+				lastErr = l
 			}
 			if l != "" {
 				last = l
 			}
+		}
+		if lastErr != "" {
+			return lastErr
 		}
 		if last != "" {
 			return last
