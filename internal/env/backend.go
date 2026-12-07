@@ -465,22 +465,48 @@ func (b incusBackend) checkCPUs(ctx context.Context, g guest, md *Metadata) erro
 		return nil
 	}
 	deadline := b.m.Now().Add(cpuOnlineTimeout)
+	n := -1 // the last count, none yet
+	// Each nproc may run only for the time left, so an agent that stalls
+	// after the bootstrap cannot hang the create (as in waitAgent).
+	timedOut := func(err error) error {
+		have := "an unknown number"
+		if n >= 0 {
+			have = strconv.Itoa(n)
+		}
+		msg := fmt.Sprintf("VM %s has %s of its %d vCPUs online after %s (see `incus exec %s:%s -- cat /sys/devices/system/cpu/online`)", md.Name, have, md.CPU, cpuOnlineTimeout, b.h.Remote, md.Name)
+		if err != nil {
+			msg += fmt.Sprintf("; nproc: %v", err)
+		}
+		return errors.New(msg)
+	}
 	for {
+		left := deadline.Sub(b.m.Now())
+		if left <= 0 {
+			return timedOut(nil)
+		}
+		execCtx, cancel := context.WithTimeout(ctx, left)
 		var out strings.Builder
-		if err := g.Exec(ctx, nil, &out, "nproc"); err != nil {
+		err := g.Exec(execCtx, nil, &out, "nproc")
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !b.m.Now().Before(deadline) || errors.Is(err, context.DeadlineExceeded) {
+				return timedOut(err)
+			}
 			return fmt.Errorf("count the online vCPUs of VM %s: %w", md.Name, err)
 		}
-		n, err := strconv.Atoi(strings.TrimSpace(out.String()))
-		if err != nil {
+		if n, err = strconv.Atoi(strings.TrimSpace(out.String())); err != nil {
 			return fmt.Errorf("count the online vCPUs of VM %s: nproc printed %q", md.Name, out.String())
 		}
 		if n >= md.CPU {
 			return nil
 		}
 		if !b.m.Now().Before(deadline) {
-			return fmt.Errorf("VM %s has %d of its %d vCPUs online after %s (see `incus exec %s:%s -- cat /sys/devices/system/cpu/online`)", md.Name, n, md.CPU, cpuOnlineTimeout, b.h.Remote, md.Name)
+			return timedOut(nil)
 		}
-		if err := b.m.sleep(ctx, agentPoll); err != nil {
+		if err := b.m.sleep(ctx, min(agentPoll, deadline.Sub(b.m.Now()))); err != nil {
 			return err
 		}
 	}

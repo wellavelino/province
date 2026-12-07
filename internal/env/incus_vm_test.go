@@ -394,3 +394,39 @@ func TestCPUCheckOnlyForMultiCPUVMs(t *testing.T) {
 		}
 	}
 }
+
+// stallGuest answers nproc with "1" once, then stalls: each later exec
+// blocks until its context ends. Without a deadline that is forever, so
+// it fails at once instead; with one, the fake clock jumps to it.
+type stallGuest struct {
+	guest
+	now   *time.Time
+	execs int
+}
+
+func (g *stallGuest) Exec(ctx context.Context, _ io.Reader, out io.Writer, _ ...string) error {
+	if g.execs++; g.execs == 1 {
+		_, err := io.WriteString(out, "1\n")
+		return err
+	}
+	d, ok := ctx.Deadline()
+	if !ok {
+		return errors.New("exec without a deadline: it would hang")
+	}
+	*g.now = g.now.Add(time.Until(d))
+	return context.DeadlineExceeded
+}
+
+// A guest agent that stalls after the bootstrap cannot hang the create:
+// each nproc gets only the time left of the vCPU wait, and the wait ends
+// with its own error, not a bare deadline.
+func TestCheckCPUsBoundsEachExec(t *testing.T) {
+	r := newRig(t)
+	withSleeps(t, r)
+	g := &stallGuest{now: clock(r)}
+	b := incusBackend{m: r.m, h: config.Host{Remote: "box"}}
+	err := b.checkCPUs(ctx, g, &Metadata{Name: "api", Kind: KindVM, CPU: 2})
+	if err == nil || !strings.Contains(err.Error(), "1 of its 2 vCPUs online after 30s") {
+		t.Fatalf("err = %v", err)
+	}
+}
