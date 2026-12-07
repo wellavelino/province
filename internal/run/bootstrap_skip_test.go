@@ -14,8 +14,10 @@ import (
 // listed in $T/active and $T/enabled, `list-jobs` shows a start job for
 // units listed in $T/jobs, and starting the keygen unit makes the key.
 // The base packages' files are under $T/base, none there unless a test
-// makes them.
+// makes them. There is no docker-init, so the Docker check is skipped
+// even on a machine with Docker (internal/bootstrap tests the check).
 const skipStubs = `SSH_HOST_KEY=$T/ssh_host_ed25519_key
+DOCKER_INIT=$T/docker-init
 TAILSCALED_DEFAULTS=$T/tailscaled
 TUN_DEV=/dev/null
 BASE_FILES=($T/base/sshd $T/base/curl $T/base/sudo $T/base/ca-certificates.crt)
