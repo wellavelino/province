@@ -543,7 +543,16 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 	if err := g.Exec(ctx, bytes.NewReader(payload), &out, "bash", "-s"); err != nil {
 		return "", err
 	}
-	return bootstrap.ParseResult(out.String())
+	ip, err := bootstrap.ParseResult(out.String())
+	if err != nil {
+		return "", err
+	}
+	if c, ok := b.(cpuChecker); ok {
+		if err := c.checkCPUs(ctx, g, md); err != nil {
+			return "", err
+		}
+	}
+	return ip, nil
 }
 
 // DefaultAgentTimeout is how long create waits, by default, for a new VM's

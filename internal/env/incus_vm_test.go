@@ -100,7 +100,7 @@ func TestIncusCreateVMWaitsForTheAgent(t *testing.T) {
 	dir := r.dir("api")
 	want := []string{"box HasStoragePool default", "tofu Init " + dir, "tofu Apply " + dir,
 		"box Exec api true", "box Exec api true", "box Exec api true",
-		"box Exec api bash -s"}
+		"box Exec api bash -s", "box Exec api nproc"}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -328,5 +328,69 @@ func TestWaitAgentLogsEachNewProbeError(t *testing.T) {
 	}
 	if n := strings.Count(log, "Instance is not running"); n != 1 {
 		t.Errorf("new error logged %d times, want 1:\n%s", n, log)
+	}
+}
+
+// A VM's image may bring its vCPUs online only once the agent is up (a
+// baked image boots on CPU 0 alone), so create checks, after the
+// bootstrap, that the guest has every vCPU the env asked for, and waits
+// for late ones.
+func TestIncusVMWaitsForItsCPUs(t *testing.T) {
+	r := newRig(t)
+	box := withIncus(t, r)
+	sleeps := withSleeps(t, r)
+	online := []string{"1\n", "3\n", "4\n"}
+	box.Fail = func(call string) error {
+		if call == "box Exec api nproc" {
+			box.ExecOuts["nproc"], online = online[0], online[1:]
+		}
+		return nil
+	}
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Kind: KindVM, CPU: 4, Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	calls := box.Calls()
+	i := slices.Index(calls, "box Exec api bash -s")
+	if i < 0 || !slices.Equal(calls[i+1:], []string{"box Exec api nproc", "box Exec api nproc", "box Exec api nproc"}) {
+		t.Fatalf("calls = %v", calls)
+	}
+	if len(*sleeps) != 2 {
+		t.Fatalf("sleeps = %v", *sleeps)
+	}
+	if md := r.metadata(t, "api"); md.Status != StatusBootstrapped {
+		t.Fatalf("status = %s", md.Status)
+	}
+}
+
+// A VM whose vCPUs never all come online fails the create, naming what
+// it has and what it asked for.
+func TestIncusVMFailsWithoutItsCPUs(t *testing.T) {
+	r := newRig(t)
+	box := withIncus(t, r)
+	withSleeps(t, r)
+	box.ExecOuts["nproc"] = "1\n"
+	_, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Kind: KindVM, CPU: 2, Apply: true})
+	if err == nil || !strings.Contains(err.Error(), "1 of its 2 vCPUs online") || !strings.Contains(err.Error(), "/sys/devices/system/cpu/online") {
+		t.Fatalf("err = %v", err)
+	}
+	if md := r.metadata(t, "api"); md.Status != StatusBootstrapFailed {
+		t.Fatalf("status = %s", md.Status)
+	}
+}
+
+// A 1-vCPU VM and a container have nothing to wait for.
+func TestCPUCheckOnlyForMultiCPUVMs(t *testing.T) {
+	for _, o := range []CreateOpts{
+		{Name: "api", Host: "box", Kind: KindVM, CPU: 1, Apply: true},
+		{Name: "api", Host: "box", Kind: KindLXC, CPU: 4, Apply: true},
+	} {
+		r := newRig(t)
+		box := withIncus(t, r)
+		if _, err := r.m.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(box.Calls(), "box Exec api nproc") {
+			t.Errorf("%s with %d CPU: calls = %v", o.Kind, o.CPU, box.Calls())
+		}
 	}
 }

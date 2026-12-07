@@ -236,6 +236,7 @@ func TestBakeRecipePhase(t *testing.T) {
 		bakeVarsOut,
 		`/usr/sbin/useradd -m -s /bin/bash "$P_USER"`,
 		string(recipe),
+		"# province bake: boot-cpus\n",
 		"# province bake: seal\n",
 		"rm -f /etc/ssh/ssh_host_",
 	}
@@ -405,5 +406,24 @@ func TestBakeBootstrapMainLineCheckedBeforeLaunch(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "argv")); strings.Contains(string(b), "launch") {
 		t.Fatalf("a builder was launched:\n%s", b)
+	}
+}
+
+// Every image boots on CPU 0 alone and brings its other vCPUs online once
+// the incus agent is up (internal/bake/boot-cpus.sh, verbatim), right
+// before the seal, with or without a recipe.
+func TestBakeBootCPUsPhase(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "internal", "bake", "boot-cpus.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, steps := bakePayload(t)
+	out := head + "\n# province bake steps\n" + steps
+	before, seal, ok := strings.Cut(out, "# province bake: seal\n")
+	if !ok || !strings.HasSuffix(before, string(src)) {
+		t.Fatalf("payload does not run boot-cpus.sh right before the seal:\n%s", out)
+	}
+	if strings.Contains(seal, "maxcpus") {
+		t.Error("the seal touches the boot CPUs")
 	}
 }

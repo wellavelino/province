@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -44,8 +45,9 @@ const (
 	hookdir             = "/run/province-bake"
 	// version changes when what the hash covers changes meaning, or how
 	// the image is published, not when a script changes: the scripts are
-	// hashed themselves. 2: published uncompressed.
-	version = "province-auto-bake/2"
+	// hashed themselves. 2: published uncompressed. 3: boots on one
+	// vCPU and env create checks every vCPU is online.
+	version = "province-auto-bake/3"
 )
 
 // Spec is what goes into one auto-baked image.
@@ -67,9 +69,15 @@ type Phase struct {
 
 const mainline = `main "$@" </dev/null`
 
+// bootCPUs is the boot-cpus phase: the image boots on CPU 0 alone and
+// brings its other vCPUs online once the incus agent is up.
+//
+//go:embed boot-cpus.sh
+var bootCPUs []byte
+
 // Phases renders what the builder runs, in order: install (bootstrap's
 // install functions, no key, no user, no join), recipe (its packages and
-// tools only, for a bare user) and seal.
+// tools only, for a bare user), boot-cpus and seal.
 func (s Spec) Phases() ([]Phase, error) {
 	boot := strings.TrimRight(string(bootstrap.Script()), "\n")
 	if !strings.HasSuffix(boot, "\n"+mainline) {
@@ -97,7 +105,7 @@ func (s Spec) Phases() ([]Phase, error) {
 	rc.WriteString(`id -u "$P_USER" >/dev/null 2>&1 || /usr/sbin/useradd -m -s /bin/bash "$P_USER" </dev/null || exit 1` + "\n")
 	rc.Write(bootstrap.RecipeScript())
 
-	return []Phase{{"install", in.Bytes()}, {"recipe", rc.Bytes()}, {"seal", []byte(sealPayload)}}, nil
+	return []Phase{{"install", in.Bytes()}, {"recipe", rc.Bytes()}, {"boot-cpus", bytes.Clone(bootCPUs)}, {"seal", []byte(sealPayload)}}, nil
 }
 
 // sealPayload is the script's seal phase: clones get their own machine-id,

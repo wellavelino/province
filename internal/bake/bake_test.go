@@ -108,13 +108,13 @@ func TestPayloadsNoSecrets(t *testing.T) {
 		names = append(names, p.Name)
 		all += string(p.Script)
 	}
-	if !slices.Equal(names, []string{"install", "recipe", "seal"}) {
+	if !slices.Equal(names, []string{"install", "recipe", "boot-cpus", "seal"}) {
 		t.Fatalf("phases = %q", names)
 	}
 	if strings.Contains(all, "SENTINEL") || strings.Contains(all, "tskey") {
 		t.Error("a payload carries a Tailscale key")
 	}
-	install, recipe, seal := string(ph[0].Script), string(ph[1].Script), string(ph[2].Script)
+	install, recipe, seal := string(ph[0].Script), string(ph[1].Script), string(ph[3].Script)
 	steps := install[strings.Index(install, "# province bake steps"):]
 	for _, never := range []string{"join_tailnet", "setup_user", "tailscale up", "TS_AUTHKEY="} {
 		if strings.Contains(steps, never) {
@@ -186,6 +186,7 @@ func TestBuildPublishesAndDeletesBuilder(t *testing.T) {
 		"box LaunchVM images:debian/13 province-bake-test 4 fast lan",
 		"box Exec province-bake-test true", "box Exec province-bake-test true", "box Exec province-bake-test true",
 		"box Exec province-bake-test bash -s", "box Exec province-bake-test bash -s", "box Exec province-bake-test bash -s",
+		"box Exec province-bake-test bash -s",
 		"box Stop province-bake-test",
 		"box Publish province-bake-test province/auto/web-0123456789ab",
 		"box DeleteInstance province-bake-test",
@@ -193,7 +194,7 @@ func TestBuildPublishesAndDeletesBuilder(t *testing.T) {
 	if got := f.Calls(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if in := f.ExecStdins(); len(in) != 3 || !strings.HasPrefix(in[1], "# province bake: recipe") {
+	if in := f.ExecStdins(); len(in) != 4 || !strings.HasPrefix(in[1], "# province bake: recipe") || !strings.HasPrefix(in[2], "# province bake: boot-cpus") {
 		t.Fatalf("stdins = %d", len(in))
 	}
 }
@@ -309,7 +310,7 @@ func TestSealMakesHostKeysAtBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seal := string(ph[2].Script)
+	seal := string(ph[3].Script)
 	head := "cat >/etc/systemd/system/province-ssh-hostkeys.service <<'UNIT'\n"
 	_, rest, ok := strings.Cut(seal, head)
 	if !ok {
@@ -342,5 +343,38 @@ func TestSealMakesHostKeysAtBoot(t *testing.T) {
 	}
 	if !strings.Contains(seal, "\nsystemctl enable province-ssh-hostkeys.service\n") {
 		t.Error("seal does not enable the unit")
+	}
+}
+
+// The image boots on CPU 0 alone (maxcpus=1 on the kernel command line)
+// and a unit pulled in by incus-agent.service, ordered after it, brings
+// the other vCPUs online: a VM with more than one vCPU boots about twice
+// as slowly on a nested-KVM host. With one vCPU there is nothing to
+// bring online. An image without update-grub gets neither.
+func TestBootCPUsPhase(t *testing.T) {
+	ph, err := spec().Phases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := ph[2]
+	s := string(p.Script)
+	if p.Name != "boot-cpus" || !strings.HasPrefix(s, "# province bake: boot-cpus\n") {
+		t.Fatalf("phase 2 = %s:\n%s", p.Name, s)
+	}
+	for _, want := range []string{
+		`GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT maxcpus=1"`,
+		"update-grub", "command -v update-grub",
+		"After=incus-agent.service", "WantedBy=incus-agent.service", "DefaultDependencies=no",
+		"systemctl enable province-cpus-online.service",
+		"/sys/devices/system/cpu/cpu[0-9]*/online",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("boot-cpus lacks %q:\n%s", want, s)
+		}
+	}
+	// Pulled in by multi-user.target as well, it ran before the agent and
+	// the boot was as slow as with every vCPU online.
+	if strings.Contains(s, "multi-user.target") {
+		t.Errorf("boot-cpus is wanted by multi-user.target:\n%s", s)
 	}
 }
