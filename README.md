@@ -5,6 +5,8 @@
 <p align="center"><b>Throwaway dev environments on hardware you own, for you and your AI agents.</b><br>
 Incus or Proxmox · Tailscale · one binary, no server</p>
 
+<p align="center"><img src="docs/assets/demo.gif" alt="Demo: install province v0.1.0, bake the agent image, then a Claude Code agent creates a throwaway VM with province, investigates issue #29 in it, comments its findings and destroys the VM" width="800"></p>
+
 Province creates, sets up, moves and publishes development environments on your own Proxmox VE or Incus hosts, one command each, so you and your AI agents can go from idea to running pilot without clicking through a hypervisor UI.
 
 Each environment is an LXC container (or, on Incus, a VM) on your tailnet: your user, your SSH keys, optional Docker, and a [recipe](docs/recipes.md) with the packages, tools and dotfiles you list. You reach it with `ssh dev@<name>` from anywhere on your tailnet.
