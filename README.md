@@ -96,12 +96,14 @@ Or do the same by hand. On Linux:
 
 It stops at the first failure (`set -e`; do not chain the block with `&&`, which turns that off): a failed download or a checksum mismatch installs nothing. The download directory is removed when the block ends.
 
-Each archive also has a build provenance attestation. To check it, you need [gh](https://cli.github.com/) 2.49.0 or later (Ubuntu 24.04's 2.45.0 lacks the command), logged in with `gh auth login`. This downloads the amd64 archive again (say `arm64` on ARM) into a new directory:
+Each archive also has a build provenance attestation. To check it, you need [gh](https://cli.github.com/) 2.49.0 or later (Ubuntu 24.04's 2.45.0 lacks the command), logged in with `gh auth login`. This downloads the amd64 archive again (say `arm64` on ARM) into a directory it removes afterwards:
 
 ```
-cd "$(mktemp -d)"
-gh release download --repo wellavelino/province --pattern province_linux_amd64.tar.gz
-gh attestation verify province_linux_amd64.tar.gz --repo wellavelino/province
+(
+  d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; cd "$d"
+  gh release download --repo wellavelino/province --pattern province_linux_amd64.tar.gz
+  gh attestation verify province_linux_amd64.tar.gz --repo wellavelino/province
+)
 ```
 
 Or build it with Go 1.27.4 or later (see `go.mod`). Get Go from [go.dev/dl](https://go.dev/dl/); an older Go (1.21 or later, such as Ubuntu 24.04's 1.22) downloads 1.27.4 by itself, unless `go env GOTOOLCHAIN` prints `local`. The binary goes to `$(go env GOPATH)/bin`, usually `~/go/bin`:
@@ -253,7 +255,7 @@ province env create demo --apply    # creates, bootstraps and applies the recipe
 ssh dev@demo
 ```
 
-`province env list` shows every environment and whether it is running; `province env destroy demo --yes` removes it, including its tailnet node when `TS_API_KEY` is set or the key is ephemeral (see [Tailscale setup](#tailscale-setup) step 5).
+`province env list` shows every environment and whether it is running; `province env destroy demo --yes` removes it, including its tailnet node when `TS_API_KEY` is set (without it, see [Tailscale setup](#tailscale-setup) step 5).
 
 ## Proxmox host setup
 
@@ -357,7 +359,7 @@ Every environment joins your tailnet tagged (`tag:dev` below; use your own tag n
    - **Ephemeral** for short-lived envs (agents, `--ttl`): Tailscale removes the node by itself some time after it goes offline, so a guest that died without `env destroy` leaves nothing behind. Province does not keep the key in the guest, so an ephemeral env that is stopped long enough to be removed cannot rejoin: destroy and recreate it.
    - **Not ephemeral** for envs you stop and start, or that must survive a host outage.
    - **Reusable** only when one key creates several envs; otherwise a one-off key per env limits what a leaked key can do. A one-off key joins only the first env: the next one fails at `tailscale up` (`bootstrap_failed`). To try things out, one reusable, ephemeral key is simplest. Use a separate key, and a separate tag, for agents.
-5. **API access token.** Settings → Keys → Generate access token. Export it as `TS_API_KEY`; `env destroy` uses it to delete the guest's node, because tagged nodes do not expire and would otherwise stay listed (offline); a node already gone (an ephemeral one) is not a warning. It expires too. With it set, `env create --apply` looks the new node up after bootstrap (its name, the tag and the address the guest reported must all agree) and records its ID as `tailscale_device_id` in `province.json`; `env destroy` deletes that device by ID. For an env without a recorded ID, destroy deletes the device of the env's name and tag only if it holds the env's recorded `tailscale_ip`, never a namesake, and skips envs that never joined. When it deletes nothing for a joined env, it warns `NOT revoked`: delete the node in the admin console. Do so before you reuse the env's name: otherwise Tailscale names the new node `<name>-1`, and `ssh dev@<name>` reaches the old one. Without `TS_API_KEY`, only an ephemeral key's node goes by itself (destroy logs it out). `TS_TAILNET` defaults to `-`, the key's own tailnet.
+5. **API access token.** Settings → Keys → Generate access token. Export it as `TS_API_KEY`; `env destroy` uses it to delete the guest's node, because tagged nodes do not expire and would otherwise stay listed (offline); a node already gone (an ephemeral one) is not a warning. It expires too. With it set, `env create --apply` looks the new node up after bootstrap (its name, the tag and the address the guest reported must all agree) and records its ID as `tailscale_device_id` in `province.json`; `env destroy` deletes that device by ID. For an env without a recorded ID, destroy deletes the device of the env's name and tag only if it holds the env's recorded `tailscale_ip`, never a namesake, and skips envs that never joined. When it deletes nothing for a joined env, it warns `NOT revoked`: if `tailscale status` still lists the node, delete it in the admin console before you reuse the env's name; otherwise Tailscale names the new node `<name>-1`, and `ssh dev@<name>` reaches the old one. Without `TS_API_KEY` the warning comes on every destroy, but an ephemeral key's node goes anyway: at once when destroy logs out a running env, otherwise when Tailscale removes it. `TS_TAILNET` defaults to `-`, the key's own tailnet.
 6. **Verify** after `province env create demo --apply`:
    ```
    tailscale status | grep demo     # listed, owner tagged-devices
@@ -556,7 +558,7 @@ The moved guest keeps the `onboot` value it had in the archive; the source is ke
 
 Secrets come only from environment variables: the Proxmox tokens, `TS_AUTHKEY` (and each host's `auth_key_env`) and `TS_API_KEY`. Province removes each one from its own environment once read, so child processes (ssh, tofu, installers) never inherit it; tofu gets its host's token explicitly. Secrets never appear in arguments, generated files, tofu state or output: a redactor scrubs every line province prints. The Tailscale auth key reaches a guest only on the bootstrap script's stdin, which unsets it right after `tailscale up`, before Docker or anything else is installed; a re-run on a guest already on the tailnet gets no key at all.
 
-An `export` lasts for one shell. To keep the variables, put them in a file only you can read, as `NAME='value'` lines, and load it in each shell (or from your shell's startup file). A systemd unit that needs them reads the same file with `EnvironmentFile=`. A secret manager works too.
+An `export` lasts for one shell. To keep the variables, put them in a file only you can read, as `NAME='value'` lines, and load it in each shell (or from your shell's startup file). A systemd unit that needs them reads the same file with `EnvironmentFile=` (a full path; in a user unit, `%h/.config/province/secrets.env`). A secret manager works too.
 
 ```
 mkdir -p ~/.config/province
@@ -573,7 +575,7 @@ Incus hosts add no secret: the incus remote's client certificate lives in your I
 - **Docker cannot run a container** (the bootstrap of a `--docker` env fails after installing Docker, showing Docker's error): on Incus, see [Docker](docs/incus.md#docker) for the versions that work and the steps (upgrade Incus, or re-create the env with `--kind vm`).
 - **tofu apply failed**: fix the cause (often a token privilege) and re-run `province env create <name> --apply`.
 - **Destroy failed**: the state dir is kept; re-run `province env destroy <name> --yes`.
-- **`NOT revoked` after a destroy**: the env's tailnet node is still listed. Delete it in the admin console before you reuse the name, or the new env's node becomes `<name>-1` (see [Tailscale setup](#tailscale-setup) step 5).
+- **`NOT revoked` after a destroy**: the env's tailnet node may still be listed (an ephemeral one goes by itself; check `tailscale status`). Delete it in the admin console before you reuse the name, or the new env's node becomes `<name>-1` (see [Tailscale setup](#tailscale-setup) step 5).
 - **Another guest at the env's VMID**: before `expose`, `unexpose`, `provision`, `destroy` or a re-run of `create --apply`, province checks that the guest at the env's VMID is an LXC container named after the env (on Incus: an instance whose `user.province.env` is the env's name). If not, it refuses (exit 2) and names the guest it found; `show` and `list` report the env as `unknown` with that error. If you renamed the env's container, rename it back (`pct set <vmid> --hostname <env>`); if it is gone, remove the env's state dir by hand. A new env never gets a VMID that another env in the state dir records, even when that env's guest is gone.
 - **After a move**: the source copy stays (stopped, `onboot=0`) until you run `province guest prune <vmid> --host <source> --yes`; to roll back instead, stop the new copy and `pct start <vmid>` / `qm start <vmid>` the source.
 - **Move failed after the source stopped**: nothing runs on the target; the error names the command to start the source again (`pct start <vmid>` or `qm start <vmid>` on the source host). If the restore failed, the verified dump is kept in `dump_dir` on the target and the error gives its path: fix the cause (often storage), check `pct list` / `qm list` for a partial guest, then restore by hand (`pct restore <vmid> <dump> --storage <s>` or `qmrestore <dump> <vmid> --storage <s>`) without a second transfer, or delete the dump. If only `onboot=0` on the source failed, the target restore succeeded: set it by hand (`pct set <vmid> --onboot 0`) before starting the target; do not re-run the move.
