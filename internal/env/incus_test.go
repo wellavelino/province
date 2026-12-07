@@ -3,6 +3,7 @@ package env
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -289,6 +290,68 @@ func TestIncusIsolatedPreflight(t *testing.T) {
 	box.NetworkInfo["incusbr0"] = n
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Incus before 6.0.6 (LTS) and 6.22 cannot start an instance in a project
+// without features.networks whose bridged NIC carries a network ACL: it
+// looks the ACL up in the instance's project (lxc/incus#2918). Preflight
+// refuses that, before tofu, and says how to fix it.
+func TestIncusIsolatedProject(t *testing.T) {
+	cases := []struct {
+		project, version string
+		isolated, ok     bool
+	}{
+		{"tasks", "6.0.4", true, false},
+		{"tasks", "6.21", true, false},
+		{"tasks", "", true, false},
+		{"tasks", "6.0.6", true, true},
+		{"tasks", "6.22", true, true},
+		{"tasks", "7.7", true, true},
+		{"default", "6.0.4", true, true},
+		{"tasks", "6.0.4", false, true},
+	}
+	for _, c := range cases {
+		name := fmt.Sprintf("project %s, incus %q, isolated %v", c.project, c.version, c.isolated)
+		r := newRig(t)
+		box := withIncus(t, r)
+		isolate(r, box)
+		h := &r.m.Cfg.Hosts[2]
+		h.Project, h.Isolated = c.project, c.isolated
+		box.ServerInfo.Version = c.version
+		_, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box"})
+		if !c.ok {
+			if errs.KindOf(err) != errs.Preflight {
+				t.Errorf("%s: err = %v, want a preflight error", name, err)
+				continue
+			}
+			for _, s := range []string{"host box", "project tasks", fmt.Sprintf("Incus %q", c.version), "6.0.6", "6.22", "project:"} {
+				if !strings.Contains(err.Error(), s) {
+					t.Errorf("%s: error lacks %q: %v", name, s, err)
+				}
+			}
+			if got := r.j.Entries(); slices.ContainsFunc(got, func(e string) bool { return strings.HasPrefix(e, "tofu") }) {
+				t.Errorf("%s: tofu ran after a failed preflight: %q", name, got)
+			}
+			if _, err := os.Stat(r.dir("api")); !os.IsNotExist(err) {
+				t.Errorf("%s: env directory left behind: %v", name, err)
+			}
+			if got, want := box.Calls(), []string{"box HasStoragePool default", "box HasNetwork incusbr0", "box Server"}; !slices.Equal(got, want) {
+				t.Errorf("%s: calls = %q, want %q", name, got, want)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if !c.isolated {
+			continue
+		}
+		tf, _ := os.ReadFile(filepath.Join(r.dir("api"), "main.tf.json"))
+		if !strings.Contains(string(tf), `"project": "`+c.project+`"`) {
+			t.Errorf("%s: main.tf.json lacks the project:\n%s", name, tf)
+		}
 	}
 }
 

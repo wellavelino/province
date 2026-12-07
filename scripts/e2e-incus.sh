@@ -8,6 +8,10 @@
 #   C: a container on an isolated host (network incusbr0), --protect --ttl 1s
 #   V: a VM (--kind vm) on a plain host, --ttl 1s; a container if the
 #      server cannot run VMs (no /dev/kvm or no qemu driver)
+#   P: a container on an isolated host in its own Incus project (no
+#      features.networks). Incus before 6.0.6 (6.22 outside the LTS)
+#      cannot start it (lxc/incus#2918), so there the preflight must
+#      refuse it; under GitHub Actions the server must have the fix.
 #
 # Without TS_AUTHKEY it does what needs no tailnet: the plans for both
 # (real incus preflight, including the isolated checks, and a real tofu
@@ -27,6 +31,9 @@ c="$base-c" # isolated ACL names are province-<env>: keep under 55 chars
 v="$base-v"
 u="$base-u"
 w="$base-w" # the untrusted VM created end to end, in its own state dir
+p="$base-p" # the isolated container in project $proj
+proj="$base-proj"
+projmade="" # set once this run created $proj
 province="$work/province"
 envs=()     # every env this run planned or created, for cleanup
 listener="" # pid of the LAN stand-in HTTP server
@@ -56,6 +63,17 @@ cleanup() {
   if [ -d "$work/state-u/$w" ]; then
     PROVINCE_CONFIG="$work/untrusted.yaml" "$province" env destroy "$w" --yes
   fi
+  if [ -n "$projmade" ]; then
+    if incus info --project "$proj" "local:$p" >/dev/null 2>&1; then
+      echo "cleanup: $p still exists in project $proj, deleting it with incus" >&2
+      incus delete --force --project "$proj" "local:$p"
+    fi
+    # The loop above could not delete P's ACL while P still used it.
+    if incus network acl show "local:province-$p" >/dev/null 2>&1; then
+      incus network acl delete "local:province-$p"
+    fi
+    incus project delete "local:$proj" </dev/null
+  fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -82,11 +100,22 @@ check() { jq -e "$1" "$out" >/dev/null || fail "$2 (jq: $1)"; }
 
 exists() { incus info "local:$1" >/dev/null 2>&1; }
 
-# probe ENV URL: exit code of curl in ENV (0 means reached).
+# probe ENV URL [PROJECT]: exit code of curl in ENV (0 means reached).
 probe() {
   local rc=0
-  timeout 30 incus exec "local:$1" -- curl -sS --connect-timeout 5 --max-time 10 -o /dev/null "$2" || rc=$?
+  timeout 30 incus exec ${3:+--project "$3"} "local:$1" -- curl -sS --connect-timeout 5 --max-time 10 -o /dev/null "$2" || rc=$?
   echo "$rc"
+}
+
+# acl_project_fix: whether the server looks a bridged NIC's ACLs up in the
+# network's project (Incus 6.0.6+ on the LTS, 6.22+ otherwise;
+# lxc/incus#2918), as internal/incus's NICACLsUseNetworkProject decides.
+acl_project_fix() {
+  incus query local:/1.0 | jq -r .environment.server_version | awk -F. '
+    $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ { exit 1 }
+    $1 != 6 { exit !($1 > 6) }
+    $2 == 0 { exit !(NF > 2 && $3 ~ /^[0-9]+$/ && $3 >= 6) }
+    { exit !($2 >= 22) }'
 }
 
 step "build"
@@ -103,6 +132,7 @@ hosts:
   - { name: local, backend: incus, remote: local }
   - { name: iso, backend: incus, remote: local, network: incusbr0, isolated: true }
   - { name: agent, backend: incus, remote: local, network: incusbr0, isolated: true, untrusted: true, tag: "tag:e2e-untrusted", auth_key_env: TS_AUTHKEY_E2E_UNTRUSTED }
+  - { name: isoproj, backend: incus, remote: local, project: $proj, network: incusbr0, isolated: true }
 recipes:
   test:
     packages: [jq, curl, ca-certificates]
@@ -150,6 +180,30 @@ check '.code == "refused" and (.error | contains("untrusted host agent"))' "U --
 run 2 "$province" env create "$u" --ttl 48h --json
 check '.code == "refused" and (.error | contains("max_ttl"))' "U --ttl 48h"
 run 0 "$province" env destroy "$u" --yes --json
+
+step "plan P: isolated container in project $proj (no features.networks)"
+# Images come from the default project, so the project holds none and
+# deletes without --force.
+incus project create "local:$proj" -c features.images=false </dev/null
+projmade=1
+pfix=""
+if acl_project_fix; then
+  pfix=1
+elif [ -n "${GITHUB_ACTIONS:-}" ]; then
+  fail "Incus $(incus query local:/1.0 | jq -r .environment.server_version) lacks the fix for lxc/incus#2918, so P would only prove the refusal"
+fi
+envs+=("$p")
+if [ -n "$pfix" ]; then
+  run 0 "$province" env create "$p" --host isoproj --json
+  check '.status == "planned" and .kind == "lxc"' "P plan"
+  run 0 "$province" env show "$p" --json
+  check '.isolated' "P show isolated"
+  run 0 "$province" env destroy "$p" --yes --json
+else
+  run 2 "$province" env create "$p" --host isoproj --json
+  check ".code == \"preflight\" and (.error | contains(\"host isoproj\")) and (.error | contains(\"project $proj\")) and (.error | contains(\"6.0.6\"))" "P refused on an Incus without the fix"
+  [ ! -d "$work/state/$p" ] || fail "a refused create left state for $p"
+fi
 
 step "list and show the planned envs"
 "$province" env list
@@ -258,6 +312,28 @@ if [ -n "${TS_AUTHKEY:-}" ]; then
   rc=$(probe "$c" "https://www.debian.org/")
   [ "$rc" = 0 ] || fail "C cannot reach https://www.debian.org (curl exit $rc)"
   echo "ok: C resolves names and reaches the internet"
+
+  if [ -n "$pfix" ]; then
+    step "create P (isolated container in project $proj): it starts, the ACL holds, destroy removes both"
+    run 0 "$province" env create "$p" --host isoproj --apply --json
+    check '.status == "bootstrapped"' "P created"
+    incus query "local:/1.0/instances/$p?project=$proj" | jq -e '.status == "Running"' >/dev/null || fail "P is not running in project $proj"
+    incus network acl show "local:province-$p" >/dev/null || fail "ACL province-$p is missing from the default project"
+    rc=$(probe "$p" "http://$gw:$port/" "$proj")
+    case "$rc" in
+    7 | 28) echo "ok: P cannot reach $gw:$port (curl exit $rc)" ;;
+    0) fail "isolated P reached $gw:$port" ;;
+    *) fail "probe of $gw:$port from P failed oddly (exit $rc)" ;;
+    esac
+    rc=$(probe "$p" "https://www.debian.org/" "$proj")
+    [ "$rc" = 0 ] || fail "P cannot reach https://www.debian.org (curl exit $rc)"
+    run 0 "$province" env destroy "$p" --yes --json
+    check '.destroyed' "P destroy"
+    if incus info --project "$proj" "local:$p" >/dev/null 2>&1; then fail "P still exists after destroy"; fi
+    if incus network acl show "local:province-$p" >/dev/null 2>&1; then fail "ACL province-$p still exists after destroy"; fi
+  else
+    skip "P end to end: this Incus lacks the fix for lxc/incus#2918"
+  fi
 
   if [ "$vkind" = vm ]; then
     step "untrusted VM W, end to end: an agent-only site config with one untrusted host"

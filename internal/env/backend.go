@@ -355,7 +355,8 @@ func (b incusBackend) plan(ctx context.Context, md *Metadata) (planned, error) {
 }
 
 // planIsolated checks that the server can enforce an ACL on the env's NIC
-// and returns the bridge's addresses, to which DNS and DHCP stay allowed.
+// (in the host's project too: Incus before 6.0.6 and 6.22 cannot) and
+// returns the bridge's addresses, to which DNS and DHCP stay allowed.
 func (b incusBackend) planIsolated(ctx context.Context, c incus.Client, md *Metadata) ([]string, error) {
 	h := b.h
 	if n := tfgen.IncusACLName(md.Name); len(n) > 63 {
@@ -370,6 +371,9 @@ func (b incusBackend) planIsolated(ctx context.Context, c incus.Client, md *Meta
 	}
 	if s.Firewall != "nftables" {
 		return nil, errs.Preflightf("host %s is isolated, but incus remote %s uses the %q firewall driver; network ACLs on a bridge NIC need nftables (install nftables on the server and restart Incus; `incus info %s:` shows the driver)", h.Name, h.Remote, s.Firewall, h.Remote)
+	}
+	if h.Project != "" && h.Project != "default" && !s.NICACLsUseNetworkProject() {
+		return nil, errs.Preflightf("host %s is isolated and uses project %s, but incus remote %s runs Incus %q, which looks a NIC's network ACL up in the instance's project, so the env would fail to start with \"Network ACL not found\" (lxc/incus#2918): upgrade Incus to 6.0.6 or later (6.22 or later outside the 6.0 LTS), or remove project: from host %s so its envs go in the default project", h.Name, h.Project, h.Remote, s.Version, h.Name)
 	}
 	n, err := c.Network(ctx, h.Network)
 	if err != nil {
