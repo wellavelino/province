@@ -80,7 +80,7 @@ A guest that is stopped can be started with `incus start <remote>:<name>`; comma
 
 ## Docker
 
-With `--docker`, the bootstrap ends by running one container: Docker's own `docker-init`, imported as a one-file image, so it needs no registry. If that container cannot start, the bootstrap fails (`status: bootstrap_failed`) and shows Docker's error.
+With `--docker`, the bootstrap ends by running one container: Docker's own `docker-init` (`/usr/libexec/docker/docker-init`), imported as a one-file image, so it needs no registry. If that container cannot start, the bootstrap fails (`status: bootstrap_failed`) and shows Docker's error. A guest whose Docker has no `docker-init` there skips the check (the `--verbose` output says so).
 
 In a container env, Ubuntu 24.04's own `incus` package, 6.0.0, fails this check. Its AppArmor profile for nested containers stops runc with `open sysctl net.ipv4.ip_unprivileged_port_start file: reopen fd 8: permission denied` ([lxc/incus#2623](https://github.com/lxc/incus/issues/2623)). Incus 6.0.6 or later in the 6.0 LTS series, and 6.19 or later otherwise, have the fix, and so do some distribution builds of older versions (Debian 13's 6.0.4, for one). The [Zabbly](https://github.com/zabbly/incus) packages are recent. To recover:
 

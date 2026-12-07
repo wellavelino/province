@@ -226,6 +226,11 @@ func fnText(t *testing.T, name string) string {
 	return name + "() {\n" + body + "\n}\n"
 }
 
+// checkCalls is what check_docker runs: import, run, rmi of one image.
+const checkCalls = "import - province-docker-check:latest\n" +
+	"run --rm province-docker-check:latest /docker-init --version\n" +
+	"rmi province-docker-check:latest\n"
+
 // runCheckDocker runs the script's check_docker with a fake docker that
 // fails `run` with runErr (passes when it is empty), and a fake
 // docker-init when init is set. It returns the exit code, stderr and the
@@ -238,7 +243,7 @@ func runCheckDocker(t *testing.T, runErr string, init bool) (int, string, string
 		t.Fatal(err)
 	}
 	calls := filepath.Join(dir, "calls")
-	fake := "#!/bin/sh\necho \"$1\" >>" + calls + "\ncase $1 in\nimport) cat >/dev/null; echo sha256:0 ;;\n" +
+	fake := "#!/bin/sh\necho \"$*\" >>" + calls + "\ncase $1 in\nimport) cat >/dev/null; echo sha256:0 ;;\n" +
 		"run) if [ -n \"$RUN_ERR\" ]; then echo \"$RUN_ERR\" >&2; exit 126; fi; echo 'tini version 0.19.0' ;;\nesac\n"
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
@@ -250,7 +255,7 @@ func runCheckDocker(t *testing.T, runErr string, init bool) (int, string, string
 		}
 	}
 	prog := "set -euo pipefail\nlog() { printf '%s\\n' \"$*\" >&2; }\n" + fnText(t, "check_docker") +
-		"DOCKER_INIT=" + initPath + "\nCHECK_IMAGE=province-docker-check:latest\ncheck_docker\n"
+		"DOCKER_INIT=" + initPath + "\nCHECK_IMAGE=province-docker-check:latest\nP_HOSTNAME=demo\ncheck_docker\n"
 	cmd := exec.Command("bash", "-c", prog)
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "RUN_ERR="+runErr)
 	var stderr bytes.Buffer
@@ -276,13 +281,13 @@ func TestCheckDockerFailsWhenNoContainerRuns(t *testing.T) {
 	if code == 0 {
 		t.Fatalf("check_docker passed; stderr:\n%s", stderr)
 	}
-	for _, s := range []string{"cannot run a container", "ip_unprivileged_port_start", "lxc/incus#2623", "6.0.6", "6.19", "stop and start"} {
+	for _, s := range []string{"cannot run a container", "ip_unprivileged_port_start", "lxc/incus#2623", "6.0.6", "6.19", "stop and start", "`province env create demo --apply`"} {
 		if !strings.Contains(stderr, s) {
 			t.Errorf("stderr lacks %q:\n%s", s, stderr)
 		}
 	}
-	if calls != "import\nrun\nrmi\n" {
-		t.Errorf("docker calls = %q, want import, run, rmi (the test image is removed on failure too)", calls)
+	if calls != checkCalls {
+		t.Errorf("docker calls = %q, want %q (the test image is removed on failure too)", calls, checkCalls)
 	}
 	// Another failure gets the error, without the Incus advice.
 	code, stderr, _ = runCheckDocker(t, "docker: something else broke", true)
@@ -293,7 +298,7 @@ func TestCheckDockerFailsWhenNoContainerRuns(t *testing.T) {
 
 func TestCheckDockerPasses(t *testing.T) {
 	code, stderr, calls := runCheckDocker(t, "", true)
-	if code != 0 || calls != "import\nrun\nrmi\n" {
+	if code != 0 || calls != checkCalls {
 		t.Fatalf("code %d, calls %q, stderr:\n%s", code, calls, stderr)
 	}
 }

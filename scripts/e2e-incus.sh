@@ -5,7 +5,8 @@
 # env, Incus 6.0.4+ (6.4+ outside the LTS) with the nftables firewall.
 #
 # Two envs, to keep creates few:
-#   C: a container on an isolated host (network incusbr0), --protect --ttl 1s
+#   C: a container on an isolated host (network incusbr0), --protect --ttl 1s,
+#      --docker (bootstrap runs one container, so it fails if Docker cannot)
 #   V: a VM (--kind vm) on a plain host, --ttl 1s; a container if the
 #      server cannot run VMs (no /dev/kvm or no qemu driver)
 #   P: a container on an isolated host in its own Incus project (no
@@ -150,9 +151,9 @@ else
   vkind=vm
 fi
 
-step "plan C: isolated container, --protect --ttl 1s (real incus preflight, real tofu plan)"
+step "plan C: isolated container, --protect --ttl 1s --docker (real incus preflight, real tofu plan)"
 envs+=("$c")
-run 0 "$province" env create "$c" --host iso --protect --ttl 1s --json
+run 0 "$province" env create "$c" --host iso --protect --ttl 1s --docker --json
 check '.status == "planned" and .kind == "lxc" and .backend == "incus"' "C plan"
 check '.timings_ms.tofu_init >= 0 and .timings_ms.tofu_plan >= 0 and (.timings_ms | has("tofu_apply") | not)' "C plan timings"
 
@@ -258,6 +259,9 @@ if [ -n "${TS_AUTHKEY:-}" ]; then
   [ "$(incus query "local:/1.0/instances/$v" | jq -r .type)" = "$([ "$vkind" = vm ] && echo virtual-machine || echo container)" ] ||
     fail "V is not a $vkind on the server"
   incus network acl show "local:province-$c" >/dev/null || fail "ACL province-$c is missing"
+  # The bootstrap ran its Docker check (it skips without docker-init) and left no image.
+  incus exec "local:$c" -- test -x /usr/libexec/docker/docker-init || fail "C has no docker-init, so the bootstrap skipped its Docker check"
+  [ -z "$(incus exec "local:$c" -- docker images -q)" ] || fail "the Docker check left an image in C"
   # No profile on C: a NIC from one would not carry the ACL.
   incus query "local:/1.0/instances/$c" |
     jq -e '.profiles == [] and ([.expanded_devices | to_entries[] | select(.value.type == "nic") | .key] == ["eth0"])' >/dev/null ||

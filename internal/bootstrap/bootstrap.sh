@@ -198,25 +198,23 @@ install_docker() {
 }
 
 # check_docker runs one container, so an env whose Docker cannot run any
-# fails its bootstrap instead of reporting success.
+# fails its bootstrap instead of reporting success. Without docker-init
+# (not Docker's own packages) there is nothing to run offline: it skips.
 check_docker() {
   if [ ! -x "$DOCKER_INIT" ]; then
     log "skipping the Docker check: no $DOCKER_INIT to run"
     return 0
   fi
-  local dir out rc=0
-  dir=$(mktemp -d)
-  cp "$DOCKER_INIT" "$dir/init"
-  tar -C "$dir" -c init | docker import - "$CHECK_IMAGE" >/dev/null
-  rm -rf "$dir"
-  out=$(docker run --rm "$CHECK_IMAGE" /init --version 2>&1) || rc=$?
+  local out rc=0
+  tar -C "$(dirname "$DOCKER_INIT")" -ch "$(basename "$DOCKER_INIT")" | docker import - "$CHECK_IMAGE" >/dev/null
+  out=$(docker run --rm "$CHECK_IMAGE" "/$(basename "$DOCKER_INIT")" --version 2>&1) || rc=$?
   docker rmi "$CHECK_IMAGE" >/dev/null 2>&1 || true
   if [ "$rc" = 0 ]; then
     return 0
   fi
   log "Docker is installed but cannot run a container: $out"
   if grep -q ip_unprivileged_port_start <<<"$out"; then
-    log "on Incus, this is its AppArmor profile for nested containers (lxc/incus#2623; Ubuntu 24.04's own incus 6.0.0 has it): upgrade Incus to 6.0.6 or later (6.19 or later outside the 6.0 LTS), stop and start the env's instance so it gets the new profile, then re-run \`province env create <name> --apply\`"
+    log "on Incus, this is its AppArmor profile for nested containers (lxc/incus#2623; Ubuntu 24.04's own incus 6.0.0 has it): upgrade Incus to 6.0.6 or later (6.19 or later outside the 6.0 LTS), stop and start the env's instance so it gets the new profile, then re-run \`province env create $P_HOSTNAME --apply\`"
   fi
   return 1
 }
