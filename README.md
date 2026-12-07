@@ -49,7 +49,7 @@ Status: v1. Containers on both backends; VMs (`--kind vm`) on Incus only, Proxmo
 | | Proxmox hosts | Incus hosts |
 |---|---|---|
 | `province` ([install](#install)) | yes | yes |
-| [OpenTofu](https://opentofu.org/docs/intro/install/) (`tofu` on `PATH`) | yes | yes |
+| [OpenTofu](https://opentofu.org/docs/intro/install/) 1.10 or newer (`tofu` on `PATH`; its plugin cache is safe for concurrent creates from 1.10 on, with `flock`, so `state_dir` must be on a filesystem with `flock`, as the env locks already need) | yes | yes |
 | A way to run commands on the host | `ssh` as root (or a user with passwordless sudo). [Why](#why-province-needs-a-shell-on-proxmox-hosts) | the `incus` client and a remote ([setup](docs/incus.md)) |
 | A credential for the host's API | an API token per host, in an environment variable | none: the incus remote holds it |
 
