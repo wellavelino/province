@@ -31,6 +31,10 @@ func TestVerboseFlagReachesTofuAndHosts(t *testing.T) {
 		if len(w.tofuOpts) != 1 || w.tofuOpts[0].Verbose != verbose || w.tofuOpts[0].Log == nil || w.tofuOpts[0].Now == nil {
 			t.Fatalf("%q: tofu options = %+v", flag, w.tofuOpts)
 		}
+		// The plugin cache lives under state_dir, in a name no env can have.
+		if c := w.tofuOpts[0].PluginCacheDir; c != filepath.Join(w.stateDir, ".tofu-plugin-cache") {
+			t.Fatalf("plugin cache dir = %q", c)
+		}
 		if len(w.hostLogs) == 0 {
 			t.Fatalf("%q: no host built", flag)
 		}

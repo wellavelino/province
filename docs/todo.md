@@ -58,7 +58,7 @@ Each of these was considered and set aside. Reopen one only with a concrete need
 - **Nix, Ansible or cloud-init as something province knows about.** A recipe's `run` can call any of them.
 - **A pool of pre-booted VMs.** Incus-only state outside an env (naming, ACL, ownership, TTL at claim); a baked image already brings bootstrap to a few seconds.
 - **A private dotfiles repo.** Needs a credential in the guest; wait for a design that keeps it out of state and config.
-- **A tofu plugin cache, or tofu parallelism flags, set by province.** Measured: `tofu init` takes about half a second either way, and an env has one or two resources. Set `TF_PLUGIN_CACHE_DIR` yourself if your provider downloads are slow; province passes the environment through to tofu.
+- **tofu parallelism flags set by province.** An env has one or two resources.
 - **Backups of long-lived envs.** They stay with the platform (Proxmox backup jobs, `incus export`).
 
 ## Done
@@ -100,6 +100,7 @@ Each of these was considered and set aside. Reopen one only with a concrete need
 - [x] Untrusted hosts: VMs only, isolated, TTL capped by `max_ttl`, never published or protected, their own tailnet tag recorded per env (#9).
 - [x] A pre-baked image (`scripts/incus-bake-image.sh`), a bootstrap that skips what is installed, a quiet 250 ms agent poll, and opt-in free page reporting (#10).
 - [x] `env destroy` bounds each command it runs in the guest to 30 s, so a hung guest cannot block its own destroy or `env gc` (#12).
+- [x] **Provider lock files and a tofu plugin cache.** A new env's directory gets a `.terraform.lock.hcl` pinned to the provider version province generates (tofu's own `h1` and `zh` hashes, from `tofu providers lock` for linux and darwin, amd64 and arm64), and tofu gets `TF_PLUGIN_CACHE_DIR=<state_dir>/.tofu-plugin-cache` unless you set your own. This was set aside when a cache alone measured no gain: without a lock file, `tofu init` still asks the registry and GitHub (5 requests) every create. Measured on a local Incus host: 0.57 s without either, 0.56 s with the cache only, 0.04 s and no request with both. The pinned hashes also make tofu refuse a provider package that differs from the one province was tested with.
 - [x] One agent skill for throwaway untrusted VMs: `skills/province-agent-envs/SKILL.md` (#14).
 - [x] **Name the `check` symptom in the agent skill.** A tailnet SSH rule with `"action": "check"` asks for a browser re-authentication, which an unattended agent cannot answer: its `ssh` prints a login URL and hangs, even with `BatchMode=yes`. The fix is in the tailnet policy, not in province: an `accept` rule from the agent host's tag to the agent tag (see [Agent host](incus.md#agent-host) and [Tailscale setup](../README.md#tailscale-setup)). Province cannot see the policy, so it cannot warn. `skills/province-agent-envs/SKILL.md` now has agents probe first and, on a hang or a login URL, stop and report it.
 - [x] `env destroy` reports `timings_ms` per phase; `province --version`; the bake script defaults `--locales` to `en_US.UTF-8` and bakes a recipe's packages with `--packages`; one state-dir walk, `Create` in four phases, one listing per command (#16).

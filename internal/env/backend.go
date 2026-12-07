@@ -29,6 +29,8 @@ type backend interface {
 	plan(ctx context.Context, md *Metadata) (planned, error)
 	// mainTF renders the env's tofu config.
 	mainTF(md *Metadata, keys []string, p planned) ([]byte, error)
+	// lockFile is the provider lock file of mainTF's config.
+	lockFile() []byte
 	// adopt records the guest tofu apply created; outputs reads the tofu
 	// outputs, for a backend that needs them.
 	adopt(outputs func() (map[string]json.RawMessage, error), md *Metadata) error
@@ -220,6 +222,8 @@ func (b pveBackend) mainTF(md *Metadata, keys []string, p planned) ([]byte, erro
 	})
 }
 
+func (pveBackend) lockFile() []byte { return tfgen.ProxmoxLock() }
+
 // adopt reads the VMID tofu gave the container from its outputs.
 func (b pveBackend) adopt(outputs func() (map[string]json.RawMessage, error), md *Metadata) error {
 	out, err := outputs()
@@ -398,6 +402,8 @@ func (b incusBackend) mainTF(md *Metadata, _ []string, p planned) ([]byte, error
 		Isolated: md.Isolated, Gateways: p.Gateways, FreePageReporting: md.FreePageReporting,
 	})
 }
+
+func (incusBackend) lockFile() []byte { return tfgen.IncusLock() }
 
 // adopt needs no tofu output: the config names the instance after the
 // env, so a successful apply made the instance md.Name.

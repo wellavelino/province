@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -330,5 +332,48 @@ func TestQuietDumpOfOversizedOutputStartsAtALine(t *testing.T) {
 	want := "province: tofu apply… failed (7.2s)\n(earlier output omitted)\n" + line
 	if !strings.HasPrefix(got, want) || !strings.HasSuffix(got, "y\n") {
 		t.Fatalf("dump starts %q", got[:min(len(got), 200)])
+	}
+}
+
+// With a plugin cache dir and no TF_PLUGIN_CACHE_DIR of the operator's,
+// tofu gets the cache, created before init: with the env's lock file,
+// init then needs no network.
+func TestPluginCacheDir(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "state", ".tofu-plugin-cache")
+	f := &runtest.Fake{T: t}
+	f.On([]string{"/usr/bin/tofu"}, runtest.Response{})
+	e, err := New(f, found, []string{"PATH=/usr/bin"}, "", Options{PluginCacheDir: cache})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Init(context.Background(), "/state/demo"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(cache); err != nil || !st.IsDir() {
+		t.Fatalf("cache dir not created: %v", err)
+	}
+	if c := f.Calls(); len(c) != 1 || !slices.Contains(c[0].Env, "TF_PLUGIN_CACHE_DIR="+cache) {
+		t.Fatalf("calls = %+v", c)
+	}
+}
+
+// The operator's own TF_PLUGIN_CACHE_DIR wins.
+func TestPluginCacheDirKeepsTheOperators(t *testing.T) {
+	f := &runtest.Fake{T: t}
+	f.On([]string{"/usr/bin/tofu"}, runtest.Response{})
+	e, err := New(f, found, []string{"TF_PLUGIN_CACHE_DIR=/home/dev/.tofu-cache"}, "", Options{PluginCacheDir: filepath.Join(t.TempDir(), "x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = e.Init(context.Background(), "/state/demo")
+	env := f.Calls()[0].Env
+	n := 0
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "TF_PLUGIN_CACHE_DIR=") {
+			n++
+		}
+	}
+	if n != 1 || !slices.Contains(env, "TF_PLUGIN_CACHE_DIR=/home/dev/.tofu-cache") {
+		t.Fatalf("env = %q", env)
 	}
 }

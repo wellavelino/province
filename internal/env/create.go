@@ -15,6 +15,7 @@ import (
 	"github.com/wellavelino/province/internal/bootstrap"
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
+	"github.com/wellavelino/province/internal/tfgen"
 	"github.com/wellavelino/province/internal/tofu"
 )
 
@@ -619,13 +620,25 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// writeMainTF renders the env's tofu config for host from what plan decided.
+// writeMainTF renders the env's tofu config for host from what plan
+// decided and, if the directory has none yet, its provider lock file: with
+// it, tofu init takes the provider from the plugin cache without asking
+// the registry, and checks it against the pinned hashes. An existing lock
+// file is tofu's (it may have added another platform's hashes) and stays.
 func (m *Manager) writeMainTF(dir string, md *Metadata, host config.Host, p planned, keys []string) error {
-	mainTF, err := m.backendFor(host).mainTF(md, keys, p)
+	b := m.backendFor(host)
+	mainTF, err := b.mainTF(md, keys, p)
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(dir, "main.tf.json"), mainTF)
+	if err := writeFileAtomic(filepath.Join(dir, "main.tf.json"), mainTF); err != nil {
+		return err
+	}
+	lock := filepath.Join(dir, tfgen.LockFile)
+	if _, err := os.Lstat(lock); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return writeFileAtomic(lock, b.lockFile())
 }
 
 // untrustedRules enforces an untrusted host's rules on env md, as merged
