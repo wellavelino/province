@@ -267,11 +267,15 @@ func TestStale(t *testing.T) {
 		img("f4", "province/auto/old-cccccccccccc", "mine"),
 		img("f5"),
 		img("f6", "province/auto/notahash"),
+		// Recipe web renamed api, same content: same hash, but no create
+		// uses the web alias any more.
+		img("f7", "province/auto/web-eeeeeeeeeeee"),
 	}
-	got := Stale(images, map[string]bool{"aaaaaaaaaaaa": true})
+	got := Stale(images, map[string]bool{cur: true, "province/auto/api-eeeeeeeeeeee": true})
 	want := []Removal{
 		{Alias: "province/auto/web-bbbbbbbbbbbb", Fingerprint: "f2", DeleteImage: true},
 		{Alias: "province/auto/old-cccccccccccc", Fingerprint: "f4", DeleteImage: false},
+		{Alias: "province/auto/web-eeeeeeeeeeee", Fingerprint: "f7", DeleteImage: true},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("Stale = %+v, want %+v", got, want)

@@ -350,6 +350,23 @@ func TestPruneImagesOnlyStaleAutoAliases(t *testing.T) {
 	}
 }
 
+// A recipe renamed with the same content has the same hash: the old
+// name's image is stale, since no create uses its alias.
+func TestPruneImagesRenamedRecipe(t *testing.T) {
+	r := newRig(t)
+	box := withAutoBake(t, r)
+	old := webAlias(t, r)
+	r.m.Cfg.Recipes = map[string]config.Recipe{"api": r.m.Cfg.Recipes["web"]}
+	box.ImageList = []incus.Image{{Fingerprint: "fweb", Aliases: []string{old}}}
+	list, err := r.m.Images(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Current {
+		t.Fatalf("list = %+v, want %s stale", list, old)
+	}
+}
+
 // Images live per remote and project, not per host: a second host on the
 // same remote (here without bake: auto, and one with another image:)
 // must not make box's current image stale, nor list it twice.

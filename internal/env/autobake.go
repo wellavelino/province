@@ -187,9 +187,9 @@ type AutoImage struct {
 	DeleteImage bool `json:"-"`
 }
 
-// currentHashes is the short hash of every image a create on host h would
+// currentAliases is the alias of every image a create on host h would
 // use now: each recipe, with and without Docker.
-func (m *Manager) currentHashes(h config.Host) (map[string]bool, error) {
+func (m *Manager) currentAliases(h config.Host) (map[string]bool, error) {
 	cur := map[string]bool{}
 	if !h.AutoBake() {
 		return cur, nil
@@ -204,8 +204,7 @@ func (m *Manager) currentHashes(h config.Host) (map[string]bool, error) {
 			if err != nil {
 				return nil, err
 			}
-			_, hash, _ := bake.ParseAlias(a)
-			cur[hash] = true
+			cur[a] = true
 		}
 	}
 	return cur, nil
@@ -225,7 +224,7 @@ func (m *Manager) autoImages(ctx context.Context) ([]AutoImage, map[string]bake.
 		if !h.IsIncus() {
 			continue
 		}
-		cur, err := m.currentHashes(h)
+		cur, err := m.currentAliases(h)
 		if err != nil {
 			return nil, nil, err
 		}

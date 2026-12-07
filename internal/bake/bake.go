@@ -200,14 +200,16 @@ type Removal struct {
 	DeleteImage bool
 }
 
-// Stale lists the auto aliases in images whose short hash is not in
-// current. An image goes only when all its aliases are stale auto ones.
+// Stale lists the auto aliases in images that are not in current, the
+// aliases a create would use now: a renamed recipe's old alias is stale
+// though its hash is the same. An image goes only when all its aliases
+// are stale auto ones.
 func Stale(images []incus.Image, current map[string]bool) []Removal {
 	var out []Removal
 	for _, img := range images {
 		var stale []string
 		for _, a := range img.Aliases {
-			if _, h, ok := ParseAlias(a); ok && !current[h] {
+			if _, _, ok := ParseAlias(a); ok && !current[a] {
 				stale = append(stale, a)
 			}
 		}
