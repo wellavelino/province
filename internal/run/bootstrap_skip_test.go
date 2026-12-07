@@ -200,12 +200,24 @@ func TestInstallTailscaleRestartsOnNewFlags(t *testing.T) {
 	}
 }
 
+// Flags already right, daemon not running: a booting guest from a baked
+// image has its start queued, and a restart would kill the daemon the
+// boot is starting (3.8-6.9 s measured). bootstrap starts it, which joins
+// the boot's job, and never restarts an unchanged config.
 func TestInstallTailscaleStartsAStoppedDaemon(t *testing.T) {
 	dir := t.TempDir()
 	writeLines(t, filepath.Join(dir, "tailscaled"), `FLAGS="--tun=userspace-networking"`)
+	writeLines(t, filepath.Join(dir, "enabled"), "tailscaled")
+	writeLines(t, filepath.Join(dir, "jobs"), "tailscaled.service")
 	calls := skipRun(t, dir, "tailscale() { :; }; install_tailscale")
-	if strings.Join(calls, "|") != "systemctl enable tailscaled|systemctl restart tailscaled" {
+	if strings.Join(calls, "|") != "systemctl start tailscaled" {
 		t.Fatalf("calls = %q", calls)
+	}
+	// Disabled too: enabled, then started, still no restart.
+	os.Remove(filepath.Join(dir, "enabled"))
+	calls = skipRun(t, dir, "tailscale() { :; }; install_tailscale")
+	if strings.Join(calls, "|") != "systemctl enable tailscaled|systemctl start tailscaled" {
+		t.Fatalf("disabled: calls = %q", calls)
 	}
 }
 

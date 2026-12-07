@@ -200,10 +200,16 @@ install_tailscale() {
   local flags='FLAGS="--tun=userspace-networking"'
   if [ "$P_TUN" = userspace ]; then
     if grep -qx "$flags" "$TAILSCALED_DEFAULTS" 2>/dev/null; then
-      # A pre-baked image has tailscaled set up and running: leave it be.
-      if systemctl is-active --quiet tailscaled; then
-        return 0
+      # Set up already (a pre-baked image): never restart it. On a booting
+      # guest its start is queued; start joins that job instead of killing
+      # the daemon the boot is starting.
+      if ! systemctl is-active --quiet tailscaled; then
+        if ! systemctl is-enabled --quiet tailscaled 2>/dev/null; then
+          systemctl enable tailscaled
+        fi
+        systemctl start tailscaled
       fi
+      return 0
     elif grep -q '^FLAGS=' "$TAILSCALED_DEFAULTS" 2>/dev/null; then
       sed -i "s|^FLAGS=.*|$flags|" "$TAILSCALED_DEFAULTS"
     else
