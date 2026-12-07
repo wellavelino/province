@@ -2,6 +2,7 @@ package env
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -364,6 +365,41 @@ func TestPruneImagesRenamedRecipe(t *testing.T) {
 	}
 	if len(list) != 1 || list[0].Current {
 		t.Fatalf("list = %+v, want %s stale", list, old)
+	}
+}
+
+// Prune deletes a stale image from every store that has it, keyed by
+// store and fingerprint; a store whose delete finds it gone already (two
+// names for one store) counts it deleted, and prune goes on.
+func TestPruneImagesSameImageTwoStores(t *testing.T) {
+	r := newRig(t)
+	box := withAutoBake(t, r)
+	h, _ := r.m.Cfg.HostByName("box")
+	h.Name, h.Project = "box2", "p2"
+	r.m.Cfg.Hosts = append(r.m.Cfg.Hosts, h)
+	box2 := &incustest.Fake{Name: "box2", Journal: r.j}
+	r.m.Incus = func(h config.Host) incus.Client { return map[string]*incustest.Fake{"box": box, "box2": box2}[h.Name] }
+	stale, other := "province/auto/web-0123456789ab", "province/auto/web-111111111111"
+	box.ImageList = []incus.Image{{Fingerprint: "fstale", Aliases: []string{stale}}}
+	box2.ImageList = []incus.Image{{Fingerprint: "fstale", Aliases: []string{stale}}, {Fingerprint: "fother", Aliases: []string{other}}}
+	box2.Fail = func(call string) error {
+		if call == "box2 DeleteImage fstale" {
+			return fmt.Errorf("incus image delete on remote box: %w", incus.ErrNotFound)
+		}
+		return nil
+	}
+	res, err := r.m.PruneImages(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dels []string
+	for _, c := range r.j.Entries() {
+		if strings.Contains(c, "Delete") {
+			dels = append(dels, c)
+		}
+	}
+	if want := []string{"box DeleteImage fstale", "box2 DeleteImage fstale", "box2 DeleteImage fother"}; !slices.Equal(dels, want) || len(res.Stale) != 3 {
+		t.Fatalf("deletes = %q, want %q; stale = %d", dels, want, len(res.Stale))
 	}
 }
 

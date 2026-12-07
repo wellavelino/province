@@ -2,9 +2,13 @@ package incus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/wellavelino/province/internal/run"
 )
 
 // Image is one image on the host's remote, in its project.
@@ -31,9 +35,11 @@ type ImageStore interface {
 	Publish(ctx context.Context, name, alias string) error
 	// DeleteInstance deletes instance name, running or not.
 	DeleteInstance(ctx context.Context, name string) error
-	// DeleteImage deletes the image with fingerprint, aliases included.
+	// DeleteImage deletes the image with fingerprint, aliases included;
+	// ErrNotFound if there is none.
 	DeleteImage(ctx context.Context, fingerprint string) error
-	// DeleteAlias deletes alias, leaving its image.
+	// DeleteAlias deletes alias, leaving its image; ErrNotFound if there
+	// is none.
 	DeleteAlias(ctx context.Context, alias string) error
 }
 
@@ -96,12 +102,23 @@ func (c *CLI) DeleteInstance(ctx context.Context, name string) error {
 	return c.run(ctx, "delete", "delete", "--force", c.Remote+":"+name)
 }
 
+// ErrNotFound is a delete of an image or alias the store does not have.
+var ErrNotFound = errors.New("not found")
+
+func notFound(err error) error {
+	var ee *run.ExitError
+	if errors.As(err, &ee) && strings.Contains(ee.Stderr, " not found") {
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
+	}
+	return err
+}
+
 // DeleteImage implements ImageStore.
 func (c *CLI) DeleteImage(ctx context.Context, fingerprint string) error {
-	return c.run(ctx, "image delete", "image", "delete", c.Remote+":"+fingerprint)
+	return notFound(c.run(ctx, "image delete", "image", "delete", c.Remote+":"+fingerprint))
 }
 
 // DeleteAlias implements ImageStore.
 func (c *CLI) DeleteAlias(ctx context.Context, alias string) error {
-	return c.run(ctx, "image alias delete", "image", "alias", "delete", c.Remote+":"+alias)
+	return notFound(c.run(ctx, "image alias delete", "image", "alias", "delete", c.Remote+":"+alias))
 }

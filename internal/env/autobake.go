@@ -14,6 +14,7 @@ import (
 	"github.com/wellavelino/province/internal/bake"
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
+	"github.com/wellavelino/province/internal/incus"
 )
 
 // Image actions in CreateResult.Image: what an apply did, or what a plan's
@@ -303,7 +304,7 @@ func (m *Manager) PruneImages(ctx context.Context, yes bool) (*PruneResult, erro
 	if !yes {
 		return res, nil
 	}
-	deleted := map[string]bool{} // fingerprints
+	deleted := map[string]bool{} // store (its first host) and fingerprint
 	for _, i := range res.Stale {
 		f, err := m.openBakeLock(i.Alias)
 		if err != nil {
@@ -315,19 +316,21 @@ func (m *Manager) PruneImages(ctx context.Context, yes bool) (*PruneResult, erro
 			res.Skipped = append(res.Skipped, i.Alias)
 			continue
 		}
-		c := clients[i.Host]
+		c, key := clients[i.Host], i.Host+"\x00"+i.Fingerprint
 		switch {
-		case i.DeleteImage && deleted[i.Fingerprint]:
+		case i.DeleteImage && deleted[key]:
 		case i.DeleteImage:
 			m.logf("deleting image %s (%s) on %s", i.Alias, short(i.Fingerprint), i.Host)
 			err = c.DeleteImage(ctx, i.Fingerprint)
-			deleted[i.Fingerprint] = true
+			deleted[key] = true
 		default:
 			m.logf("deleting alias %s on %s (its image has other aliases)", i.Alias, i.Host)
 			err = c.DeleteAlias(ctx, i.Alias)
 		}
 		f.Close()
-		if err != nil {
+		// Gone already: two store names were one store (a project sharing
+		// the default project's images, two remotes for one server).
+		if err != nil && !errors.Is(err, incus.ErrNotFound) {
 			return nil, err
 		}
 	}

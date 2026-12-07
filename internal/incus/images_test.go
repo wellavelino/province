@@ -2,6 +2,7 @@ package incus
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -56,5 +57,25 @@ func TestImageStoreArgv(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("argv:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// A delete of an image or alias Incus does not have is ErrNotFound: two
+// store names can be one store, and prune treats it as already deleted.
+func TestDeleteNotFound(t *testing.T) {
+	f := &runtest.Fake{T: t}
+	f.On([]string{"incus", "--project", "dev", "image", "delete", "box:gone"}, runtest.Response{Code: 1, Stderr: "Error: Image not found\n"})
+	f.On([]string{"incus", "--project", "dev", "image", "alias", "delete"}, runtest.Response{Code: 1, Stderr: "Error: Image alias not found\n"})
+	f.On([]string{"incus", "--project", "dev", "image", "delete", "box:busy"}, runtest.Response{Code: 1, Stderr: "Error: permission denied\n"})
+	c := &CLI{Runner: f, Remote: "box", Project: "dev"}
+	ctx := context.Background()
+	if err := c.DeleteImage(ctx, "gone"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("DeleteImage(gone) = %v, want ErrNotFound", err)
+	}
+	if err := c.DeleteAlias(ctx, "province/auto/web-0123456789ab"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("DeleteAlias = %v, want ErrNotFound", err)
+	}
+	if err := c.DeleteImage(ctx, "busy"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("DeleteImage(busy) = %v, want another error", err)
 	}
 }
