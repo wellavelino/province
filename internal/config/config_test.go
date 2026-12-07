@@ -293,7 +293,13 @@ func TestAuthKeyEnv(t *testing.T) {
 		t.Errorf("proxmox auth_key_env: %v", err)
 	}
 
-	for _, bad := range []string{"PATH", "TS_API_KEY", "TS_AUTHKEYX", "TS_AUTHKEY_", "TS_AUTHKEY_lower", "ts_authkey", "TS_AUTHKEY_A-B", "PROXMOX_VE_API_TOKEN"} {
+	// The suffix may hold _ anywhere, as documented.
+	for _, good := range []string{"TS_AUTHKEY_TEAM__CI", "TS_AUTHKEY_TEAM_", "TS_AUTHKEY__CI"} {
+		if _, err := Load(writeYAML(t, two(", auth_key_env: "+good, ""))); err != nil {
+			t.Errorf("%s: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"PATH", "TS_API_KEY", "TS_AUTHKEYX", "TS_AUTHKEY_", "TS_AUTHKEY__", "TS_AUTHKEY_a", "TS_AUTHKEY_lower", "ts_authkey", "TS_AUTHKEY_A-B", "PROXMOX_VE_API_TOKEN"} {
 		if _, err := Load(writeYAML(t, two(", auth_key_env: "+bad, ""))); err == nil || !strings.Contains(err.Error(), "auth_key_env") {
 			t.Errorf("%s: err = %v, want an auth_key_env refusal", bad, err)
 		}
