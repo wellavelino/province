@@ -57,7 +57,7 @@ apt_install() {
   local -a missing=()
   local p
   for p in "$@"; do
-    if ! dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed'; then
+    if ! grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)"; then
       missing+=("$p")
     fi
   done
@@ -144,7 +144,7 @@ setup_locales() {
       fi
     fi
     # locale -a lists en_US.UTF-8 as en_US.utf8.
-    if ! locale -a 2>/dev/null | grep -qix "${loc%%.*}.utf8"; then
+    if ! grep -qix "${loc%%.*}.utf8" < <(locale -a 2>/dev/null); then
       need=1
     fi
   done <<<"$P_LOCALES"
