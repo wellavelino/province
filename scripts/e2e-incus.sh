@@ -102,7 +102,7 @@ defaults: { cpu: 1, ram: 1024, disk: 4, recipe: test }
 hosts:
   - { name: local, backend: incus, remote: local }
   - { name: iso, backend: incus, remote: local, network: incusbr0, isolated: true }
-  - { name: agent, backend: incus, remote: local, network: incusbr0, isolated: true, untrusted: true, tag: "tag:e2e-untrusted" }
+  - { name: agent, backend: incus, remote: local, network: incusbr0, isolated: true, untrusted: true, tag: "tag:e2e-untrusted", auth_key_env: TS_AUTHKEY_E2E_UNTRUSTED }
 recipes:
   test:
     packages: [jq, curl, ca-certificates]

@@ -20,7 +20,7 @@ func found(string) (string, error) { return "/usr/bin/tofu", nil }
 
 func newExec(t *testing.T, f *runtest.Fake) *Exec {
 	t.Helper()
-	base := []string{"PATH=/usr/bin", "HOME=/home/dev", "TS_AUTHKEY=tskey-auth-x", "TS_API_KEY=tskey-api-y",
+	base := []string{"PATH=/usr/bin", "HOME=/home/dev", "TS_AUTHKEY=tskey-auth-x", "TS_AUTHKEY_CI_RUNNER_7=tskey-auth-z", "TS_API_KEY=tskey-api-y",
 		"PROXMOX_VE_API_TOKEN=stale", "TF_IN_AUTOMATION=0"}
 	e, err := New(f, found, base, token, Options{})
 	if err != nil {

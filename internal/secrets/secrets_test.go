@@ -84,3 +84,23 @@ func TestWriterScrubsValuesSplitAcrossWrites(t *testing.T) {
 		t.Fatalf("out = %q, want %q", out.String(), want)
 	}
 }
+
+func TestAuthKeyFor(t *testing.T) {
+	s := Secrets{AuthKey: "k0", AuthKeys: map[string]string{"TS_AUTHKEY_A": "ka"}}
+	if s.AuthKeyFor(EnvAuthKey) != "k0" || s.AuthKeyFor("TS_AUTHKEY_A") != "ka" || s.AuthKeyFor("TS_AUTHKEY_B") != "" {
+		t.Fatalf("AuthKeyFor: %q %q %q", s.AuthKeyFor(EnvAuthKey), s.AuthKeyFor("TS_AUTHKEY_A"), s.AuthKeyFor("TS_AUTHKEY_B"))
+	}
+}
+
+func TestIsName(t *testing.T) {
+	for _, n := range []string{EnvAuthKey, EnvAPIKey, EnvAPIToken, "TS_AUTHKEY_AGENT", "TS_AUTHKEY_CI_RUNNER_7"} {
+		if !IsName(n) {
+			t.Errorf("IsName(%s) = false", n)
+		}
+	}
+	for _, n := range []string{"PATH", "TS_TAILNET", "TS_AUTHKEYX", "HOME"} {
+		if IsName(n) {
+			t.Errorf("IsName(%s) = true", n)
+		}
+	}
+}

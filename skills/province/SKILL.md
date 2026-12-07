@@ -24,7 +24,7 @@ description: Create, list, show, provision, destroy and move dev environments on
 
 - `PROVINCE_CONFIG`: path to the site file (or `--config <path>`).
 - Incus hosts (`backend: incus`) need no token: they use the owner's incus remote. Proxmox hosts need an API token per host, `user@realm!tokenid=secret`, in the variable the host's `token_env` names (default `PROXMOX_VE_API_TOKEN`). Standalone hosts each have their own token. A command needs the tokens of the hosts it touches: `guest move` needs both `--from` and `--to`; a missing one is refused (exit 2) with the variable and host named.
-- `TS_AUTHKEY`: Tailscale auth key (needed by `env create --apply`).
+- `TS_AUTHKEY`: Tailscale auth key (needed by `env create --apply`). A host with `auth_key_env` uses the key in that variable instead (`TS_AUTHKEY_<SUFFIX>`); a missing one is refused (exit 2) with the variable and host named.
 - `TS_API_KEY`: optional Tailscale API key; lets `env destroy` delete the tailnet node. Without it the node stays listed offline.
 - `TS_TAILNET`: optional, default `-`.
 

@@ -137,7 +137,7 @@ func TestUntrustedHostCLI(t *testing.T) {
 	w, d, box := incusWorld(t)
 	b, _ := os.ReadFile(w.cfgPath)
 	cfg := strings.Replace(string(b), "  - { name: box, backend: incus, remote: box }",
-		`  - { name: box, backend: incus, remote: box, network: incusbr0, isolated: true, untrusted: true, tag: "tag:agent" }`, 1)
+		`  - { name: box, backend: incus, remote: box, network: incusbr0, isolated: true, untrusted: true, tag: "tag:agent", auth_key_env: TS_AUTHKEY_AGENT }`, 1)
 	if err := os.WriteFile(w.cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}

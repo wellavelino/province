@@ -2,6 +2,7 @@ package cli
 
 import (
 	"io"
+	"strings"
 
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/env"
@@ -33,7 +34,24 @@ func (a *app) loadSite() (*site, error) {
 			a.deps.Unsetenv(h.TokenEnv)
 		}
 	}
-	return &site{cfg: cfg, secrets: secrets.FromEnv(a.deps.Getenv)}, nil
+	// Likewise every host's auth key (TS_AUTHKEY itself is handled at start).
+	s := secrets.FromEnv(a.deps.Getenv)
+	for _, h := range cfg.Hosts {
+		n := h.AuthKeyVar()
+		if n == secrets.EnvAuthKey {
+			continue
+		}
+		v := a.deps.Getenv(n)
+		a.red.Add(v)
+		if a.deps.Unsetenv != nil {
+			a.deps.Unsetenv(n)
+		}
+		if s.AuthKeys == nil {
+			s.AuthKeys = map[string]string{}
+		}
+		s.AuthKeys[n] = strings.TrimSpace(v)
+	}
+	return &site{cfg: cfg, secrets: s}, nil
 }
 
 // token returns host h's API token; a missing or malformed one is refused.

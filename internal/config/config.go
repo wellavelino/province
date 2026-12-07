@@ -126,6 +126,11 @@ type Host struct {
 	// tailscale.tag. An untrusted host needs a tag of its own when the
 	// site has other hosts.
 	Tag string `yaml:"tag"`
+	// AuthKeyEnv names the env var holding the Tailscale auth key for envs
+	// on this host, TS_AUTHKEY or TS_AUTHKEY_<SUFFIX>; default TS_AUTHKEY.
+	// A key carries its own tags, so hosts with different tags each name
+	// their own key. The key itself never goes in the config.
+	AuthKeyEnv string `yaml:"auth_key_env"`
 	// MaxTTL (untrusted hosts) is both the default and the longest --ttl
 	// of an env on this host: a Go duration or whole days, such as 24h or
 	// 7d. Default 24h.
@@ -142,6 +147,14 @@ func (h Host) TTLCap() time.Duration {
 		return d
 	}
 	return DefaultMaxTTL
+}
+
+// AuthKeyVar is the env var holding h's Tailscale auth key.
+func (h Host) AuthKeyVar() string {
+	if h.AuthKeyEnv == "" {
+		return DefaultAuthKeyEnv
+	}
+	return h.AuthKeyEnv
 }
 
 // TagFor is the tailnet tag of envs on host h.
@@ -192,6 +205,8 @@ const (
 	DefaultDumpDir = "/var/lib/vz/dump"
 	// DefaultTokenEnv is the token variable of hosts without token_env.
 	DefaultTokenEnv = "PROXMOX_VE_API_TOKEN"
+	// DefaultAuthKeyEnv is the auth key variable of hosts without auth_key_env.
+	DefaultAuthKeyEnv = "TS_AUTHKEY"
 )
 
 // Load reads, defaults and validates the site file at path.

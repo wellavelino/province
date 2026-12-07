@@ -25,10 +25,12 @@ type fakeTailnet struct {
 	found   string
 	deleted bool
 	err     error
+	tags    []string // the tag of each find and delete by hostname
 }
 
-func (f *fakeTailnet) FindDevice(_ context.Context, h, ip, _ string) (string, error) {
+func (f *fakeTailnet) FindDevice(_ context.Context, h, ip, tag string) (string, error) {
 	f.j.Add("tailnet find " + h + " " + ip)
+	f.tags = append(f.tags, tag)
 	return f.found, nil
 }
 
@@ -37,8 +39,9 @@ func (f *fakeTailnet) DeleteDevice(_ context.Context, id string) error {
 	return nil
 }
 
-func (f *fakeTailnet) DeleteDeviceByHostname(_ context.Context, h, _, _ string) (bool, error) {
+func (f *fakeTailnet) DeleteDeviceByHostname(_ context.Context, h, _, tag string) (bool, error) {
 	f.j.Add("tailnet delete " + h)
+	f.tags = append(f.tags, tag)
 	return f.deleted, f.err
 }
 
@@ -351,5 +354,26 @@ func TestDestroyRemovalFailureIsGuestGone(t *testing.T) {
 		if err == nil || errs.GuestOutput(err) != "logout: not logged in" || errs.IsGuestGone(err) != removal {
 			t.Fatalf("removal=%v: err = %v, gone = %v", removal, err, errs.IsGuestGone(err))
 		}
+	}
+}
+
+// TestTailnetLookupsUseTheHostsTag: with one tailnet-wide API key, create's
+// lookup and destroy's delete still match the env's own (host) tag.
+func TestTailnetLookupsUseTheHostsTag(t *testing.T) {
+	r := newRig(t)
+	r.m.Cfg.Hosts[1].Tag = "tag:ci-runner-7"
+	r.m.Cfg.Hosts[1].AuthKeyEnv = "TS_AUTHKEY_CI_RUNNER_7"
+	r.m.Secrets.AuthKeys = map[string]string{"TS_AUTHKEY_CI_RUNNER_7": "tskey-auth-ci"}
+	tn := &fakeTailnet{j: r.j, deleted: true} // found "": no ID recorded
+	r.m.Tailnet = tn
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "pve2", Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.clients["pve2"].Guests = []proxmox.Guest{{VMID: 100, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
+	if _, err := r.m.Destroy(ctx, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if len(tn.tags) != 2 || tn.tags[0] != "tag:ci-runner-7" || tn.tags[1] != "tag:ci-runner-7" {
+		t.Fatalf("tailnet calls used tags %v", tn.tags)
 	}
 }

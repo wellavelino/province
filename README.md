@@ -321,6 +321,20 @@ Every environment joins your tailnet tagged (`tag:dev` below; use your own tag n
    ```
    `check` asks you to re-authenticate in the browser before a session (then remembers it for the check period, 12 h by default); `accept` lets the connection in with no prompt. `check` is safer for people; an unattended agent cannot answer the prompt, so use `accept` for a source that must log in without you (scope it tightly). `autogroup:nonroot` allows any non-root local user, such as the `user` from the site config.
 4. **Auth key.** Settings → Keys → Generate auth key: tagged (`tag:dev`), pre-approved (matters only if device approval is on), and as short-lived as your use allows. Export it as `TS_AUTHKEY`. It expires (at most 90 days); generate a new one when it does.
+   - **One key per tag.** A node joins with its key's tags; it may advertise other tags only when they exactly match the key's full tag set or each is directly owned by one of the key's tags in `tagOwners` ([Tags](https://tailscale.com/kb/1068/tags)). So hosts with different tags each get a key tagged with theirs, in its own variable named by the host's `auth_key_env`. Tag names are yours to choose; for example, owner-only tags and one key each:
+     ```json
+     "tagOwners": {
+       "tag:dev":   ["autogroup:admin"],
+       "tag:agent": ["autogroup:admin"],
+       "tag:lxc":   ["autogroup:admin"]
+     }
+     ```
+     ```
+     export TS_AUTHKEY='tskey-auth-…'         # tagged tag:dev   (hosts without auth_key_env)
+     export TS_AUTHKEY_AGENT='tskey-auth-…'   # tagged tag:agent (auth_key_env: TS_AUTHKEY_AGENT)
+     export TS_AUTHKEY_LXC='tskey-auth-…'     # tagged tag:lxc   (auth_key_env: TS_AUTHKEY_LXC)
+     ```
+     Let no tag own another: ownership is exactly what lets one tag's key join nodes with the other tag.
    - **Ephemeral** for short-lived envs (agents, `--ttl`): Tailscale removes the node by itself some time after it goes offline, so a guest that died without `env destroy` leaves nothing behind. Province does not keep the key in the guest, so an ephemeral env that is stopped long enough to be removed cannot rejoin: destroy and recreate it.
    - **Not ephemeral** for envs you stop and start, or that must survive a host outage.
    - **Reusable** only when one key creates several envs; otherwise a one-off key per env limits what a leaked key can do. Use a separate key, and a separate tag, for agents.
@@ -361,7 +375,7 @@ hosts:
       token_env: PROVINCE_TOKEN_PVE2 }
   - { name: box, backend: incus, remote: box }   # see docs/incus.md
   - { name: agents, backend: incus, remote: box, network: incusbr0, isolated: true,
-      untrusted: true, tag: "tag:agent", max_ttl: 24h }   # see Untrusted hosts below
+      untrusted: true, tag: "tag:agent", auth_key_env: TS_AUTHKEY_AGENT, max_ttl: 24h }   # see Untrusted hosts below
 recipes:  # see docs/recipes.md
   base:
     packages: [git, tmux, ripgrep]
@@ -374,13 +388,17 @@ recipes:  # see docs/recipes.md
 ```
 export PROVINCE_TOKEN_PVE1='province@pve!cli=…'   # from pve1
 export PROVINCE_TOKEN_PVE2='province@pve!cli=…'   # from pve2
+export TS_AUTHKEY='tskey-auth-…'                  # tagged tag:dev: pve1, pve2, box
+export TS_AUTHKEY_AGENT='tskey-auth-…'            # tagged tag:agent: agents
 ```
 
 **Proxmox host fields:** `name` (what you pass to `--host`), `node` (the Proxmox node name), `endpoint` (the API URL, https), `ssh` (destination for the [shell access](#shell-access-to-the-host)), `sudo` (true when `ssh` is not root), `insecure` (skip TLS verification for this host only), `dump_dir` (where `guest move` puts the dump on the target, default `/var/lib/vz/dump`), `token_env` (the variable holding this host's token, default `PROXMOX_VE_API_TOKEN`). tofu gets the token as `PROXMOX_VE_API_TOKEN` in its environment, never as an argument.
 
 **Incus host fields:** `backend: incus`, `remote` (required), `project`, `storage_pool`, `network`, `image`, `isolated` (envs reach the internet but not the LAN, nor the tailnet through the host; their own Tailscale still works; needs `network`), `untrusted` and `max_ttl` (see below), `free_page_reporting` (VMs hand freed memory back to the host; see [docs/incus.md](docs/incus.md#free-page-reporting)). See [Incus hosts](docs/incus.md#isolated-envs).
 
-**Any host:** `tag`, the one tailnet tag its envs join with (default `tailscale.tag`; a single `tag:<name>` of letters, digits and dashes, no list; the same holds for `tailscale.tag`, so a config with a tag list there no longer loads). It is recorded with each env as `tailscale_tag` while the env is planned, and kept once the env is applied: destroy finds and deletes the env's node by that tag. `TS_AUTHKEY` must carry the tag or own it (in `tagOwners`); otherwise `tailscale up` fails and the env is `bootstrap_failed`. A changed `tag` does not reach an env that is already applied: destroy it and plan it again.
+**Any host:** `tag`, the one tailnet tag its envs join with (default `tailscale.tag`; a single `tag:<name>` of letters, digits and dashes, no list; the same holds for `tailscale.tag`, so a config with a tag list there no longer loads). It is recorded with each env as `tailscale_tag` while the env is planned, and kept once the env is applied: destroy finds and deletes the env's node by that tag. The host's auth key must be tagged with exactly that tag, or with a tag that owns it (in `tagOwners`); otherwise `tailscale up` fails and the env is `bootstrap_failed`. A changed `tag` does not reach an env that is already applied: destroy it and plan it again.
+
+**Any host:** `auth_key_env`, the variable holding the Tailscale auth key for envs on this host (default `TS_AUTHKEY`). It must be `TS_AUTHKEY` or `TS_AUTHKEY_<SUFFIX>` (capital letters, digits, `_`; at least one letter or digit), so it cannot point at an unrelated variable; the key itself never goes in the config. An auth key carries its own tags, so hosts with different `tag`s each name their own key, for example `TS_AUTHKEY_LXC` for a host tagged `tag:lxc`. `env create --apply` refuses, naming the variable, when it is not set.
 
 ### Untrusted hosts
 
@@ -400,7 +418,7 @@ When the site also has trusted hosts, an untrusted host needs a `tag` of its own
 "grants": [ { "src": ["autogroup:admin"], "dst": ["tag:agent"], "ip": ["*"] } ]
 ```
 
-Grant `tag:agent` no `src`, and give it no `funnel` nodeAttr. Give agents an auth key tagged only `tag:agent`, never one that can mint your trusted tag.
+Grant `tag:agent` no `src`, and give it no `funnel` nodeAttr. Give agents an auth key tagged only `tag:agent`, never one that can mint your trusted tag, and let `tag:agent` own no other tag. The key reaches the guest during bootstrap, so when the site also has trusted hosts, the config refuses an untrusted host whose `auth_key_env` is a trusted host's (both default to `TS_AUTHKEY`): give it its own, such as `auth_key_env: TS_AUTHKEY_AGENT`.
 
 The limits:
 - A TTL only marks an env; `env gc --yes` removes it (from a timer: see [Agent host](docs/incus.md#agent-host)).
@@ -513,7 +531,7 @@ The moved guest keeps the `onboot` value it had in the archive; the source is ke
 
 ## Secrets
 
-Secrets come only from environment variables: the Proxmox tokens, `TS_AUTHKEY` and `TS_API_KEY`. Province removes each one from its own environment once read, so child processes (ssh, tofu, installers) never inherit it; tofu gets its host's token explicitly. Secrets never appear in arguments, generated files, tofu state or output: a redactor scrubs every line province prints. The Tailscale auth key reaches a guest only on the bootstrap script's stdin, which unsets it right after `tailscale up`, before Docker or anything else is installed; a re-run on a guest already on the tailnet gets no key at all.
+Secrets come only from environment variables: the Proxmox tokens, `TS_AUTHKEY` (and each host's `auth_key_env`) and `TS_API_KEY`. Province removes each one from its own environment once read, so child processes (ssh, tofu, installers) never inherit it; tofu gets its host's token explicitly. Secrets never appear in arguments, generated files, tofu state or output: a redactor scrubs every line province prints. The Tailscale auth key reaches a guest only on the bootstrap script's stdin, which unsets it right after `tailscale up`, before Docker or anything else is installed; a re-run on a guest already on the tailnet gets no key at all.
 
 Incus hosts add no secret: the incus remote's client certificate lives in your Incus client config (`~/.config/incus`), which province never reads.
 

@@ -19,7 +19,6 @@ Anything else belongs to the host platform (Proxmox, Incus) or to the user's rec
 - [ ] **Lock every command that writes an env's record.** `env expose`, `env unexpose`, `env provision` and the re-home after `guest move` still write `province.json` without the per-env lock that create, destroy, gc and protect take.
 - [ ] **Re-home after a move:** validate the env name and use the state directory that matched, not the name in its record (`FindByGuest`).
 - [ ] **Print the MagicDNS name the node actually got** in the `ssh` hint, not the bare env name (Tailscale adds `-1` to a taken name).
-- [ ] **An auth key per host** (like `token_env`), so an agent's key never needs the trusted tag.
 - [ ] **Second security audit.** Not examined yet: restoring a move archive from a guest that ran untrusted code; hosts with `insecure: true` while a guest shares their LAN.
 
 ### Proxmox parity
@@ -105,3 +104,4 @@ Each of these was considered and set aside. Reopen one only with a concrete need
 - [x] `env destroy` reports `timings_ms` per phase; `province --version`; the bake script defaults `--locales` to `en_US.UTF-8` and bakes a recipe's packages with `--packages`; one state-dir walk, `Create` in four phases, one listing per command (#16).
 - [x] Release binaries: `.goreleaser.yaml` and `.github/workflows/release.yml` build Linux archives (amd64, arm64; macOS is still under development) with `checksums.txt` and a build provenance attestation on each pushed `vX.Y.Z` tag on `main`, published only once attested; CI builds a snapshot on every push; `--version` reports the tag; `install.sh` installs the right one after checking its sha256 (release workflow).
 - [x] Quiet by default: one `province: tofu <cmd>… done|failed (…)` line per tofu command, its output (the last 1 MiB, redacted) only on failure, guest output only on failure; `-v`/`--verbose` streams everything as before.
+- [x] An auth key per host: `auth_key_env` (`TS_AUTHKEY_<SUFFIX>`, default `TS_AUTHKEY`), so hosts with different tags each join with a key tagged with theirs; an untrusted host may not share a trusted host's key.

@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,9 +36,10 @@ type Deps struct {
 }
 
 // DefaultDeps returns the real implementations. Secret variables (the
-// fixed names here, each host's token_env once the config is loaded) are
-// removed from the process environment after they are read, so no child
-// process (ssh, tofu, installers) inherits them; tofu gets its token
+// fixed names here, every TS_AUTHKEY_<SUFFIX>, each host's token_env once
+// the config is loaded) are removed from the process environment after
+// they are read, so no child process (ssh, tofu, installers) inherits
+// them; tofu gets its token
 // explicitly. Getenv remembers every value it read, so a removed variable
 // still reads back.
 func DefaultDeps() Deps {
@@ -61,6 +63,11 @@ func DefaultDeps() Deps {
 	}
 	for _, n := range secrets.Names {
 		unsetenv(n)
+	}
+	for _, kv := range os.Environ() { // per-host auth keys, named in the config or not
+		if k, _, _ := strings.Cut(kv, "="); secrets.IsName(k) {
+			unsetenv(k)
+		}
 	}
 	local := run.Local{}
 	return Deps{
