@@ -158,6 +158,10 @@ func builder(f *incustest.Fake) Builder {
 		Now:   func() time.Time { return now },
 		Sleep: func(context.Context, time.Duration) error { now = now.Add(time.Second); return nil },
 		Name:  "province-bake-test",
+		// The host's pool and network: a project whose default profile
+		// has no root disk or NIC still gets them.
+		Pool:    "fast",
+		Network: "lan",
 	}
 }
 
@@ -178,7 +182,7 @@ func TestBuildPublishesAndDeletesBuilder(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"box LaunchVM images:debian/13 province-bake-test 4",
+		"box LaunchVM images:debian/13 province-bake-test 4 fast lan",
 		"box Exec province-bake-test true", "box Exec province-bake-test true", "box Exec province-bake-test true",
 		"box Exec province-bake-test bash -s", "box Exec province-bake-test bash -s", "box Exec province-bake-test bash -s",
 		"box Stop province-bake-test",

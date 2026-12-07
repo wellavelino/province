@@ -20,9 +20,10 @@ type Image struct {
 type ImageStore interface {
 	// Images lists the images of the host's project with their aliases.
 	Images(ctx context.Context) ([]Image, error)
-	// LaunchVM starts VM name from image, with a root disk of diskGiB
-	// and the builder's CPU and memory limits.
-	LaunchVM(ctx context.Context, image, name string, diskGiB int) error
+	// LaunchVM starts VM name from image, with a root disk of diskGiB in
+	// pool, a NIC on network when set, and the builder's CPU and memory
+	// limits. Neither comes from the project's default profile.
+	LaunchVM(ctx context.Context, image, name string, diskGiB int, pool, network string) error
 	// Stop stops instance name.
 	Stop(ctx context.Context, name string) error
 	// Publish publishes stopped instance name as an image called alias.
@@ -71,9 +72,13 @@ func (c *CLI) run(ctx context.Context, what string, args ...string) error {
 }
 
 // LaunchVM implements ImageStore.
-func (c *CLI) LaunchVM(ctx context.Context, image, name string, diskGiB int) error {
-	return c.run(ctx, "launch", "launch", image, c.Remote+":"+name, "--vm",
-		"-c", "limits.cpu=2", "-c", "limits.memory=2GiB", "-d", "root,size="+strconv.Itoa(diskGiB)+"GiB", "-q")
+func (c *CLI) LaunchVM(ctx context.Context, image, name string, diskGiB int, pool, network string) error {
+	args := []string{"launch", image, c.Remote + ":" + name, "--vm",
+		"-c", "limits.cpu=2", "-c", "limits.memory=2GiB", "--storage", pool, "-d", "root,size=" + strconv.Itoa(diskGiB) + "GiB"}
+	if network != "" {
+		args = append(args, "--network", network)
+	}
+	return c.run(ctx, "launch", append(args, "-q")...)
 }
 
 // Stop implements ImageStore.

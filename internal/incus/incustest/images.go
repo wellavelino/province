@@ -21,8 +21,8 @@ func (f *Fake) Images(context.Context) ([]incus.Image, error) {
 }
 
 // LaunchVM implements incus.ImageStore.
-func (f *Fake) LaunchVM(_ context.Context, image, name string, diskGiB int) error {
-	return f.record("LaunchVM", image, name, strconv.Itoa(diskGiB))
+func (f *Fake) LaunchVM(_ context.Context, image, name string, diskGiB int, pool, network string) error {
+	return f.record("LaunchVM", image, name, strconv.Itoa(diskGiB), pool, network)
 }
 
 // Stop implements incus.ImageStore.

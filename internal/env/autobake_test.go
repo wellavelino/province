@@ -277,6 +277,28 @@ func TestAutoBakeLockWaitsAndReuses(t *testing.T) {
 	}
 }
 
+// The builder gets the host's storage pool and network, as the env's own
+// guest does: a project whose default profile has no root disk or NIC
+// passes preflight, so the bake must not depend on that profile either.
+func TestAutoBakeBuilderUsesHostPoolAndNetwork(t *testing.T) {
+	r := newRig(t)
+	box := withAutoBake(t, r)
+	for i := range r.m.Cfg.Hosts {
+		if r.m.Cfg.Hosts[i].Name == "box" {
+			r.m.Cfg.Hosts[i].StoragePool, r.m.Cfg.Hosts[i].Network = "fast", "lan"
+		}
+	}
+	box.Pools, box.Networks = []string{"fast"}, []string{"lan"}
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Kind: KindVM, Recipe: "web", Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	calls := r.j.Entries()
+	i := slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, "box LaunchVM ") })
+	if i < 0 || !strings.HasSuffix(calls[i], " 4 fast lan") {
+		t.Fatalf("launch = %q", calls[max(i, 0):])
+	}
+}
+
 // Prune lists, and with yes removes, only province/auto/ aliases that no
 // create would use now.
 func TestPruneImagesOnlyStaleAutoAliases(t *testing.T) {

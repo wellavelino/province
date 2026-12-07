@@ -234,6 +234,10 @@ type Builder struct {
 	AgentTimeout time.Duration // default DefaultAgentTimeout
 	// Name is the builder VM's name; empty picks province-bake-<random>.
 	Name string
+	// Pool and Network are the host's storage_pool and network: the
+	// builder's root disk and NIC, as an env's guest gets them. Not in
+	// the image's hash: they do not change what the image holds.
+	Pool, Network string
 }
 
 // Build launches a builder VM from s.Base, runs s's phases in it, then
@@ -262,7 +266,7 @@ func (b Builder) Build(ctx context.Context, s Spec, alias string) (err error) {
 			err = errors.Join(err, fmt.Errorf("delete builder %s (delete it with `incus delete --force %s:%s`): %w", name, s.Remote, name, derr))
 		}
 	}()
-	if err := b.C.LaunchVM(ctx, base, name, DiskGiB); err != nil {
+	if err := b.C.LaunchVM(ctx, base, name, DiskGiB, b.Pool, b.Network); err != nil {
 		return fmt.Errorf("bake: launch builder: %w", err)
 	}
 	launched = true

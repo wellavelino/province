@@ -29,7 +29,8 @@ func TestImageStoreArgv(t *testing.T) {
 	c := &CLI{Runner: f, Remote: "box", Project: "dev"}
 	ctx := context.Background()
 	for _, err := range []error{
-		c.LaunchVM(ctx, "images:debian/13", "province-bake-x", 4),
+		c.LaunchVM(ctx, "images:debian/13", "province-bake-x", 4, "fast", "lan"),
+		c.LaunchVM(ctx, "images:debian/13", "province-bake-y", 4, "default", ""),
 		c.Stop(ctx, "province-bake-x"),
 		c.Publish(ctx, "province-bake-x", "province/auto/web-0123456789ab"),
 		c.DeleteInstance(ctx, "province-bake-x"),
@@ -41,7 +42,8 @@ func TestImageStoreArgv(t *testing.T) {
 		}
 	}
 	want := []string{
-		"incus --project dev launch images:debian/13 box:province-bake-x --vm -c limits.cpu=2 -c limits.memory=2GiB -d root,size=4GiB -q",
+		"incus --project dev launch images:debian/13 box:province-bake-x --vm -c limits.cpu=2 -c limits.memory=2GiB --storage fast -d root,size=4GiB --network lan -q",
+		"incus --project dev launch images:debian/13 box:province-bake-y --vm -c limits.cpu=2 -c limits.memory=2GiB --storage default -d root,size=4GiB -q",
 		"incus --project dev stop box:province-bake-x",
 		"incus --project dev publish box:province-bake-x box: --alias province/auto/web-0123456789ab -q",
 		"incus --project dev delete --force box:province-bake-x",

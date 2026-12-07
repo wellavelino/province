@@ -112,7 +112,7 @@ func (m *Manager) imageStatus(ctx context.Context, h config.Host, md *Metadata, 
 		}
 		m.logf("baking image %s for recipe %s on %s from %s; this takes a few minutes, once per recipe change", md.Image, recipe.Name, h.Name, h.Image)
 		res.Action = ImageBaked
-		b := bake.Builder{C: c, Logf: m.logf, Now: m.Now, Sleep: m.sleep}
+		b := bake.Builder{C: c, Logf: m.logf, Now: m.Now, Sleep: m.sleep, Pool: h.StoragePool, Network: h.Network}
 		return b.Build(ctx, m.bakeSpec(h, recipe.Name, recipe.resolved, md.Docker), md.Image)
 	})
 	if err != nil {
