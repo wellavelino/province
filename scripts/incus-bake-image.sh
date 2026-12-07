@@ -25,8 +25,9 @@
 #      real recipe script, for the site's user, created bare (no SSH key,
 #      no sudo; bootstrap adds those at create);
 #   3. script (--script): your hook, as root;
-#   4. seal: no SSH host keys, empty machine-id, no Tailscale state, no
-#      apt lists.
+#   4. seal: no SSH host keys (a oneshot unit makes each guest its own at
+#      first boot, before ssh starts), empty machine-id, no Tailscale
+#      state, no apt lists.
 # It then publishes the builder as --alias (replacing an image with that
 # alias) and deletes it. A failed phase publishes nothing, so the old
 # image stays. Tailscale is set up for userspace networking, the only
@@ -215,6 +216,21 @@ rm -rf $hookdir
 apt-get clean
 rm -rf /var/lib/apt/lists/*
 rm -f /etc/ssh/ssh_host_*
+cat >/etc/systemd/system/province-ssh-hostkeys.service <<'UNIT'
+[Unit]
+Description=Generate this machine's SSH host keys before ssh starts
+ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
+Before=ssh.service sshd@.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/ssh-keygen -A
+
+[Install]
+WantedBy=ssh.service ssh.socket
+UNIT
+systemctl enable province-ssh-hostkeys.service
 : >/etc/machine-id
 rm -f /var/lib/dbus/machine-id
 journalctl --rotate >/dev/null 2>&1 || true
@@ -286,5 +302,6 @@ echo "incus-bake-image: seal" >&2
 seal_payload | run_in
 incus stop "$remote:$builder" ${p[@]+"${p[@]}"}
 echo "incus-bake-image: publishing $remote:$alias" >&2
-incus publish "$remote:$builder" "$remote:" ${p[@]+"${p[@]}"} --alias "$alias" --reuse -q
+# Uncompressed: each create unpacks the image, faster without compression.
+incus publish "$remote:$builder" "$remote:" ${p[@]+"${p[@]}"} --alias "$alias" --reuse --compression none -q
 incus image info "$remote:$alias" ${p[@]+"${p[@]}"} | awk '/^Fingerprint|^Size/'

@@ -16,6 +16,13 @@ export DEBIAN_FRONTEND=noninteractive
 KEYFILE=/run/province.authkey
 LOCALE_GEN=/etc/locale.gen
 SSH_HOST_KEY=/etc/ssh/ssh_host_ed25519_key
+# The unit a baked image makes its SSH host keys with at boot
+# (internal/bake, scripts/incus-bake-image.sh).
+SSH_KEYGEN_UNIT=province-ssh-hostkeys.service
+# One file of each base package (openssh-server, curl, sudo,
+# ca-certificates): all there, bootstrap skips dpkg.
+BASE_FILES=(/usr/sbin/sshd /usr/bin/curl /usr/bin/sudo /etc/ssl/certs/ca-certificates.crt)
+LOCALE_GEN_BIN=/usr/sbin/locale-gen
 TAILSCALED_DEFAULTS=/etc/default/tailscaled
 TUN_DEV=/dev/net/tun
 APT_UPDATED=0
@@ -65,22 +72,53 @@ apt_install() {
   apt-get install -y -q "${missing[@]}"
 }
 
+# have_files reports whether every path given exists: a cheap check
+# before dpkg-query, which costs up to half a second each on a booting
+# guest.
+have_files() {
+  local f
+  for f in "$@"; do
+    if [ ! -e "$f" ]; then
+      return 1
+    fi
+  done
+}
+
 install_base() {
-  apt_install curl ca-certificates sudo openssh-server
-  # A pre-baked image ships without host keys, so every clone gets its own.
+  if ! have_files "${BASE_FILES[@]}"; then
+    apt_install curl ca-certificates sudo openssh-server
+  fi
+  # A baked image ships without host keys, so every clone gets its own:
+  # its keygen unit makes them at boot, before ssh starts.
+  local baked=0
+  if systemctl is-enabled --quiet "$SSH_KEYGEN_UNIT" 2>/dev/null; then
+    baked=1
+  fi
   if [ ! -e "$SSH_HOST_KEY" ]; then
-    log "generating SSH host keys"
-    ssh-keygen -A
-    # Without keys, ssh failed at boot until systemd's start limit
-    # stopped it; clear that so it can start now.
-    systemctl reset-failed ssh.service 2>/dev/null || true
-    if systemctl is-active --quiet ssh; then
-      systemctl restart ssh
+    if [ "$baked" = 1 ]; then
+      # Still booting: join the boot's job (or run the unit) instead of
+      # racing it with a second ssh-keygen.
+      systemctl start "$SSH_KEYGEN_UNIT"
+    else
+      log "generating SSH host keys"
+      ssh-keygen -A
+      # Without keys, ssh failed at boot until systemd's start limit
+      # stopped it; clear that so it can start now.
+      systemctl reset-failed ssh.service 2>/dev/null || true
+      if systemctl is-active --quiet ssh; then
+        systemctl restart ssh
+      fi
     fi
   fi
-  if ! systemctl is-active --quiet ssh && ! systemctl is-active --quiet ssh.socket; then
-    systemctl enable --now ssh
+  if systemctl is-active --quiet ssh || systemctl is-active --quiet ssh.socket; then
+    return 0
   fi
+  # A booting guest from a baked image has ssh's start queued: the boot
+  # starts it, with keys, without bootstrap waiting for it.
+  if [ "$baked" = 1 ] && [ -n "$(systemctl list-jobs --no-legend ssh.service 2>/dev/null)" ]; then
+    return 0
+  fi
+  systemctl enable --now ssh
 }
 
 # setup_locales generates the locales operators' ssh clients forward
@@ -90,7 +128,9 @@ setup_locales() {
   if [ -z "$P_LOCALES" ]; then
     return 0
   fi
-  apt_install locales
+  if ! have_files "$LOCALE_GEN_BIN"; then
+    apt_install locales
+  fi
   touch "$LOCALE_GEN"
   while IFS= read -r loc; do
     if [ -z "$loc" ]; then
@@ -160,10 +200,16 @@ install_tailscale() {
   local flags='FLAGS="--tun=userspace-networking"'
   if [ "$P_TUN" = userspace ]; then
     if grep -qx "$flags" "$TAILSCALED_DEFAULTS" 2>/dev/null; then
-      # A pre-baked image has tailscaled set up and running: leave it be.
-      if systemctl is-active --quiet tailscaled; then
-        return 0
+      # Set up already (a pre-baked image): never restart it. On a booting
+      # guest its start is queued; start joins that job instead of killing
+      # the daemon the boot is starting.
+      if ! systemctl is-active --quiet tailscaled; then
+        if ! systemctl is-enabled --quiet tailscaled 2>/dev/null; then
+          systemctl enable tailscaled
+        fi
+        systemctl start tailscaled
       fi
+      return 0
     elif grep -q '^FLAGS=' "$TAILSCALED_DEFAULTS" 2>/dev/null; then
       sed -i "s|^FLAGS=.*|$flags|" "$TAILSCALED_DEFAULTS"
     else

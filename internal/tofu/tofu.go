@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -36,6 +39,7 @@ type Exec struct {
 	log     io.Writer
 	verbose bool
 	now     func() time.Time
+	cache   string // the plugin cache dir province set, to create
 }
 
 // Options configures how Exec reports progress.
@@ -48,6 +52,10 @@ type Options struct {
 	Verbose bool
 	// Now is the clock for the durations; nil means time.Now.
 	Now func() time.Time
+	// PluginCacheDir, if set, is TF_PLUGIN_CACHE_DIR for tofu unless the
+	// environment already sets one; Init creates it. With an env's lock
+	// file, init then takes the provider from it without the registry.
+	PluginCacheDir string
 }
 
 // captureMax bounds what a quiet command keeps for its failure dump.
@@ -75,17 +83,32 @@ func New(r run.Runner, lookPath func(string) (string, error), baseEnv []string, 
 		now = time.Now
 	}
 	var env []string
+	cache := o.PluginCacheDir
+	if cache != "" {
+		// tofu runs in the env's directory: a relative path would move.
+		abs, err := filepath.Abs(cache)
+		if err != nil {
+			return nil, fmt.Errorf("tofu plugin cache: %w", err)
+		}
+		cache = abs
+	}
 	for _, kv := range baseEnv {
 		k, _, _ := strings.Cut(kv, "=")
+		if k == "TF_PLUGIN_CACHE_DIR" {
+			cache = ""
+		}
 		if k != "TF_IN_AUTOMATION" && !secrets.IsName(k) {
 			env = append(env, kv)
 		}
+	}
+	if cache != "" {
+		env = append(env, "TF_PLUGIN_CACHE_DIR="+cache)
 	}
 	if token != "" {
 		env = append(env, secrets.EnvAPIToken+"="+token)
 	}
 	env = append(env, "TF_IN_AUTOMATION=1")
-	return &Exec{runner: r, bin: bin, env: env, log: log, verbose: o.Verbose, now: now}, nil
+	return &Exec{runner: r, bin: bin, env: env, log: log, verbose: o.Verbose, now: now, cache: cache}, nil
 }
 
 // exec runs one tofu command in dir. stdout, if not nil, also gets the
@@ -164,8 +187,21 @@ func (e *Exec) run(ctx context.Context, dir string, args ...string) error {
 	return nil
 }
 
-// Init implements Tofu.
+// Init implements Tofu. The plugin cache dir must exist before tofu
+// uses it, so Init creates province's, with a .gitignore of everything:
+// a state dir may be a git repo, and the cache holds provider binaries.
 func (e *Exec) Init(ctx context.Context, dir string) error {
+	if e.cache != "" {
+		if err := os.MkdirAll(e.cache, 0o755); err != nil {
+			return fmt.Errorf("tofu plugin cache: %w", err)
+		}
+		ignore := filepath.Join(e.cache, ".gitignore")
+		if _, err := os.Lstat(ignore); errors.Is(err, fs.ErrNotExist) {
+			if err := os.WriteFile(ignore, []byte("*\n"), 0o644); err != nil {
+				return fmt.Errorf("tofu plugin cache: %w", err)
+			}
+		}
+	}
 	return e.run(ctx, dir, "init", "-input=false", "-no-color")
 }
 

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"io"
+	"path/filepath"
 	"strings"
 
 	"github.com/wellavelino/province/internal/config"
@@ -73,7 +74,11 @@ func (a *app) client() func(config.Host) (proxmox.Client, error) {
 	}
 }
 
-func (a *app) tofu() func(config.Host) (tofu.Tofu, error) {
+// pluginCache is the tofu plugin cache under state_dir: a dot name, which
+// no env can have.
+const pluginCache = ".tofu-plugin-cache"
+
+func (a *app) tofu(stateDir string) func(config.Host) (tofu.Tofu, error) {
 	return func(h config.Host) (tofu.Tofu, error) {
 		// Incus hosts authenticate through the operator's incus remote; tofu
 		// gets no token for them.
@@ -84,7 +89,8 @@ func (a *app) tofu() func(config.Host) (tofu.Tofu, error) {
 				return nil, err
 			}
 		}
-		tf, err := a.deps.NewTofu(t, tofu.Options{Log: a.stderr, Verbose: a.verbose, Now: a.deps.Now})
+		tf, err := a.deps.NewTofu(t, tofu.Options{Log: a.stderr, Verbose: a.verbose, Now: a.deps.Now,
+			PluginCacheDir: filepath.Join(stateDir, pluginCache)})
 		if err != nil {
 			return nil, &errs.Error{Kind: errs.Preflight, Err: err}
 		}
@@ -124,7 +130,7 @@ func (a *app) managerFor(s *site) *env.Manager {
 	m := &env.Manager{
 		Cfg:     s.cfg,
 		Secrets: s.secrets,
-		Tofu:    a.tofu(),
+		Tofu:    a.tofu(s.cfg.StateDir),
 		Client:  a.client(),
 		Host:    a.host(a.guestLog()),
 		Incus:   a.incus(a.guestLog()),
