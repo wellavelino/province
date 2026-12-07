@@ -255,6 +255,10 @@ func (m *Manager) resolve(o CreateOpts) (*Metadata, config.Host, *Recipe, error)
 	}
 	if md.Status == StatusPlanned {
 		// Fixed once the guest exists: a new image would replace it.
+		// While planned it follows the recipe: a planned env was never
+		// bootstrapped (StatusApplied is written before bootstrap), so a
+		// guest left by a failed apply has no user, tailnet node or data,
+		// and replacing it, as a --cpu or --ram change would, loses nothing.
 		if md.Image, err = m.autoImage(host, md, recipe); err != nil {
 			return nil, config.Host{}, nil, err
 		}
