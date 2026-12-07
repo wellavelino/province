@@ -29,6 +29,10 @@ APT_UPDATED=0
 # Seconds a joined guest (no key sent) waits for tailscaled, just
 # restarted, to report its address.
 TS_IP_WAIT=30
+# Docker's own init (tini), a static binary: the --docker check runs it
+# as a one-file image, so it needs no registry.
+DOCKER_INIT=/usr/libexec/docker/docker-init
+CHECK_IMAGE=province-docker-check:latest
 
 log() { printf 'province-bootstrap: %s\n' "$*" >&2; }
 
@@ -190,6 +194,31 @@ install_docker() {
     systemctl enable --now docker.socket docker.service
   fi
   usermod -aG docker "$P_USER"
+  check_docker
+}
+
+# check_docker runs one container, so an env whose Docker cannot run any
+# fails its bootstrap instead of reporting success.
+check_docker() {
+  if [ ! -x "$DOCKER_INIT" ]; then
+    log "skipping the Docker check: no $DOCKER_INIT to run"
+    return 0
+  fi
+  local dir out rc=0
+  dir=$(mktemp -d)
+  cp "$DOCKER_INIT" "$dir/init"
+  tar -C "$dir" -c init | docker import - "$CHECK_IMAGE" >/dev/null
+  rm -rf "$dir"
+  out=$(docker run --rm "$CHECK_IMAGE" /init --version 2>&1) || rc=$?
+  docker rmi "$CHECK_IMAGE" >/dev/null 2>&1 || true
+  if [ "$rc" = 0 ]; then
+    return 0
+  fi
+  log "Docker is installed but cannot run a container: $out"
+  if grep -q ip_unprivileged_port_start <<<"$out"; then
+    log "on Incus, this is its AppArmor profile for nested containers (lxc/incus#2623; Ubuntu 24.04's own incus 6.0.0 has it): upgrade Incus to 6.0.6 or later (6.19 or later outside the 6.0 LTS), restart the env's instance, then re-run \`province env create <name> --apply\`"
+  fi
+  return 1
 }
 
 install_tailscale() {

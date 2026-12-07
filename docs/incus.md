@@ -69,7 +69,7 @@ Before tofu runs, province checks that the remote answers and has the storage po
 | `env create`, `list`, `show`, `destroy` | Yes |
 | `env provision` (recipes) | Yes |
 | `env expose`, `unexpose` (Funnel) | Yes |
-| `--docker` | Yes: sets `security.nesting` and the `mknod` and `setxattr` syscall interception in the tofu config |
+| `--docker` | Yes: sets `security.nesting` and the `mknod` and `setxattr` syscall interception in the tofu config. See [Docker](#docker) for the Incus versions it needs |
 | `tailscale.tun: device` | Containers: passes `/dev/net/tun` through as a `unix-char` device. VMs: refused (exit 2) |
 | `--kind vm` | Yes: see [VMs](#vms) |
 | `guest move`, `guest prune` | No: refused with exit 2. They move guests between Proxmox hosts only. |
@@ -77,6 +77,16 @@ Before tofu runs, province checks that the remote answers and has the storage po
 | `untrusted: true` | Yes, Incus only: see [Untrusted hosts](#untrusted-hosts) |
 
 A guest that is stopped can be started with `incus start <remote>:<name>`; commands that need a running guest say so.
+
+## Docker
+
+With `--docker`, the bootstrap ends by running one container: Docker's own `docker-init`, imported as a one-file image, so it needs no registry. If that container cannot start, the bootstrap fails (`status: bootstrap_failed`) and shows Docker's error.
+
+In a container env, Ubuntu 24.04's own `incus` package, 6.0.0, fails this check. Its AppArmor profile for nested containers stops runc with `open sysctl net.ipv4.ip_unprivileged_port_start file: reopen fd 8: permission denied` ([lxc/incus#2623](https://github.com/lxc/incus/issues/2623)). Incus 6.0.6 or later in the 6.0 LTS series, and 6.19 or later otherwise, have the fix, and so do some distribution builds of older versions (Debian 13's 6.0.4, for one). The [Zabbly](https://github.com/zabbly/incus) packages are recent. To recover:
+
+1. Upgrade Incus on the host.
+2. Restart the env's container, so it gets the new profile: `incus restart <remote>:<name>`.
+3. Re-run `province env create <name> --apply`.
 
 ## VMs
 

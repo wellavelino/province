@@ -2,6 +2,10 @@ package bootstrap
 
 import (
 	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -208,5 +212,105 @@ func TestPayloadTailscaleSSHOff(t *testing.T) {
 	}
 	if !strings.Contains(string(a), "\nP_TS_SSH=0\n") {
 		t.Fatalf("assignments = %q", a)
+	}
+}
+
+// fnText returns the shell function name as written in the script.
+func fnText(t *testing.T, name string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(string(script), "\n"+name+"() {\n")
+	if !ok {
+		t.Fatalf("script has no function %s", name)
+	}
+	body, _, _ := strings.Cut(rest, "\n}\n")
+	return name + "() {\n" + body + "\n}\n"
+}
+
+// runCheckDocker runs the script's check_docker with a fake docker that
+// fails `run` with runErr (passes when it is empty), and a fake
+// docker-init when init is set. It returns the exit code, stderr and the
+// fake's log of docker commands.
+func runCheckDocker(t *testing.T, runErr string, init bool) (int, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(dir, "calls")
+	fake := "#!/bin/sh\necho \"$1\" >>" + calls + "\ncase $1 in\nimport) cat >/dev/null; echo sha256:0 ;;\n" +
+		"run) if [ -n \"$RUN_ERR\" ]; then echo \"$RUN_ERR\" >&2; exit 126; fi; echo 'tini version 0.19.0' ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initPath := filepath.Join(dir, "docker-init")
+	if init {
+		if err := os.WriteFile(initPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prog := "set -euo pipefail\nlog() { printf '%s\\n' \"$*\" >&2; }\n" + fnText(t, "check_docker") +
+		"DOCKER_INIT=" + initPath + "\nCHECK_IMAGE=province-docker-check:latest\ncheck_docker\n"
+	cmd := exec.Command("bash", "-c", prog)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "RUN_ERR="+runErr)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	code := 0
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			t.Fatal(err)
+		}
+		code = ee.ExitCode()
+	}
+	b, _ := os.ReadFile(calls)
+	return code, stderr.String(), string(b)
+}
+
+// TestCheckDockerFailsWhenNoContainerRuns: on Ubuntu 24.04's Incus 6.0.0
+// (lxc/incus#2623) Docker installs but runc cannot start any container.
+// Bootstrap must fail, say so and say how to fix it, not report success.
+func TestCheckDockerFailsWhenNoContainerRuns(t *testing.T) {
+	const runc = "docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: open sysctl net.ipv4.ip_unprivileged_port_start file: reopen fd 8: permission denied"
+	code, stderr, calls := runCheckDocker(t, runc, true)
+	if code == 0 {
+		t.Fatalf("check_docker passed; stderr:\n%s", stderr)
+	}
+	for _, s := range []string{"cannot run a container", "ip_unprivileged_port_start", "lxc/incus#2623", "6.0.6", "6.19", "restart"} {
+		if !strings.Contains(stderr, s) {
+			t.Errorf("stderr lacks %q:\n%s", s, stderr)
+		}
+	}
+	if calls != "import\nrun\nrmi\n" {
+		t.Errorf("docker calls = %q, want import, run, rmi (the test image is removed on failure too)", calls)
+	}
+	// Another failure gets the error, without the Incus advice.
+	code, stderr, _ = runCheckDocker(t, "docker: something else broke", true)
+	if code == 0 || !strings.Contains(stderr, "something else broke") || strings.Contains(stderr, "2623") {
+		t.Fatalf("code %d, stderr:\n%s", code, stderr)
+	}
+}
+
+func TestCheckDockerPasses(t *testing.T) {
+	code, stderr, calls := runCheckDocker(t, "", true)
+	if code != 0 || calls != "import\nrun\nrmi\n" {
+		t.Fatalf("code %d, calls %q, stderr:\n%s", code, calls, stderr)
+	}
+}
+
+// Without Docker's own static init binary there is nothing offline to
+// run: the check is skipped, never failed (and never pulls an image).
+func TestCheckDockerSkipsWithoutDockerInit(t *testing.T) {
+	code, stderr, calls := runCheckDocker(t, "", false)
+	if code != 0 || calls != "" || !strings.Contains(stderr, "skipping") {
+		t.Fatalf("code %d, calls %q, stderr:\n%s", code, calls, stderr)
+	}
+}
+
+// install_docker checks Docker after enabling it and adding the user.
+func TestInstallDockerEndsWithCheck(t *testing.T) {
+	body := fnBody(t, "install_docker")
+	if body[len(body)-1] != "check_docker" {
+		t.Fatalf("install_docker does not end with check_docker: %q", body)
 	}
 }
