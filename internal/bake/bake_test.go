@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wellavelino/province/internal/bootstrap"
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/incus/incustest"
@@ -297,5 +298,49 @@ func TestBuildLaunchFailure(t *testing.T) {
 	err := builder(f).Build(context.Background(), spec(), "province/auto/web-0123456789ab")
 	if err == nil || !strings.Contains(err.Error(), "launch builder") || strings.Contains(err.Error(), "delete builder") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The seal leaves no host keys, so every clone makes its own: a oneshot
+// unit, enabled for ssh, generates them at first boot before ssh starts,
+// so ssh does not fail at boot and bootstrap has nothing to generate.
+func TestSealMakesHostKeysAtBoot(t *testing.T) {
+	ph, err := spec().Phases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seal := string(ph[2].Script)
+	head := "cat >/etc/systemd/system/province-ssh-hostkeys.service <<'UNIT'\n"
+	_, rest, ok := strings.Cut(seal, head)
+	if !ok {
+		t.Fatalf("seal does not write the unit:\n%s", seal)
+	}
+	unit, _, ok := strings.Cut(rest, "\nUNIT\n")
+	if !ok {
+		t.Fatal("unit heredoc not closed")
+	}
+	key := ""
+	for _, l := range strings.Split(string(bootstrap.Script()), "\n") {
+		if v, ok := strings.CutPrefix(l, "SSH_HOST_KEY="); ok {
+			key = v
+		}
+	}
+	if key == "" {
+		t.Fatal("bootstrap.sh has no SSH_HOST_KEY")
+	}
+	for _, want := range []string{
+		"ConditionPathExists=!" + key,
+		"Before=ssh.service sshd@.service",
+		"Type=oneshot",
+		"RemainAfterExit=yes",
+		"ExecStart=/usr/bin/ssh-keygen -A",
+		"WantedBy=ssh.service ssh.socket",
+	} {
+		if !slices.Contains(strings.Split(unit, "\n"), want) {
+			t.Errorf("unit lacks %q:\n%s", want, unit)
+		}
+	}
+	if !strings.Contains(seal, "\nsystemctl enable province-ssh-hostkeys.service\n") {
+		t.Error("seal does not enable the unit")
 	}
 }

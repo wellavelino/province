@@ -100,7 +100,8 @@ func (s Spec) Phases() ([]Phase, error) {
 }
 
 // sealPayload is the script's seal phase: clones get their own machine-id,
-// SSH host keys and Tailscale node, and the image no stale apt lists.
+// SSH host keys (made at first boot, before ssh starts, by a oneshot unit)
+// and Tailscale node, and the image no stale apt lists.
 const sealPayload = `# province bake: seal
 set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -117,6 +118,21 @@ rm -rf ` + hookdir + `
 apt-get clean
 rm -rf /var/lib/apt/lists/*
 rm -f /etc/ssh/ssh_host_*
+cat >/etc/systemd/system/province-ssh-hostkeys.service <<'UNIT'
+[Unit]
+Description=Generate this machine's SSH host keys before ssh starts
+ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
+Before=ssh.service sshd@.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/ssh-keygen -A
+
+[Install]
+WantedBy=ssh.service ssh.socket
+UNIT
+systemctl enable province-ssh-hostkeys.service
 : >/etc/machine-id
 rm -f /var/lib/dbus/machine-id
 journalctl --rotate >/dev/null 2>&1 || true
