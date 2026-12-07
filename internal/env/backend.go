@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
@@ -442,6 +444,72 @@ func (b incusBackend) prepare(ctx context.Context, md *Metadata) error {
 		return err
 	}
 	return b.m.waitAgent(ctx, g, md, b.h)
+}
+
+// cpuChecker is a backend that checks, after the bootstrap, that the
+// guest has the CPUs the env asked for.
+type cpuChecker interface {
+	checkCPUs(ctx context.Context, g guest, md *Metadata) error
+}
+
+// cpuOnlineTimeout bounds the wait for a VM's late vCPUs.
+const cpuOnlineTimeout = 30 * time.Second
+
+// checkCPUs waits until a VM with more than one vCPU has them all online.
+// A baked image (internal/bake) boots on CPU 0 alone, which is much
+// faster on a nested-KVM host, and brings the others online once the
+// incus agent is up; this catches an image where that never happens.
+// The bootstrap runs first, so the vCPUs are normally online already.
+func (b incusBackend) checkCPUs(ctx context.Context, g guest, md *Metadata) error {
+	if !md.vm() || md.CPU <= 1 {
+		return nil
+	}
+	deadline := b.m.Now().Add(cpuOnlineTimeout)
+	n := -1 // the last count, none yet
+	// Each nproc may run only for the time left, so an agent that stalls
+	// after the bootstrap cannot hang the create (as in waitAgent).
+	timedOut := func(err error) error {
+		have := "an unknown number"
+		if n >= 0 {
+			have = strconv.Itoa(n)
+		}
+		msg := fmt.Sprintf("VM %s has %s of its %d vCPUs online after %s (see `incus exec %s:%s -- cat /sys/devices/system/cpu/online`)", md.Name, have, md.CPU, cpuOnlineTimeout, b.h.Remote, md.Name)
+		if err != nil {
+			msg += fmt.Sprintf("; nproc: %v", err)
+		}
+		return errors.New(msg)
+	}
+	for {
+		left := deadline.Sub(b.m.Now())
+		if left <= 0 {
+			return timedOut(nil)
+		}
+		execCtx, cancel := context.WithTimeout(ctx, left)
+		var out strings.Builder
+		err := g.Exec(execCtx, nil, &out, "nproc")
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !b.m.Now().Before(deadline) || errors.Is(err, context.DeadlineExceeded) {
+				return timedOut(err)
+			}
+			return fmt.Errorf("count the online vCPUs of VM %s: %w", md.Name, err)
+		}
+		if n, err = strconv.Atoi(strings.TrimSpace(out.String())); err != nil {
+			return fmt.Errorf("count the online vCPUs of VM %s: nproc printed %q", md.Name, out.String())
+		}
+		if n >= md.CPU {
+			return nil
+		}
+		if !b.m.Now().Before(deadline) {
+			return timedOut(nil)
+		}
+		if err := b.m.sleep(ctx, min(agentPoll, deadline.Sub(b.m.Now()))); err != nil {
+			return err
+		}
+	}
 }
 
 func (b incusBackend) guest(md *Metadata) (guest, error) {

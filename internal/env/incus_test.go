@@ -21,7 +21,7 @@ func withIncus(t *testing.T, r *rig) *incustest.Fake {
 	r.m.Cfg.Hosts = append(r.m.Cfg.Hosts, config.Host{Name: "box", Backend: config.BackendIncus, Remote: "box",
 		Image: config.DefaultIncusImage, StoragePool: "default"})
 	f := &incustest.Fake{Name: "box", Journal: r.j, Pools: []string{"default"}, Networks: []string{"incusbr0"},
-		ExecOut: "apt noise\nPROVINCE_TS_IP=100.64.0.9\n"}
+		ExecOut: "apt noise\nPROVINCE_TS_IP=100.64.0.9\n", ExecOuts: map[string]string{"nproc": "2\n"}}
 	r.m.Incus = func(h config.Host) incus.Client {
 		if h.Name != "box" {
 			t.Errorf("incus client asked for %s", h.Name)

@@ -25,7 +25,8 @@ func incusWorld(t *testing.T) (*world, Deps, *incustest.Fake) {
 	if err := os.WriteFile(w.cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	box := &incustest.Fake{Name: "box", Journal: w.j, Pools: []string{"default"}, ExecOut: "PROVINCE_TS_IP=100.64.0.9\n"}
+	box := &incustest.Fake{Name: "box", Journal: w.j, Pools: []string{"default"}, ExecOut: "PROVINCE_TS_IP=100.64.0.9\n",
+		ExecOuts: map[string]string{"nproc": "2\n"}}
 	w.tofu.Outputs = map[string]json.RawMessage{"name": json.RawMessage(`"api"`)}
 	d := w.deps()
 	d.NewIncus = func(h config.Host, log io.Writer) incus.Client {

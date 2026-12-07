@@ -25,7 +25,10 @@
 #      real recipe script, for the site's user, created bare (no SSH key,
 #      no sudo; bootstrap adds those at create);
 #   3. script (--script): your hook, as root;
-#   4. seal: no SSH host keys (a oneshot unit makes each guest its own at
+#   4. boot-cpus: the image boots on CPU 0 alone and brings the other
+#      vCPUs online once the incus agent is up (a VM with more vCPUs
+#      boots much slower on a nested-KVM host);
+#   5. seal: no SSH host keys (a oneshot unit makes each guest its own at
 #      first boot, before ssh starts), empty machine-id, no Tailscale
 #      state, no apt lists.
 # It then publishes the builder as --alias (replacing an image with that
@@ -75,6 +78,7 @@ recipe="" config="" script="" inputs=()
 here=$(cd "$(dirname "$0")" && pwd)
 src="$here/../internal/bootstrap/bootstrap.sh"
 recipe_src="$here/../internal/bootstrap/recipe.sh"
+boot_cpus_src="$here/../internal/bake/boot-cpus.sh"
 province=${PROVINCE:-province}
 hookdir=/run/province-bake
 
@@ -116,6 +120,7 @@ done
 mainline='main "$@" </dev/null'
 boot=$(cat "$src") || die "$src is missing"
 [ "${boot##*$'\n'}" = "$mainline" ] || die "$src no longer ends with its main line"
+[ -f "$boot_cpus_src" ] || die "$boot_cpus_src is missing"
 vars=""
 if [ -n "$recipe" ]; then
   [ -f "$recipe_src" ] || die "$recipe_src is missing"
@@ -196,6 +201,12 @@ script_payload() {
   echo "bash -euo pipefail ./script </dev/null"
 }
 
+# boot_cpus_payload: the image boots on CPU 0 alone and brings its other
+# vCPUs online once the incus agent is up (see the file).
+boot_cpus_payload() {
+  cat "$boot_cpus_src"
+}
+
 seal_payload() {
   echo "# province bake: seal"
   echo "set -euo pipefail"
@@ -252,6 +263,7 @@ if [ "$print" = 1 ]; then
     echo "# copied to $hookdir: ${names[*]}"
     script_payload
   fi
+  boot_cpus_payload
   seal_payload
   exit 0
 fi
@@ -298,6 +310,8 @@ if [ -n "$script" ]; then
   echo "incus-bake-image: script $script" >&2
   script_payload | run_in
 fi
+echo "incus-bake-image: boot-cpus" >&2
+boot_cpus_payload | run_in
 echo "incus-bake-image: seal" >&2
 seal_payload | run_in
 incus stop "$remote:$builder" ${p[@]+"${p[@]}"}

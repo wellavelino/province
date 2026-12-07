@@ -101,12 +101,12 @@ func TestAutoBakeFirstCreateBakesThenReuses(t *testing.T) {
 	}
 	// The builder never sees the auth key: only the env's bootstrap does.
 	in := box.ExecStdins()
-	for _, s := range in[:3] {
+	for _, s := range in[:4] {
 		if !strings.HasPrefix(s, "# province bake: ") || strings.Contains(s, authKey) {
 			t.Fatalf("a bake phase is not one or carries the auth key: %.40q", s)
 		}
 	}
-	if !strings.Contains(in[3], "TS_AUTHKEY="+authKey) {
+	if !strings.Contains(in[4], "TS_AUTHKEY="+authKey) {
 		t.Fatal("the env's bootstrap lost its key")
 	}
 
