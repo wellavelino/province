@@ -2,6 +2,7 @@ package incus
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -82,18 +83,38 @@ func TestQueryBadJSON(t *testing.T) {
 func TestServerAndNetwork(t *testing.T) {
 	f := &runtest.Fake{T: t}
 	f.On([]string{"incus", "query", "box:/1.0?project=dev&recursion=1"},
-		runtest.Response{Stdout: `{"api_extensions":["network_acl","network_bridge_acl_devices"],"environment":{"firewall":"nftables","server_version":"6.0.7"}}`})
+		runtest.Response{Stdout: `{"api_extensions":["network_acl","network_bridge_acl_devices"],"environment":{"driver":"lxc | qemu","firewall":"nftables","server_version":"6.0.7"}}`})
 	f.On([]string{"incus", "query", "box:/1.0/networks/incusbr0?project=dev&recursion=1"},
 		runtest.Response{Stdout: `{"name":"incusbr0","type":"bridge","managed":true,"config":{"ipv4.address":"10.0.100.1/24","ipv6.address":"none"}}`})
 	c := &CLI{Runner: f, Remote: "box", Project: "dev"}
 	ctx := context.Background()
 	s, err := c.Server(ctx)
-	if err != nil || s.Firewall != "nftables" || !slices.Contains(s.Extensions, ExtBridgeACLDevices) || s.Version != "6.0.7" {
+	if err != nil || s.Firewall != "nftables" || !slices.Contains(s.Extensions, ExtBridgeACLDevices) || s.Version != "6.0.7" || s.Driver != "lxc | qemu" || !s.VMs() {
 		t.Fatalf("server = %+v, %v", s, err)
 	}
 	n, err := c.Network(ctx, "incusbr0")
 	if err != nil || n.Type != "bridge" || !n.Managed || n.Config["ipv4.address"] != "10.0.100.1/24" {
 		t.Fatalf("network = %+v, %v", n, err)
+	}
+}
+
+// A server runs VMs only when its instance drivers include qemu: Incus
+// looks for QEMU (and /dev/kvm) when its daemon starts.
+func TestServerVMs(t *testing.T) {
+	for d, want := range map[string]bool{"lxc | qemu": true, "qemu": true, "lxc": false, "": false} {
+		if got := (Server{Driver: d}).VMs(); got != want {
+			t.Errorf("VMs() with driver %q = %v, want %v", d, got, want)
+		}
+	}
+}
+
+// Server decodes itself from a /1.0 document, so province init can read
+// the one it already fetched.
+func TestServerUnmarshalJSON(t *testing.T) {
+	var s Server
+	err := json.Unmarshal([]byte(`{"api_extensions":["a","b"],"environment":{"driver":"lxc","firewall":"xtables","server_version":"6.0.0"}}`), &s)
+	if err != nil || !slices.Equal(s.Extensions, []string{"a", "b"}) || s.Driver != "lxc" || s.Firewall != "xtables" || s.Version != "6.0.0" {
+		t.Fatalf("server = %+v, %v", s, err)
 	}
 }
 

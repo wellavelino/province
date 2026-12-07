@@ -223,7 +223,7 @@ const (
 // Load reads, defaults and validates the site file at path.
 func Load(path string) (*Config, error) {
 	if path == "" {
-		return nil, errors.New("no site config: pass --config or set PROVINCE_CONFIG")
+		return nil, errors.New("no site config: pass --config, set PROVINCE_CONFIG, or run `province init`, which writes ~/.config/province/province.yaml, the file read by default")
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {

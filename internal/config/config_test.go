@@ -115,8 +115,16 @@ func TestLoadRejects(t *testing.T) {
 			t.Errorf("%s: err = %v, want mention of %q", name, err, c.want)
 		}
 	}
-	if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "PROVINCE_CONFIG") {
+	if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "PROVINCE_CONFIG") || !strings.Contains(err.Error(), "province init") {
 		t.Errorf("empty path: %v", err)
+	}
+}
+
+func TestValidTag(t *testing.T) {
+	for tag, want := range map[string]bool{"tag:dev": true, "tag:ci-1": true, "dev": false, "tag:": false, "tag:a,tag:b": false, "": false} {
+		if got := ValidTag(tag); got != want {
+			t.Errorf("ValidTag(%q) = %v, want %v", tag, got, want)
+		}
 	}
 }
 

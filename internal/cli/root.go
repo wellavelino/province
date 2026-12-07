@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -77,6 +78,14 @@ func (a *app) rootCmd() *cobra.Command {
 			if a.configPath == "" {
 				a.configPath = a.deps.Getenv("PROVINCE_CONFIG")
 			}
+			// The file province init writes, when nothing names another.
+			if a.configPath == "" {
+				if p := a.defaultConfigPath(); p != "" {
+					if _, err := os.Stat(p); err == nil {
+						a.configPath = p
+					}
+				}
+			}
 			return nil
 		},
 	}
@@ -84,11 +93,25 @@ func (a *app) rootCmd() *cobra.Command {
 	root.SetErr(a.stderr)
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.PersistentFlags().BoolVar(&a.json, "json", a.json, "print exactly one JSON document on stdout")
-	root.PersistentFlags().StringVar(&a.configPath, "config", "", "site config file (default $PROVINCE_CONFIG)")
+	root.PersistentFlags().StringVar(&a.configPath, "config", "", "site config file (default $PROVINCE_CONFIG, else $XDG_CONFIG_HOME/province/province.yaml or ~/.config/province/province.yaml if it exists)")
 	root.PersistentFlags().BoolVarP(&a.verbose, "verbose", "v", false, "stream tofu's and the guests' output to stderr (default: one line per tofu command, its output only on failure)")
 
 	root.AddCommand(a.envCmd(), a.guestCmd(), a.recipeCmd(), a.imageCmd(), a.initCmd())
 	return root
+}
+
+// defaultConfigPath is $XDG_CONFIG_HOME/province/province.yaml, else
+// $HOME/.config/province/province.yaml; "" when neither variable is set.
+func (a *app) defaultConfigPath() string {
+	dir := a.deps.Getenv("XDG_CONFIG_HOME")
+	if dir == "" {
+		home := a.deps.Getenv("HOME")
+		if home == "" {
+			return ""
+		}
+		dir = filepath.Join(home, ".config")
+	}
+	return filepath.Join(dir, "province", "province.yaml")
 }
 
 // action wraps a command body: it marks the invocation as started so that

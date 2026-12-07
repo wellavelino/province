@@ -98,7 +98,7 @@ func TestIncusCreateVMWaitsForTheAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := r.dir("api")
-	want := []string{"box HasStoragePool default", "tofu Init " + dir, "tofu Apply " + dir,
+	want := []string{"box HasStoragePool default", "box Server", "tofu Init " + dir, "tofu Apply " + dir,
 		"box Exec api true", "box Exec api true", "box Exec api true",
 		"box Exec api bash -s", "box Exec api nproc"}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
@@ -120,6 +120,47 @@ func TestIncusCreateVMWaitsForTheAgent(t *testing.T) {
 	}
 	if stdin := box.ExecStdins(); len(stdin) != 1 || !strings.Contains(stdin[0], "P_DOCKER=1") {
 		t.Fatalf("bootstrap payload = %q", stdin)
+	}
+}
+
+// A server without QEMU refuses VMs only at tofu apply, after the plan
+// passed; so the plan checks the server's drivers, and says that Incus
+// must be restarted after QEMU is installed.
+func TestIncusVMPreflightNeedsQEMU(t *testing.T) {
+	for _, apply := range []bool{false, true} {
+		r := newRig(t)
+		box := withIncus(t, r)
+		box.ServerInfo.Driver = "lxc"
+		_, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Kind: KindVM, Apply: apply})
+		if errs.KindOf(err) != errs.Preflight {
+			t.Fatalf("apply=%v: err = %v (%v), want preflight", apply, err, errs.KindOf(err))
+		}
+		for _, s := range []string{"qemu-system", "systemctl restart incus", "/dev/kvm", `"lxc"`} {
+			if !strings.Contains(err.Error(), s) {
+				t.Errorf("apply=%v: error lacks %q: %v", apply, s, err)
+			}
+		}
+		for _, e := range r.j.Entries() {
+			if strings.HasPrefix(e, "tofu") {
+				t.Fatalf("apply=%v: tofu ran: %v", apply, r.j.Entries())
+			}
+		}
+		if _, err := os.Stat(r.dir("api")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("apply=%v: the env dir was left behind: %v", apply, err)
+		}
+	}
+}
+
+// A container's plan does not ask the server about itself.
+func TestIncusContainerPlanDoesNotAskForTheServer(t *testing.T) {
+	r := newRig(t)
+	box := withIncus(t, r)
+	box.ServerInfo.Driver = "lxc"
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box"}); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(r.j.Entries(), "box Server") {
+		t.Fatalf("calls = %v", r.j.Entries())
 	}
 }
 

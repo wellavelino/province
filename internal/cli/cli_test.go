@@ -355,6 +355,79 @@ func TestConfigFlagWinsOverEnv(t *testing.T) {
 	}
 }
 
+// copyConfig copies the world's config to dir/province/province.yaml.
+func copyConfig(t *testing.T, w *world, dir string) {
+	t.Helper()
+	b, err := os.ReadFile(w.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "province"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "province", "province.yaml"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The file province init writes is read when neither --config nor
+// PROVINCE_CONFIG names one.
+func TestDefaultConfigPathIsReadWhenItExists(t *testing.T) {
+	w := newWorld(t)
+	delete(w.env, "PROVINCE_CONFIG")
+	home := t.TempDir()
+	w.env["HOME"] = home
+	if o := w.run("--json", "env", "list"); o.code != 2 || !strings.Contains(o.stdout, "PROVINCE_CONFIG") || !strings.Contains(o.stdout, "province init") {
+		t.Fatalf("no default file: %+v", o)
+	}
+	copyConfig(t, w, filepath.Join(home, ".config"))
+	if o := w.run("--json", "env", "list"); o.code != 0 {
+		t.Fatalf("~/.config/province/province.yaml not read: %+v", o)
+	}
+	xdg := t.TempDir()
+	w.env["XDG_CONFIG_HOME"] = xdg
+	if o := w.run("--json", "env", "list"); o.code != 2 {
+		t.Fatalf("XDG_CONFIG_HOME ignored: %+v", o)
+	}
+	copyConfig(t, w, xdg)
+	if o := w.run("--json", "env", "list"); o.code != 0 {
+		t.Fatalf("$XDG_CONFIG_HOME/province/province.yaml not read: %+v", o)
+	}
+}
+
+// --config and PROVINCE_CONFIG win over the default file; a
+// PROVINCE_CONFIG that names a missing file does not fall back to it.
+func TestFlagAndEnvWinOverTheDefaultConfigPath(t *testing.T) {
+	w := newWorld(t)
+	good := w.cfgPath
+	home := t.TempDir()
+	w.env["HOME"] = home
+	dir := filepath.Join(home, ".config", "province")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "province.yaml"), []byte("bogus: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if o := w.run("--json", "env", "list"); o.code != 0 {
+		t.Fatalf("PROVINCE_CONFIG not used: %+v", o)
+	}
+	w.env["PROVINCE_CONFIG"] = filepath.Join(t.TempDir(), "missing.yaml")
+	if o := w.run("--json", "env", "list"); o.code != 2 || !strings.Contains(o.stdout, "missing.yaml") {
+		t.Fatalf("fell back from PROVINCE_CONFIG: %+v", o)
+	}
+	if o := w.run("--json", "--config", good, "env", "list"); o.code != 0 {
+		t.Fatalf("flag not used: %+v", o)
+	}
+}
+
+func TestHelpNamesTheDefaultConfigPath(t *testing.T) {
+	o := runCLI(t, Deps{Getenv: noEnv}, "--help")
+	if !strings.Contains(o.stdout, "province/province.yaml") {
+		t.Fatalf("help:\n%s", o.stdout)
+	}
+}
+
 func TestMissingTokenAndTofuAreExit2(t *testing.T) {
 	w := newWorld(t)
 	delete(w.env, "PROXMOX_VE_API_TOKEN")

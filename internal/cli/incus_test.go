@@ -26,7 +26,7 @@ func incusWorld(t *testing.T) (*world, Deps, *incustest.Fake) {
 		t.Fatal(err)
 	}
 	box := &incustest.Fake{Name: "box", Journal: w.j, Pools: []string{"default"}, ExecOut: "PROVINCE_TS_IP=100.64.0.9\n",
-		ExecOuts: map[string]string{"nproc": "2\n"}}
+		ExecOuts: map[string]string{"nproc": "2\n"}, ServerInfo: incus.Server{Driver: "lxc | qemu"}}
 	w.tofu.Outputs = map[string]json.RawMessage{"name": json.RawMessage(`"api"`)}
 	d := w.deps()
 	d.NewIncus = func(h config.Host, log io.Writer) incus.Client {
@@ -143,7 +143,7 @@ func TestUntrustedHostCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	box.Networks = []string{"incusbr0"}
-	box.ServerInfo = incus.Server{Extensions: []string{"network_acl", incus.ExtBridgeACLDevices}, Firewall: "nftables"}
+	box.ServerInfo.Extensions, box.ServerInfo.Firewall = []string{"network_acl", incus.ExtBridgeACLDevices}, "nftables"
 	box.NetworkInfo = map[string]incus.Network{"incusbr0": {Name: "incusbr0", Type: "bridge", Managed: true,
 		Config: map[string]string{"ipv4.address": "10.0.100.1/24"}}}
 

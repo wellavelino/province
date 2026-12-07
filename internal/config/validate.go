@@ -208,6 +208,9 @@ var authKeyEnvRE = regexp.MustCompile(`^TS_AUTHKEY(_[A-Z0-9_]*[A-Z0-9][A-Z0-9_]*
 // tagRE is one tailnet tag; a comma list would advertise several.
 var tagRE = regexp.MustCompile(`^tag:[A-Za-z0-9][A-Za-z0-9-]*$`)
 
+// ValidTag reports whether tag is one tailnet tag, tag:<name>.
+func ValidTag(tag string) bool { return tagRE.MatchString(tag) }
+
 // validateUntrusted checks what holds across hosts for untrusted ones:
 // their tag, max_ttl, and that their envs can be VMs.
 func (c *Config) validateUntrusted(add func(string, ...any)) {
