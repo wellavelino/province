@@ -60,13 +60,14 @@ func TestCreateShowsStepsWithoutVerbose(t *testing.T) {
 func TestStepLines(t *testing.T) {
 	var b strings.Builder
 	s := &stepLines{w: &b}
-	for _, p := range []string{"x\nprovince-boot", "strap: a\r\n", strings.Repeat("y", 5000), "province-recipe: lost\n", "province-recipe: b\n"} {
+	for _, p := range []string{"x\nprovince-boot", "strap: a\r\n", strings.Repeat("y", 5000), "province-recipe: lost\n", "province-recipe: b\n", "100%\rprovince-recipe: c\n"} {
 		if n, err := s.Write([]byte(p)); n != len(p) || err != nil {
 			t.Fatalf("write %q: %d %v", p, n, err)
 		}
 	}
-	// A line longer than the buffer is dropped, whatever it starts with.
-	if got := b.String(); got != "province-bootstrap: a\nprovince-recipe: b\n" {
+	// A line longer than the buffer is dropped, whatever it starts with; a
+	// line redrawn with carriage returns counts from the last one.
+	if got := b.String(); got != "province-bootstrap: a\nprovince-recipe: b\nprovince-recipe: c\n" {
 		t.Fatalf("got %q", got)
 	}
 }

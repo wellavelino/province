@@ -39,7 +39,9 @@ func (s *stepLines) Write(p []byte) (int, error) {
 		}
 		s.hold(rest[:i])
 		if !s.skip {
+			// A line redrawn with carriage returns counts from the last one.
 			line := strings.TrimRight(string(s.buf), "\r")
+			line = line[strings.LastIndexByte(line, '\r')+1:]
 			for _, pre := range stepPrefixes {
 				if strings.HasPrefix(line, pre) {
 					io.WriteString(s.w, escapeControl(line)+"\n")

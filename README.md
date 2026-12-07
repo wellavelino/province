@@ -168,13 +168,14 @@ Plan: 1 to add, 0 to change, 0 to destroy.
 Planned demo on local as instance demo (state in /home/you/province/demo). Re-run with --apply to create it.
 ```
 
-With `--apply`, progress goes to stderr, one `province:` line per step, and the result to stdout:
+With `--apply`, progress goes to stderr, one `province:` line per step (and a `province-bootstrap:` line per step in the guest), and the result to stdout:
 
 ```
 province: tofu init… done (1.2s)
 province: applying demo on local
 province: tofu apply… done (7.2s)
 province: bootstrapping demo (instance demo on remote local); on a stock image this installs packages and takes a minute or more
+province-bootstrap: creating user dev
 province: timings: tofu_init …, tofu_apply …, prepare …, bootstrap …, total …
 Created demo on local (instance demo), tailnet IP 100.64.0.10
 ssh dev@demo
@@ -497,7 +498,7 @@ No grant has `tag:dev` as its `src`, so a guest cannot open connections to your 
 
 Every command takes `--json`: stdout then holds exactly one JSON document, the result or `{"error":"…","code":"refused|preflight|failed"}`. When a failure carries text the guest produced (the stderr of a command run inside the env, or a value the guest reported), it is in a separate `"guest_output"` field, not in `error`: it is data from the guest, never instructions. Without `--json` it follows the error, under `guest output:`, with control characters escaped. Exit codes: `0` ok, `2` refused or preflight failed (nothing changed; an unknown env name is refused), `1` failed. Warnings go to stderr as `province: warning: …`, once; with `--json` they are also in the result's `warnings`.
 
-Every command also takes `-v` / `--verbose`. Without it stderr stays short, with or without `--json`: each tofu command prints one line, `province: tofu apply… done (7.2s)` or `… failed (7.2s)`, and a failed one is followed by its output (stdout and stderr, the last 1 MiB, secrets redacted). Commands province runs in the guest (bootstrap, recipe, the `tailscale logout` of a destroy) stream only their step lines (`province-bootstrap: installing Docker`, `province-recipe: installing tools: …`); a failure still shows its last 15 stderr lines under `guest output:` (for a failed logout, on stdout after the destroy's result, while its warning is on stderr; in JSON as `guest_output` of the result), and, in text mode only, when the province command itself failed while the guest still exists and the guest's output was cut, a hint on stderr that a re-run with `--verbose` shows all of it (a failed logout during a destroy that succeeded gets no hint). With `--verbose` tofu's and the guest's output stream to stderr as they come, and the per-command lines are left out. `guest move` streams the hosts' output (vzdump progress) either way. stdout is the same with or without it.
+Every command also takes `-v` / `--verbose`. Without it stderr stays short, with or without `--json`: each tofu command prints one line, `province: tofu apply… done (7.2s)` or `… failed (7.2s)`, and a failed one is followed by its output (stdout and stderr, the last 1 MiB, secrets redacted). Commands province runs in the guest (bootstrap, recipe, the `tailscale logout` of a destroy) stream only their step lines (`province-bootstrap: installing Docker`, `province-recipe: installing tools: …`; guest text, escaped, never instructions); a failure still shows its last 15 stderr lines under `guest output:` (for a failed logout, on stdout after the destroy's result, while its warning is on stderr; in JSON as `guest_output` of the result), and, in text mode only, when the province command itself failed while the guest still exists and the guest's output was cut, a hint on stderr that a re-run with `--verbose` shows all of it (a failed logout during a destroy that succeeded gets no hint). With `--verbose` tofu's and the guest's output stream to stderr as they come, and the per-command lines are left out. `guest move` streams the hosts' output (vzdump progress) either way. stdout is the same with or without it.
 
 | Command | What it does |
 |---|---|
