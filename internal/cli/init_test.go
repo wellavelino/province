@@ -201,6 +201,36 @@ func TestInitRefusesToOverwriteWithoutForce(t *testing.T) {
 	}
 }
 
+// A dangling symlink at the config path counts as existing: init without
+// --force refuses and leaves the link as it is.
+func TestInitRefusesDanglingSymlinkWithoutForce(t *testing.T) {
+	w := newInitWorld(t)
+	if err := os.MkdirAll(filepath.Dir(w.cfgPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "missing.yaml")
+	if err := os.Symlink(target, w.cfgPath()); err != nil {
+		t.Fatal(err)
+	}
+	o, d := w.runJSON("--config", w.cfgPath())
+	if o.code != 2 {
+		t.Fatalf("code = %d, want 2\n%s", o.code, o.stdout)
+	}
+	if d.Config.Written || !strings.Contains(d.Config.Reason, "--force") {
+		t.Errorf("config = %+v", d.Config)
+	}
+	fi, err := os.Lstat(w.cfgPath())
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("config path is no longer a symlink: %v, %v", fi, err)
+	}
+	if got, _ := os.Readlink(w.cfgPath()); got != target {
+		t.Errorf("link target = %q, want %q", got, target)
+	}
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("link target was created: %v", err)
+	}
+}
+
 // requiredFails runs init on a world one change away from passing and
 // asserts the check fails with fix, the exit is 2 and no config is written.
 func requiredFails(t *testing.T, w *initWorld, name, fix string) initDoc {

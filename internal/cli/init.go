@@ -86,7 +86,9 @@ func (a *app) runInit(ctx context.Context, force bool) error {
 		}
 	}
 	var resErr error
-	switch _, statErr := os.Stat(path); {
+	// Lstat, not Stat: a dangling symlink at path counts as existing, so
+	// it is refused without --force instead of replaced by a regular file.
+	switch _, statErr := os.Lstat(path); {
 	case len(failed) > 0:
 		res.Config.Reason = "not written: fix the failed checks and run province init again"
 		resErr = errs.Preflightf("%d required check(s) failed: %s", len(failed), strings.Join(failed, ", "))
