@@ -87,7 +87,7 @@ func (a *app) rootCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&a.configPath, "config", "", "site config file (default $PROVINCE_CONFIG)")
 	root.PersistentFlags().BoolVarP(&a.verbose, "verbose", "v", false, "stream tofu's and the guests' output to stderr (default: one line per tofu command, its output only on failure)")
 
-	root.AddCommand(a.envCmd(), a.guestCmd(), a.recipeCmd())
+	root.AddCommand(a.envCmd(), a.guestCmd(), a.recipeCmd(), a.initCmd())
 	return root
 }
 

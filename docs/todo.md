@@ -38,6 +38,7 @@ Measure before changing anything: `timings_ms` from `env create --json`, at leas
 
 ### Later, if needed
 
+- [ ] `province init` for a remote Incus server or a Proxmox host (today: the local Incus only).
 - [ ] An allowlist of outbound hosts for isolated envs, instead of "everything but the LAN".
 
 ## Future option: a microVM backend
@@ -62,6 +63,10 @@ Each of these was considered and set aside. Reopen one only with a concrete need
 - **Backups of long-lived envs.** They stay with the platform (Proxmox backup jobs, `incus export`).
 
 ## Done
+
+### First run
+
+- [x] `province init`: checks tofu, the local Incus (daemon, access, pool, bridge), an SSH key and the Tailscale keys, each with its fix, and writes a starter site config for the local Incus. Proxmox and remote Incus hosts still start from the [Getting started](../README.md#getting-started) steps.
 
 ### Proof against real systems
 

@@ -31,6 +31,7 @@ type Deps struct {
 	NewHost    func(h config.Host, log io.Writer) hostops.Host
 	NewIncus   func(h config.Host, log io.Writer) incus.Client
 	NewTailnet func(apiKey, tailnet string) env.Tailnet
+	LookPath   func(string) (string, error) // province init's PATH checks
 }
 
 // DefaultDeps returns the real implementations. Secret variables (the
@@ -82,5 +83,6 @@ func DefaultDeps() Deps {
 		NewTailnet: func(apiKey, tailnet string) env.Tailnet {
 			return tailscale.New(apiKey, tailnet)
 		},
+		LookPath: exec.LookPath,
 	}
 }
