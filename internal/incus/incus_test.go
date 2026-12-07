@@ -82,18 +82,33 @@ func TestQueryBadJSON(t *testing.T) {
 func TestServerAndNetwork(t *testing.T) {
 	f := &runtest.Fake{T: t}
 	f.On([]string{"incus", "query", "box:/1.0?project=dev&recursion=1"},
-		runtest.Response{Stdout: `{"api_extensions":["network_acl","network_bridge_acl_devices"],"environment":{"firewall":"nftables"}}`})
+		runtest.Response{Stdout: `{"api_extensions":["network_acl","network_bridge_acl_devices"],"environment":{"firewall":"nftables","server_version":"6.0.7"}}`})
 	f.On([]string{"incus", "query", "box:/1.0/networks/incusbr0?project=dev&recursion=1"},
 		runtest.Response{Stdout: `{"name":"incusbr0","type":"bridge","managed":true,"config":{"ipv4.address":"10.0.100.1/24","ipv6.address":"none"}}`})
 	c := &CLI{Runner: f, Remote: "box", Project: "dev"}
 	ctx := context.Background()
 	s, err := c.Server(ctx)
-	if err != nil || s.Firewall != "nftables" || !slices.Contains(s.Extensions, ExtBridgeACLDevices) {
+	if err != nil || s.Firewall != "nftables" || !slices.Contains(s.Extensions, ExtBridgeACLDevices) || s.Version != "6.0.7" {
 		t.Fatalf("server = %+v, %v", s, err)
 	}
 	n, err := c.Network(ctx, "incusbr0")
 	if err != nil || n.Type != "bridge" || !n.Managed || n.Config["ipv4.address"] != "10.0.100.1/24" {
 		t.Fatalf("network = %+v, %v", n, err)
+	}
+}
+
+// Incus before 6.0.6 (LTS) and 6.22 loads a bridged NIC's ACLs from the
+// instance's project rather than the network's (lxc/incus#2918). Feature
+// releases 6.1 to 6.21 lack the fix, so "at least 6.0.6" is not enough.
+func TestNICACLsUseNetworkProject(t *testing.T) {
+	for v, want := range map[string]bool{
+		"6.0.4": false, "6.0.5": false, "6.1": false, "6.10": false, "6.21": false,
+		"": false, "garbage": false, "6": false, "6.x": false,
+		"6.0.6": true, "6.0.7": true, "6.22": true, "6.23": true, "7.0.2": true, "7.7": true,
+	} {
+		if got := (Server{Version: v}).NICACLsUseNetworkProject(); got != want {
+			t.Errorf("NICACLsUseNetworkProject(%q) = %v, want %v", v, got, want)
+		}
 	}
 }
 

@@ -103,7 +103,8 @@ Before tofu runs, `env create` checks, and refuses with exit 2 otherwise, that:
 
 - the host has `network` set (checked when the site config loads), and it is a managed `bridge` network, such as `incusbr0`, with an IPv4 or IPv6 address;
 - the server supports ACLs on bridge NICs (API extension `network_bridge_acl_devices`: Incus 6.0.4 or later in the 6.0 LTS series, 6.4 or later otherwise; Ubuntu 24.04's own `incus` package, 6.0.0, is too old, while the [Zabbly](https://github.com/zabbly/incus) packages are recent);
-- the server uses the `nftables` firewall driver, which ACLs on a bridge NIC need (`incus info` shows it under `firewall`). Incus picks `nftables` when the `nft` command is installed and the kernel supports it, unless legacy (non-nft) iptables rules are already in use.
+- the server uses the `nftables` firewall driver, which ACLs on a bridge NIC need (`incus info` shows it under `firewall`). Incus picks `nftables` when the `nft` command is installed and the kernel supports it, unless legacy (non-nft) iptables rules are already in use;
+- a host with a `project` other than `default` is on Incus 6.0.6 or later in the 6.0 LTS series, 6.22 or later otherwise. Older servers look the NIC's ACL up in the instance's project instead of the network's ([lxc/incus#2918](https://github.com/lxc/incus/issues/2918)), so the env would fail to start with "Network ACL not found". Upgrade Incus or remove `project:` from the host. The project must keep `features.networks` off (the default): a bridge such as `incusbr0` cannot live in another project, and network ACLs then go in `default`.
 
 Limits:
 
@@ -116,6 +117,7 @@ Limits:
 - Other `100.64.0.0/10` (carrier-grade NAT) destinations are closed too, such as a provider's internal services in that range.
 - Tailscale cannot connect directly to peers on the LAN (it falls back to their public endpoints or a DERP relay), so a laptop on the same LAN reaches the env a little more slowly.
 - If the network is changed later (a new `ipv4.address`), the ACL still allows DNS and DHCP to the old address: destroy the env and create it again so the ACL follows.
+- An env whose create failed with "Network ACL not found" (a project on an Incus older than the version above, with a province that did not check it) is removed with `env destroy <name> --yes`; then upgrade Incus or remove `project:` and create it again.
 
 ## Untrusted hosts
 
@@ -153,7 +155,7 @@ recipes:
     packages: [rsync, git]      # rsync copies code in; add the tools your tasks need
 ```
 
-With one host, `env create` needs no `--host`. To cap how many VMs agents can run, set a `project` with `limits.instances`, `limits.cpu` and `limits.memory`. A restricted project then also needs the setting described in [Free page reporting](#free-page-reporting) for `free_page_reporting`.
+With one host, `env create` needs no `--host`. To cap how many VMs agents can run, set a `project` with `limits.instances`, `limits.cpu` and `limits.memory`; an isolated host with a project needs Incus 6.0.6 or later (see [Isolated envs](#isolated-envs)). A restricted project then also needs the setting described in [Free page reporting](#free-page-reporting) for `free_page_reporting`.
 
 Tailnet policy: `tag:agent` gets no grants as a source and no `funnel` nodeAttr, so a VM cannot reach anything on the tailnet or publish itself (see [Untrusted hosts](../README.md#untrusted-hosts) for the snippet). The host itself is a tailnet node with its own tag, here `tag:agent-host`. It needs a grant and an `accept` SSH rule into `tag:agent`, because an unattended agent cannot answer a `check` prompt:
 

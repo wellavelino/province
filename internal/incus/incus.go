@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/wellavelino/province/internal/run"
@@ -57,6 +58,7 @@ type Client interface {
 type Server struct {
 	Extensions []string
 	Firewall   string // the firewall driver: nftables or xtables
+	Version    string // server_version: 6.0.7 on the LTS, 6.22 or 7.7 on feature releases
 }
 
 // Network is one network as the server reports it.
@@ -70,6 +72,35 @@ type Network struct {
 // ExtBridgeACLDevices is the API extension for network ACLs on the NICs of
 // a bridge network (Incus 6.0.4 and 6.4 onward).
 const ExtBridgeACLDevices = "network_bridge_acl_devices"
+
+// NICACLsUseNetworkProject reports whether the server loads a bridged
+// NIC's network ACLs from the network's project. Before Incus 6.0.6 (LTS)
+// and 6.22 it used the instance's project, so an instance in a project
+// without features.networks failed to start with "Network ACL not found"
+// (lxc/incus#2918). Feature releases 6.1 to 6.21 lack the fix. An
+// unparseable version counts as lacking it.
+func (s Server) NICACLsUseNetworkProject() bool {
+	parts := strings.Split(s.Version, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	nums := make([]int, len(parts))
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return false
+		}
+		nums[i] = n
+	}
+	switch {
+	case nums[0] != 6:
+		return nums[0] > 6
+	case nums[1] == 0: // the 6.0 LTS
+		return len(nums) > 2 && nums[2] >= 6
+	default:
+		return nums[1] >= 22
+	}
+}
 
 // CLI implements Client with the incus binary.
 type CLI struct {
@@ -181,12 +212,13 @@ func (c *CLI) Server(ctx context.Context) (Server, error) {
 		Extensions  []string `json:"api_extensions"`
 		Environment struct {
 			Firewall string `json:"firewall"`
+			Version  string `json:"server_version"`
 		} `json:"environment"`
 	}
 	if err := c.query(ctx, "/1.0", &raw); err != nil {
 		return Server{}, err
 	}
-	return Server{Extensions: raw.Extensions, Firewall: raw.Environment.Firewall}, nil
+	return Server{Extensions: raw.Extensions, Firewall: raw.Environment.Firewall, Version: raw.Environment.Version}, nil
 }
 
 // Network implements Client.
