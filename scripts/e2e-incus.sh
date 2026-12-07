@@ -68,6 +68,10 @@ cleanup() {
       echo "cleanup: $p still exists in project $proj, deleting it with incus" >&2
       incus delete --force --project "$proj" "local:$p"
     fi
+    # The loop above could not delete P's ACL while P still used it.
+    if incus network acl show "local:province-$p" >/dev/null 2>&1; then
+      incus network acl delete "local:province-$p"
+    fi
     incus project delete "local:$proj" </dev/null
   fi
   rm -rf "$work"
@@ -99,7 +103,7 @@ exists() { incus info "local:$1" >/dev/null 2>&1; }
 # probe ENV URL [PROJECT]: exit code of curl in ENV (0 means reached).
 probe() {
   local rc=0
-  timeout 30 incus exec --project "${3:-default}" "local:$1" -- curl -sS --connect-timeout 5 --max-time 10 -o /dev/null "$2" || rc=$?
+  timeout 30 incus exec ${3:+--project "$3"} "local:$1" -- curl -sS --connect-timeout 5 --max-time 10 -o /dev/null "$2" || rc=$?
   echo "$rc"
 }
 

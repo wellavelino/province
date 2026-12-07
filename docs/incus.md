@@ -155,7 +155,7 @@ recipes:
     packages: [rsync, git]      # rsync copies code in; add the tools your tasks need
 ```
 
-With one host, `env create` needs no `--host`. To cap how many VMs agents can run, set a `project` with `limits.instances`, `limits.cpu` and `limits.memory`; an isolated host with a project needs Incus 6.0.6 or later (see [Isolated envs](#isolated-envs)). A restricted project then also needs the setting described in [Free page reporting](#free-page-reporting) for `free_page_reporting`.
+With one host, `env create` needs no `--host`. To cap how many VMs agents can run, set a `project` with `limits.instances`, `limits.cpu` and `limits.memory`; an isolated host with a project needs Incus 6.0.6 or later, 6.22 or later outside the 6.0 LTS (see [Isolated envs](#isolated-envs)). A restricted project then also needs the setting described in [Free page reporting](#free-page-reporting) for `free_page_reporting`.
 
 Tailnet policy: `tag:agent` gets no grants as a source and no `funnel` nodeAttr, so a VM cannot reach anything on the tailnet or publish itself (see [Untrusted hosts](../README.md#untrusted-hosts) for the snippet). The host itself is a tailnet node with its own tag, here `tag:agent-host`. It needs a grant and an `accept` SSH rule into `tag:agent`, because an unattended agent cannot answer a `check` prompt:
 
