@@ -85,7 +85,7 @@ With `--docker`, the bootstrap ends by running one container: Docker's own `dock
 In a container env, Ubuntu 24.04's own `incus` package, 6.0.0, fails this check. Its AppArmor profile for nested containers stops runc with `open sysctl net.ipv4.ip_unprivileged_port_start file: reopen fd 8: permission denied` ([lxc/incus#2623](https://github.com/lxc/incus/issues/2623)). Incus 6.0.6 or later in the 6.0 LTS series, and 6.19 or later otherwise, have the fix, and so do some distribution builds of older versions (Debian 13's 6.0.4, for one). The [Zabbly](https://github.com/zabbly/incus) packages are recent. To recover:
 
 1. Upgrade Incus on the host.
-2. Restart the env's container, so it gets the new profile: `incus restart <remote>:<name>`.
+2. Stop and start the env's container, so it gets the new profile: `incus stop <remote>:<name>`, then `incus start <remote>:<name>`.
 3. Re-run `province env create <name> --apply`.
 
 ## VMs
