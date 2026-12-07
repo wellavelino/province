@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -82,6 +84,14 @@ func New(r run.Runner, lookPath func(string) (string, error), baseEnv []string, 
 	}
 	var env []string
 	cache := o.PluginCacheDir
+	if cache != "" {
+		// tofu runs in the env's directory: a relative path would move.
+		abs, err := filepath.Abs(cache)
+		if err != nil {
+			return nil, fmt.Errorf("tofu plugin cache: %w", err)
+		}
+		cache = abs
+	}
 	for _, kv := range baseEnv {
 		k, _, _ := strings.Cut(kv, "=")
 		if k == "TF_PLUGIN_CACHE_DIR" {
@@ -178,11 +188,18 @@ func (e *Exec) run(ctx context.Context, dir string, args ...string) error {
 }
 
 // Init implements Tofu. The plugin cache dir must exist before tofu
-// uses it, so Init creates province's.
+// uses it, so Init creates province's, with a .gitignore of everything:
+// a state dir may be a git repo, and the cache holds provider binaries.
 func (e *Exec) Init(ctx context.Context, dir string) error {
 	if e.cache != "" {
 		if err := os.MkdirAll(e.cache, 0o755); err != nil {
 			return fmt.Errorf("tofu plugin cache: %w", err)
+		}
+		ignore := filepath.Join(e.cache, ".gitignore")
+		if _, err := os.Lstat(ignore); errors.Is(err, fs.ErrNotExist) {
+			if err := os.WriteFile(ignore, []byte("*\n"), 0o644); err != nil {
+				return fmt.Errorf("tofu plugin cache: %w", err)
+			}
 		}
 	}
 	return e.run(ctx, dir, "init", "-input=false", "-no-color")

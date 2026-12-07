@@ -377,3 +377,25 @@ func TestPluginCacheDirKeepsTheOperators(t *testing.T) {
 		t.Fatalf("env = %q", env)
 	}
 }
+
+// tofu runs in the env's directory: a relative state_dir must not move
+// the cache. A state dir kept in git does not get provider binaries.
+func TestPluginCacheDirIsAbsoluteAndIgnored(t *testing.T) {
+	t.Chdir(t.TempDir())
+	f := &runtest.Fake{T: t}
+	f.On([]string{"/usr/bin/tofu"}, runtest.Response{})
+	e, err := New(f, found, nil, "", Options{PluginCacheDir: filepath.Join("state", ".tofu-plugin-cache")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Init(context.Background(), "/state/demo"); err != nil {
+		t.Fatal(err)
+	}
+	abs, _ := filepath.Abs(filepath.Join("state", ".tofu-plugin-cache"))
+	if !slices.Contains(f.Calls()[0].Env, "TF_PLUGIN_CACHE_DIR="+abs) {
+		t.Fatalf("env = %q", f.Calls()[0].Env)
+	}
+	if b, err := os.ReadFile(filepath.Join(abs, ".gitignore")); err != nil || string(b) != "*\n" {
+		t.Fatalf(".gitignore = %q, %v", b, err)
+	}
+}
