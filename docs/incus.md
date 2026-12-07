@@ -256,7 +256,7 @@ recipes:
     tools: { node: "22.12.0", pnpm: "9.15.0" }
 ```
 
-- **Which image an env gets:** the host's `image:`, nothing else. There is no `env create --image`, so agents never pick an image.
+- **Which image an env gets:** the host's `image:`, or with [`bake: auto`](#automatic-bake-bake-auto) the image baked for its recipe on top of it; nothing else. There is no `env create --image`, so agents never pick an image.
 - **Several projects:** either one image for all of them, from a superset recipe that `include`s each project's recipe, or one agent site config per project, each with its own host `image:`, `state_dir` and gc timer. Several hosts in one config would need `--host`, which the [agent skill](../skills/province-agent-envs/SKILL.md) forbids.
 - **What `--recipe` bakes:** the recipe's packages (version pins included, which `--packages` refuses) and its mise tools, includes merged, for the site's `user:`. Never its dotfiles (personal) or its `run` commands (they use the env's hostname and enable services). `province recipe bake-vars <recipe>` prints exactly what goes in; it reads only the site config.
 - **The recipe still runs at create.** Bootstrap and the recipe run on every create and install whatever is missing, so a stale image costs time, not correctness. Everything an env needs must be in the recipe: the script only warms caches. Pin tool versions exactly (`22.12.0`, not `22` or `latest`), or the recipe may resolve a newer one at create and install it again.
@@ -285,6 +285,28 @@ rm -rf "$dir"
 In the env, install from the store with `pnpm install --frozen-lockfile --prefer-offline` (or `--offline`, which fails if the store lacks a package).
 
 To measure what the image saves on your host, `bash scripts/measure-bake.sh --help` alternates envs from the base and the project image and reports the median `timings_ms` and install times. It creates and destroys real envs: run it yourself, not from an agent.
+
+### Automatic bake (`bake: auto`)
+
+Baking by hand means remembering to rebake when the recipe changes. With `bake: auto` on an Incus host, `env create --apply` does it:
+
+```yaml
+hosts:
+  - { name: agent, backend: incus, remote: local, network: incusbr0, isolated: true, untrusted: true, image: images:debian/13, bake: auto }
+```
+
+- **Which image:** a VM env with a recipe is created from `province/auto/<recipe>-<hash>` on the host's remote and project. The hash covers the host's `image:` (as written, not its fingerprint, so a create needs no lookup and the image does not change under you), the image disk size, and every byte the bake runs: bootstrap's install functions, the recipe's packages and tools (includes merged), the site's `user:`, `guest_locales`, Docker (an env with `--docker` gets an image with Docker installed and disabled) and the seal. A change to any of them is a new image; the same content reuses the image. A province upgrade that changes `bootstrap.sh` or the recipe script therefore rebakes every recipe's image at its next create. Dotfiles and `run` commands are never baked, so they do not change it.
+- **The first create** of a recipe bakes the image (a few minutes: `province: baking image …`, one line per phase), then creates the env from it. The next ones find it and skip the bake (`province: using image …`). A plan only says which it would be. `--json` has `image: {"alias","action":"baked"|"reused","bake_ms"}` and a `bake` entry in `timings_ms`.
+- **What it bakes** is exactly what `scripts/incus-bake-image.sh --recipe <recipe>` bakes (a test keeps the two identical): the same phases, a 4 GiB disk, no `--script` hook and so no warm dependency cache. For a cache, bake by hand and set `image:` to it; `bake: auto` then bakes the recipe on top of that image.
+- **Not baked:** a container env (the bake makes VM images) and an env with no recipe get the host's `image:`. An env needs `--disk 4` or more; less is refused.
+- **An env keeps its image.** The image is recorded with the env while it is planned and kept once applied, so re-running `--apply` after a recipe change bakes nothing and does not replace the guest.
+- **Concurrent creates** bake once: the bake holds a lock (`<state_dir>/.locks/<hash>.bake.lock`), and a create that finds it held waits, then uses the image the other one published. The lock is per `state_dir` on one machine: two site configs with different `state_dir`s on one host can bake the same image at once, and the second publish fails (its create then fails; re-run it). Likewise `image prune` knows only its own config's recipes: with two site configs on one remote, each one's images are stale to the other's prune.
+- **The builder** VM (2 vCPUs, 2 GiB) gets its root disk on the host's `storage_pool` and, when set, its eth0 on the host's `network`, so a project whose default profile has neither still bakes. It is not isolated, even on an `isolated` host.
+- **A failed bake** publishes nothing and creates nothing; the builder VM (`province-bake-…`) is deleted, also on Ctrl-C. Re-run the create.
+- **Stale images** pile up as recipes change. `province image list` shows the `province/auto/` images of each Incus remote and project (once, under its first host), `current` or `stale`; `province image prune` lists the stale ones and `--yes` deletes them. Stale means no create on any host of that remote and project would use it now: its recipe is gone, renamed or changed, or no host there has `bake: auto` any more. Prune never touches an image without the `province/auto/` prefix, and deletes only the alias when the image has others. Envs created from a pruned image keep running.
+- **Security updates:** the image does not refresh itself. Prune and let the next create rebake (`image prune --yes` only drops stale images; to force a rebake of a current one, `incus image delete <remote>:<alias>`).
+- **No secrets,** as above: the bake runs with no auth key and no tailnet state, and the seal refuses a builder that is on the tailnet.
+- Proxmox hosts refuse `bake:` when the config loads.
 
 ## Free page reporting
 

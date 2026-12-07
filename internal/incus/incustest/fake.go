@@ -29,6 +29,8 @@ type Fake struct {
 	// returns, by name (a missing name is an error).
 	ServerInfo  incus.Server
 	NetworkInfo map[string]incus.Network
+	// ImageList is what Images returns; Publish adds to it.
+	ImageList []incus.Image
 
 	mu        sync.Mutex
 	calls     []string

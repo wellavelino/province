@@ -122,6 +122,9 @@ func validateProxmoxHost(h Host, where string, add func(string, ...any)) {
 	if h.FreePageReporting {
 		add("%s: free_page_reporting is an incus setting; this host's backend is proxmox", where)
 	}
+	if h.Bake != "" {
+		add("%s: bake is an incus setting; this host's backend is proxmox, where envs come from defaults.template", where)
+	}
 	if h.Isolated {
 		add("%s: isolated is not supported on proxmox hosts yet (only on incus hosts)", where)
 	}
@@ -144,6 +147,9 @@ func validateIncusHost(h Host, where string, add func(string, ...any)) {
 	}
 	if h.Isolated && h.Network == "" {
 		add("%s: isolated needs network: the Incus bridge network eth0 is attached to (e.g. incusbr0), so the ACL can be set on that NIC", where)
+	}
+	if h.Bake != "" && h.Bake != BakeAuto {
+		add("%s: bake must be %s or unset, got %q", where, BakeAuto, h.Bake)
 	}
 	if strings.ContainsAny(h.Image, " \t\n") {
 		add("%s: image %q must not contain spaces", where, h.Image)

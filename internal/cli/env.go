@@ -51,6 +51,22 @@ func printRecipe(w io.Writer, r *env.Recipe) {
 	}
 }
 
+// printImage prints the auto-baked image a create used, or on a plan,
+// whether its apply bakes one.
+func printImage(w io.Writer, i *env.ImageResult) {
+	switch {
+	case i == nil:
+	case i.Action == env.ImageWouldBake:
+		fmt.Fprintf(w, "image %s (not baked yet: --apply bakes it first, a few minutes)\n", i.Alias)
+	case i.Action == env.ImageWouldUse:
+		fmt.Fprintf(w, "image %s (baked)\n", i.Alias)
+	case i.Action == env.ImageBaked:
+		fmt.Fprintf(w, "Image %s (baked in %s)\n", i.Alias, time.Duration(i.BakeMs)*time.Millisecond)
+	default:
+		fmt.Fprintf(w, "Image %s (%s)\n", i.Alias, i.Action)
+	}
+}
+
 func (a *app) envCreateCmd() *cobra.Command {
 	var ttl string
 	var o env.CreateOpts
@@ -91,6 +107,7 @@ func (a *app) envCreateCmd() *cobra.Command {
 					if res.Recipe != nil {
 						fmt.Fprintf(w, "Applied recipe %s\n", res.Recipe.Name)
 					}
+					printImage(w, res.Image)
 					if res.PublicURL != "" {
 						fmt.Fprintf(w, "Public (internet): %s -> port %d\n", res.PublicURL, res.ExposePort)
 					}
@@ -98,6 +115,7 @@ func (a *app) envCreateCmd() *cobra.Command {
 				}
 				fmt.Fprintf(w, "%s\n", strings.TrimRight(res.Plan, "\n"))
 				printRecipe(w, res.Recipe)
+				printImage(w, res.Image)
 				as := env.GuestRef(res.VMID, "")
 				if res.Backend == config.BackendIncus {
 					as = env.GuestRef(0, res.Name)
