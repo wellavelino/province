@@ -110,7 +110,7 @@ exit 0
 		}
 	}
 	f := strings.Fields(publish)
-	if len(f) < 4 || !strings.HasPrefix(f[2], "box:province-bake-") || f[3] != "box:" || !strings.Contains(publish, "--project p1 --alias province/x --reuse") {
+	if len(f) < 4 || !strings.HasPrefix(f[2], "box:province-bake-") || f[3] != "box:" || !strings.Contains(publish, "--project p1 --alias province/x --reuse --compression none") {
 		t.Fatalf("publish = %q\nall calls:\n%s", publish, argv)
 	}
 	launch := strings.Contains(string(argv), "incus launch images:debian/13 box:province-bake-")

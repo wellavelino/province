@@ -92,9 +92,11 @@ func (c *CLI) Stop(ctx context.Context, name string) error {
 	return c.run(ctx, "stop", "stop", c.Remote+":"+name)
 }
 
-// Publish implements ImageStore.
+// Publish implements ImageStore. Uncompressed: every create from the
+// image unpacks it, and that took 4.9 s compressed against 3.2 s not
+// (VM, dir pool); publishing is faster too, and the image barely larger.
 func (c *CLI) Publish(ctx context.Context, name, alias string) error {
-	return c.run(ctx, "publish", "publish", c.Remote+":"+name, c.Remote+":", "--alias", alias, "-q")
+	return c.run(ctx, "publish", "publish", c.Remote+":"+name, c.Remote+":", "--alias", alias, "--compression", "none", "-q")
 }
 
 // DeleteInstance implements ImageStore.

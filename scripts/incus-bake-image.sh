@@ -302,5 +302,6 @@ echo "incus-bake-image: seal" >&2
 seal_payload | run_in
 incus stop "$remote:$builder" ${p[@]+"${p[@]}"}
 echo "incus-bake-image: publishing $remote:$alias" >&2
-incus publish "$remote:$builder" "$remote:" ${p[@]+"${p[@]}"} --alias "$alias" --reuse -q
+# Uncompressed: each create unpacks the image, faster without compression.
+incus publish "$remote:$builder" "$remote:" ${p[@]+"${p[@]}"} --alias "$alias" --reuse --compression none -q
 incus image info "$remote:$alias" ${p[@]+"${p[@]}"} | awk '/^Fingerprint|^Size/'

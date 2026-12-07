@@ -42,9 +42,10 @@ const (
 	// DefaultAgentTimeout bounds the wait for the builder's agent.
 	DefaultAgentTimeout = 2 * time.Minute
 	hookdir             = "/run/province-bake"
-	// version changes when what the hash covers changes meaning, not
-	// when a script changes: the scripts are hashed themselves.
-	version = "province-auto-bake/1"
+	// version changes when what the hash covers changes meaning, or how
+	// the image is published, not when a script changes: the scripts are
+	// hashed themselves. 2: published uncompressed.
+	version = "province-auto-bake/2"
 )
 
 // Spec is what goes into one auto-baked image.

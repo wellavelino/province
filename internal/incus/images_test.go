@@ -46,7 +46,7 @@ func TestImageStoreArgv(t *testing.T) {
 		"incus --project dev launch images:debian/13 box:province-bake-x --vm -c limits.cpu=2 -c limits.memory=2GiB --storage fast -d root,size=4GiB --network lan -q",
 		"incus --project dev launch images:debian/13 box:province-bake-y --vm -c limits.cpu=2 -c limits.memory=2GiB --storage default -d root,size=4GiB -q",
 		"incus --project dev stop box:province-bake-x",
-		"incus --project dev publish box:province-bake-x box: --alias province/auto/web-0123456789ab -q",
+		"incus --project dev publish box:province-bake-x box: --alias province/auto/web-0123456789ab --compression none -q",
 		"incus --project dev delete --force box:province-bake-x",
 		"incus --project dev image delete box:aaa",
 		"incus --project dev image alias delete box:province/auto/web-0123456789ab",
