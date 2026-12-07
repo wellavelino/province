@@ -115,3 +115,17 @@ func TestPingKeepsStderrOutOfTheLog(t *testing.T) {
 		t.Fatalf("argv = %q", got)
 	}
 }
+
+// Destroy stops a running instance at once: nothing in it is kept.
+func TestForceStopArgv(t *testing.T) {
+	f := &runtest.Fake{T: t}
+	f.On([]string{"incus"}, runtest.Response{})
+	c := &CLI{Runner: f, Remote: "box", Project: "dev"}
+	if err := c.ForceStop(context.Background(), "api"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"incus", "--project", "dev", "stop", "--force", "box:api"}
+	if calls := f.Calls(); len(calls) != 1 || !slices.Equal(calls[0].Argv, want) {
+		t.Fatalf("calls = %+v", calls)
+	}
+}

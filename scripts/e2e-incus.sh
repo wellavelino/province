@@ -309,9 +309,9 @@ YAML
     run 0 pu env show "$w" --json
     check '(.protected | not) and .expose_port == null and .ttl == "24h0m0s"' "W unchanged after the refusals"
 
-    step "destroy W: node revoked, VM and ACL gone"
+    step "destroy W: node revoked, running VM force-stopped, VM and ACL gone"
     run 0 pu env destroy "$w" --yes --json
-    check '.destroyed and .warnings == []' "W destroy"
+    check '.destroyed and .warnings == [] and (.timings_ms | has("stop"))' "W destroy"
     if incus info "local:$w" >/dev/null 2>&1; then fail "W still exists after destroy"; fi
     if incus network acl show "local:province-$w" >/dev/null 2>&1; then fail "ACL province-$w still exists"; fi
   else

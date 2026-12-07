@@ -77,7 +77,7 @@ type CreateResult struct {
 // createPhases and destroyPhases are the orders timings are logged in.
 var (
 	createPhases  = []string{"bake", "tofu_init", "tofu_plan", "tofu_apply", "prepare", "bootstrap", "funnel", "recipe", "total"}
-	destroyPhases = []string{"logout", "revoke", "tofu_init", "tofu_destroy", "total"}
+	destroyPhases = []string{"logout", "revoke", "stop", "tofu_init", "tofu_destroy", "total"}
 )
 
 // timed runs fn and records how long it took as phase in t.

@@ -41,6 +41,8 @@ type Client interface {
 	Ping(ctx context.Context, name string) error
 	// Instances lists the instances of the host's project.
 	Instances(ctx context.Context) ([]Instance, error)
+	// ForceStop stops instance name at once (incus stop --force).
+	ForceStop(ctx context.Context, name string) error
 	// HasStoragePool reports whether the server has pool.
 	HasStoragePool(ctx context.Context, pool string) (bool, error)
 	// HasNetwork reports whether the project sees network.
@@ -100,6 +102,14 @@ func (c *CLI) Ping(ctx context.Context, name string) error {
 	cmd.Stderr = nil
 	if err := run.MarkGuest(c.Runner.Run(ctx, cmd)); err != nil {
 		return fmt.Errorf("incus exec in %s on remote %s: %w", name, c.Remote, err)
+	}
+	return nil
+}
+
+// ForceStop implements Client.
+func (c *CLI) ForceStop(ctx context.Context, name string) error {
+	if err := c.Runner.Run(ctx, c.cmd(nil, nil, "stop", "--force", c.Remote+":"+name)); err != nil {
+		return fmt.Errorf("incus stop --force %s on remote %s: %w", name, c.Remote, err)
 	}
 	return nil
 }

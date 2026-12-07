@@ -23,7 +23,8 @@ type DestroyResult struct {
 	GuestOutput string `json:"guest_output,omitempty"`
 	// Timings is how long each phase that ran took, in milliseconds:
 	// logout (tailscale logout in a running guest), revoke (the tailnet
-	// node's deletion, when one was attempted), tofu_init, tofu_destroy; total is the whole
+	// node's deletion, when one was attempted), stop (Incus: the running
+	// guest's force stop), tofu_init, tofu_destroy; total is the whole
 	// command, preflight included.
 	Timings map[string]int64 `json:"timings_ms"`
 }
@@ -117,6 +118,13 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 			res.GuestOutput = errs.GuestOutput(err)
 		}
 		m.revokeNode(ctx, md, warn, timings)
+		// Logged out and revoked, the guest verified above as the env's
+		// own is stopped at once; tofu destroy then only deletes it.
+		if halt := b.halt(md); halt != nil && st == "running" {
+			if err := m.timed(timings, "stop", func() error { return halt(ctx) }); err != nil {
+				warn("stopping %s at once failed (tofu destroy stops it): %v", name, err)
+			}
+		}
 	}
 
 	// A failure from here returns no result, so its error carries the

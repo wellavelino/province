@@ -91,6 +91,9 @@ func (f *Fake) Ping(_ context.Context, name string) error {
 	return f.record("Exec", name, "true")
 }
 
+// ForceStop implements incus.Client.
+func (f *Fake) ForceStop(_ context.Context, name string) error { return f.record("ForceStop", name) }
+
 // Instances implements incus.Client.
 func (f *Fake) Instances(context.Context) ([]incus.Instance, error) {
 	if err := f.record("Instances"); err != nil {

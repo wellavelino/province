@@ -2,6 +2,7 @@ package env
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -119,12 +120,71 @@ func TestIncusDestroy(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := r.dir("api")
-	want := []string{"box Instances", "box Exec api tailscale logout", "tailnet delete api", "tofu Init " + dir, "tofu Destroy " + dir}
+	// Logged out and revoked, the verified instance is stopped at once:
+	// tofu destroy then deletes a stopped instance instead of waiting for
+	// a clean shutdown.
+	want := []string{"box Instances", "box Exec api tailscale logout", "tailnet delete api", "box ForceStop api", "tofu Init " + dir, "tofu Destroy " + dir}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
 	}
-	if !res.Destroyed || res.Instance != "api" || r.tofuHosts[0] != "box" {
+	if !res.Destroyed || res.Instance != "api" || r.tofuHosts[0] != "box" || len(res.Warnings) != 0 {
 		t.Fatalf("res = %+v, tofu hosts %v", res, r.tofuHosts)
+	}
+	if _, ok := res.Timings["stop"]; !ok {
+		t.Fatalf("timings = %v", res.Timings)
+	}
+}
+
+// A stopped instance is not stopped again.
+func TestIncusDestroyStoppedSkipsTheStop(t *testing.T) {
+	r := newRig(t)
+	box := withIncus(t, r)
+	seed(t, r, Metadata{Name: "api", Backend: "incus", Host: "box", Instance: "api", Status: StatusBootstrapped, TailscaleIP: "100.64.0.9"})
+	box.List = []incus.Instance{{Name: "api", Type: "container", Status: "stopped", Env: "api"}}
+	if _, err := r.m.Destroy(ctx, "api"); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(r.j.Entries(), func(c string) bool { return strings.Contains(c, "ForceStop") }) {
+		t.Fatalf("calls:\n%s", strings.Join(r.j.Entries(), "\n"))
+	}
+}
+
+// A failed stop is a warning: tofu destroy stops the instance itself.
+func TestIncusDestroyStopFailureIsAWarning(t *testing.T) {
+	r := newRig(t)
+	box := withIncus(t, r)
+	seed(t, r, Metadata{Name: "api", Backend: "incus", Kind: KindVM, Host: "box", Instance: "api", Status: StatusBootstrapped, TailscaleIP: "100.64.0.9"})
+	box.List = []incus.Instance{{Name: "api", Type: incus.TypeVM, Status: "running", Env: "api"}}
+	box.Fail = func(call string) error {
+		if call == "box ForceStop api" {
+			return errors.New("boom")
+		}
+		return nil
+	}
+	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
+	res, err := r.m.Destroy(ctx, "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Destroyed || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "boom") {
+		t.Fatalf("res = %+v", res)
+	}
+	if got := r.j.Entries(); got[len(got)-1] != "tofu Destroy "+r.dir("api") {
+		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// An instance of the env's name that is not the env's is never touched.
+func TestIncusDestroyNeverStopsANamesake(t *testing.T) {
+	r := newRig(t)
+	box := withIncus(t, r)
+	seed(t, r, Metadata{Name: "api", Backend: "incus", Host: "box", Instance: "api", Status: StatusBootstrapped, TailscaleIP: "100.64.0.9"})
+	box.List = []incus.Instance{{Name: "api", Type: "container", Status: "running", Env: "other"}}
+	if _, err := r.m.Destroy(ctx, "api"); err == nil {
+		t.Fatal("destroyed a namesake")
+	}
+	if got := r.j.Entries(); !slices.Equal(got, []string{"box Instances"}) {
+		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
 	}
 }
 

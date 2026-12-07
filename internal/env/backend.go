@@ -38,6 +38,9 @@ type backend interface {
 	prepare(ctx context.Context, md *Metadata) error
 	// guest returns the env's guest for exec.
 	guest(md *Metadata) (guest, error)
+	// halt returns how to stop env md's running guest at once, before tofu
+	// destroy deletes it, or nil where tofu destroy alone is as fast.
+	halt(md *Metadata) func(context.Context) error
 	// lookup lists the host's guests, with one call, and returns how to
 	// find a created env's guest in that listing.
 	lookup(ctx context.Context) (func(md *Metadata) found, error)
@@ -222,6 +225,9 @@ func (b pveBackend) mainTF(md *Metadata, keys []string, p planned) ([]byte, erro
 	})
 }
 
+// halt: nothing; tofu destroy stops the container itself.
+func (pveBackend) halt(*Metadata) func(context.Context) error { return nil }
+
 func (pveBackend) lockFile() []byte { return tfgen.ProxmoxLock() }
 
 // adopt reads the VMID tofu gave the container from its outputs.
@@ -401,6 +407,19 @@ func (b incusBackend) mainTF(md *Metadata, _ []string, p planned) ([]byte, error
 		VM: md.vm(), Docker: md.Docker, TunDevice: !md.vm() && md.Tun == config.TunDevice,
 		Isolated: md.Isolated, Gateways: p.Gateways, FreePageReporting: md.FreePageReporting,
 	})
+}
+
+// halt force-stops the instance: the provider's own stop is a clean
+// shutdown it then waits for (about 2 s of tofu destroy's 2.9 s on a VM),
+// for a guest that is deleted next.
+func (b incusBackend) halt(md *Metadata) func(context.Context) error {
+	return func(ctx context.Context) error {
+		c, err := b.client()
+		if err != nil {
+			return err
+		}
+		return c.ForceStop(ctx, md.Instance)
+	}
 }
 
 func (incusBackend) lockFile() []byte { return tfgen.IncusLock() }

@@ -200,7 +200,8 @@ func TestIncusDestroyTimesOutAHangingLogout(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := r.dir("api")
-	want := []string{"box Instances", "tailnet delete id nodeAPI", "tofu Init " + dir, "tofu Destroy " + dir}
+	// The hung guest is then stopped at once.
+	want := []string{"box Instances", "tailnet delete id nodeAPI", "box ForceStop api", "tofu Init " + dir, "tofu Destroy " + dir}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
 	}
