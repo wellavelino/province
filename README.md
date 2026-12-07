@@ -55,9 +55,9 @@ Status: v1. Containers on both backends; VMs (`--kind vm`) on Incus only, Proxmo
 | A way to run commands on the host | `ssh` as root (or a user with passwordless sudo). [Why](#why-province-needs-a-shell-on-proxmox-hosts) | the `incus` client and a remote ([setup](docs/incus.md)) |
 | A credential for the host's API | an API token per host, in an environment variable | none: the incus remote holds it |
 
-**A Tailscale tailnet**, where every environment joins tagged (for example `tag:dev`): an auth key (`TS_AUTHKEY`) and, recommended, an API access token (`TS_API_KEY`). See [Tailscale setup](#tailscale-setup).
+**A Tailscale tailnet**, where every environment joins tagged (for example `tag:dev`): an auth key (`TS_AUTHKEY`) and, recommended, an API access token (`TS_API_KEY`). See [Tailscale setup](#tailscale-setup). The machine you ssh from must be on the same tailnet, with MagicDNS on (the default): [install Tailscale](https://tailscale.com/download) there and run `sudo tailscale up`.
 
-**Your site config**, a YAML file in your own private repo. Province reads its path from `--config` or `PROVINCE_CONFIG`.
+**Your site config**, a YAML file in your own private repo. Province reads its path from `--config`, else `PROVINCE_CONFIG`, else `~/.config/province/province.yaml` (`$XDG_CONFIG_HOME/province/province.yaml`) if it exists, which is where `province init` writes it.
 
 ## Install
 
@@ -73,13 +73,15 @@ It is short; [read it first](install.sh) if you prefer. It downloads nothing els
 curl -fsSL https://raw.githubusercontent.com/wellavelino/province/main/install.sh | PROVINCE_INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
+If `~/.local/bin` is not on your `PATH` yet, add it in this shell with `export PATH="$HOME/.local/bin:$PATH"`. On Ubuntu, your next login adds it, now that the directory exists.
+
 Or do the same by hand. On Linux:
 
 ```
 (
   set -e
   case $(uname -m) in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) echo "no build for $(uname -m)" >&2; exit 1 ;; esac
-  cd "$(mktemp -d)"
+  d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; cd "$d"
   base=https://github.com/wellavelino/province/releases/latest/download
   curl -fsSLO "$base/province_linux_$arch.tar.gz"
   curl -fsSLO "$base/checksums.txt"
@@ -90,7 +92,7 @@ Or do the same by hand. On Linux:
 )
 ```
 
-It stops at the first failure (`set -e`; do not chain the block with `&&`, which turns that off): a failed download or a checksum mismatch installs nothing.
+It stops at the first failure (`set -e`; do not chain the block with `&&`, which turns that off): a failed download or a checksum mismatch installs nothing. The download directory is removed when the block ends.
 
 Each archive also has a build provenance attestation: `gh attestation verify province_linux_amd64.tar.gz --repo wellavelino/province`.
 
@@ -104,13 +106,15 @@ Then install [OpenTofu](https://opentofu.org/docs/intro/install/) so `tofu` is o
 
 ## Quick start: Incus on this machine
 
-The shortest path: Incus on the machine that runs province, through its built-in `local` remote. Install province (see [Install](#install)), then run:
+The shortest path: Incus on the machine that runs province, through its built-in `local` remote. Install province (see [Install](#install)) and [Incus](https://linuxcontainers.org/incus/docs/main/installing/). On Ubuntu and Debian, prefer the [Zabbly](https://github.com/zabbly/incus) packages (the 6.0 LTS): Ubuntu 24.04's own `incus` is 6.0.0, which runs containers but lacks network ACLs on bridges, which [isolated](docs/incus.md#isolated-envs) hosts need. For VMs (`--kind vm`), also install QEMU (`sudo apt install qemu-system`), then restart Incus (`sudo systemctl restart incus`), which looks for QEMU only when it starts. Then run:
 
 ```
 export TS_AUTHKEY='tskey-auth-…'    # an auth key for tag:dev: steps 1 to 5 of Tailscale setup
 export TS_API_KEY='tskey-api-…'     # optional: lets env destroy remove the tailnet node
 province init
 ```
+
+If your auth key is for another tag, pass it: `province init --tag tag:<name>`.
 
 `province init` checks what an env needs and installs nothing; each check prints `ok`, or `missing` (`advised` for a recommended one) with the command that fixes it:
 
@@ -119,7 +123,9 @@ province init
 - an SSH public key (`~/.ssh/id_ed25519.pub`, `id_ecdsa.pub` or `id_rsa.pub`);
 - `TS_AUTHKEY` set; `TS_API_KEY` is recommended. Only whether they are set is printed, never their values.
 
-When every required check passes, it writes a starter site config to `--config`, else `$PROVINCE_CONFIG`, else `~/.config/province/province.yaml` (it keeps an existing file unless `--force`), and prints the commands to run next. A missing check exits 2 and writes nothing; fix it and run `province init` again. The starter, with your bridge network, pool and key:
+It also advises, without failing, on Incus 6.0.4 or later (`incus_version`, for isolated hosts), QEMU (`incus_vm`, for `--kind vm`) and Tailscale on this machine (`tailscale`, for `ssh dev@<env>`).
+
+When every required check passes, it writes a starter site config to `--config`, else `$PROVINCE_CONFIG`, else `~/.config/province/province.yaml`, the file every command reads by default (it keeps an existing file unless `--force`), and prints the commands to run next. A missing check exits 2 and writes nothing; fix it and run `province init` again. The starter, with your bridge network, pool, key and tag:
 
 ```yaml
 state_dir: ~/province
@@ -130,16 +136,16 @@ hosts:
   - { name: local, backend: incus, remote: local, network: incusbr0 }
 ```
 
-Then run the commands it printed (it names the file by its full path):
+Then run the commands it printed:
 
 ```
-province --config ~/.config/province/province.yaml env create demo           # shows the tofu plan; changes nothing
-province --config ~/.config/province/province.yaml env create demo --apply   # creates and bootstraps the container (a minute or more)
-ssh dev@demo
-province --config ~/.config/province/province.yaml env destroy demo --yes
+province env create demo           # shows the tofu plan; changes nothing
+province env create demo --apply   # creates and bootstraps the container (a minute or more)
+ssh dev@demo                       # from a machine on the tailnet
+province env destroy demo --yes
 ```
 
-Set `PROVINCE_CONFIG` to the file to leave out `--config`. Keep the file in a private repo if you like; it is yours to edit (see [Site config reference](#site-config-reference)).
+If the config is somewhere else (`--config`, or a `PROVINCE_CONFIG` that names another file), the printed commands carry `--config` and its full path; set `PROVINCE_CONFIG` to the file to leave it out. Keep the file in a private repo if you like; it is yours to edit (see [Site config reference](#site-config-reference)).
 
 The plan run prints tofu's plan and where the env's state goes (shortened here):
 
@@ -350,7 +356,7 @@ Every environment joins your tailnet tagged (`tag:dev` below; use your own tag n
 
 ## Site config reference
 
-Keep it in your own private repo; pass it with `--config` or `PROVINCE_CONFIG`. Unknown keys are rejected, so a typo fails loudly. A full example, with two standalone Proxmox hosts and two Incus hosts, one of them for untrusted code:
+Keep it in your own private repo; pass it with `--config` or `PROVINCE_CONFIG`, or keep it at `~/.config/province/province.yaml`. Unknown keys are rejected, so a typo fails loudly. A full example, with two standalone Proxmox hosts and two Incus hosts, one of them for untrusted code:
 
 ```yaml
 state_dir: ~/infra/province            # one tofu dir per env; commit it to a private repo if you like
@@ -493,8 +499,8 @@ Every command also takes `-v` / `--verbose`. Without it stderr stays short, with
 
 | Command | What it does |
 |---|---|
-| `init [--force]` | Checks this machine for a first env on its local Incus: `tofu` on `PATH` and its version, the `incus` client, its daemon answering you, a storage pool, a managed bridge network, an SSH public key, `TS_AUTHKEY` (required) and `TS_API_KEY` (recommended; only presence is reported). Installs nothing and runs no sudo; each failed check has a `fix`. When every required check passes, writes a starter site config to `--config`, `$PROVINCE_CONFIG` or `$XDG_CONFIG_HOME/province/province.yaml` (`~/.config/…`), mode 0600, and prints the next commands. Exit 2, nothing written, when a required check fails or the file exists without `--force`. JSON: `{"checks":[{"name","ok","required","detail","fix"}],"config":{"path","written","reason"},"next":[…]}`. See [Quick start](#quick-start-incus-on-this-machine). |
-| `env create <name> [--host h] [--kind lxc\|vm] [--cpu n] [--ram MiB] [--disk GiB] [--docker] [--expose port] [--recipe r] [--ttl d] [--protect] [--yes]` | `--kind vm` (Incus hosts only; refused on Proxmox) makes the env a virtual machine instead of a container. Checks the host (Proxmox: template, bridge and storage; Incus: the remote and its pool, and on an `isolated` host that it can enforce the network ACL), writes `<state_dir>/<name>/main.tf.json` and shows the `tofu plan` and the resolved recipe. Changes nothing. Flags are remembered for the `--apply` run. On an [untrusted host](#untrusted-hosts) the kind is `vm`, the ttl defaults to and is capped at `max_ttl`, and `--kind lxc`, `--expose`, `--protect` and a new `--ttl` on an env whose ttl is counting are refused. `--ttl` (a Go duration such as `30m` or `24h`, or whole days such as `7d`) records a time to live as `ttl`; `--protect` records `protected: true` (see [Disposable and protected envs](#disposable-and-protected-envs)). `--expose` refuses without `--yes` (exit 2), before anything is written. JSON: `timings_ms`, the milliseconds each phase took (`tofu_init`, `tofu_plan`, and `total` for the whole command). |
+| `init [--force] [--tag tag:<name>]` | Checks this machine for a first env on its local Incus: `tofu` on `PATH` and its version, the `incus` client, its daemon answering you, a storage pool, a managed bridge network, an SSH public key, `TS_AUTHKEY` (required) and `TS_API_KEY` (recommended; only presence is reported). It also advises on the Incus version (`incus_version`: ACLs on bridge NICs, for isolated hosts), QEMU (`incus_vm`) and Tailscale on this machine (`tailscale`). Installs nothing and runs no sudo; each failed check has a `fix`. When every required check passes, writes a starter site config with `tailscale.tag` from `--tag` (default `tag:dev`) to `--config`, `$PROVINCE_CONFIG` or `$XDG_CONFIG_HOME/province/province.yaml` (`~/.config/…`, read by default by every command), mode 0600, and prints the next commands. Exit 2, nothing written, when a required check fails or the file exists without `--force`. JSON: `{"checks":[{"name","ok","required","detail","fix"}],"config":{"path","written","reason"},"next":[…]}`; `next` only when the config was written. See [Quick start](#quick-start-incus-on-this-machine). |
+| `env create <name> [--host h] [--kind lxc\|vm] [--cpu n] [--ram MiB] [--disk GiB] [--docker] [--expose port] [--recipe r] [--ttl d] [--protect] [--yes]` | `--kind vm` (Incus hosts only; refused on Proxmox) makes the env a virtual machine instead of a container. Checks the host (Proxmox: template, bridge and storage; Incus: the remote and its pool, for `--kind vm` that the server has QEMU, and on an `isolated` host that it can enforce the network ACL), writes `<state_dir>/<name>/main.tf.json` and shows the `tofu plan` and the resolved recipe. Changes nothing. Flags are remembered for the `--apply` run. On an [untrusted host](#untrusted-hosts) the kind is `vm`, the ttl defaults to and is capped at `max_ttl`, and `--kind lxc`, `--expose`, `--protect` and a new `--ttl` on an env whose ttl is counting are refused. `--ttl` (a Go duration such as `30m` or `24h`, or whole days such as `7d`) records a time to live as `ttl`; `--protect` records `protected: true` (see [Disposable and protected envs](#disposable-and-protected-envs)). `--expose` refuses without `--yes` (exit 2), before anything is written. JSON: `timings_ms`, the milliseconds each phase took (`tofu_init`, `tofu_plan`, and `total` for the whole command). |
 | `env create <name> --apply` | Applies, then on Proxmox (if needed) sets keyctl / `/dev/net/tun` over SSH and reboots, then bootstraps: user, keys, sudo, Tailscale, optional Docker. With an `expose_port`, then publishes it ([Funnel](#publishing-an-env-tailscale-funnel)). Then applies the [recipe](docs/recipes.md). Prints `ssh <user>@<name>`. An `expose_port` recorded by the plan needs `--yes` here too. JSON: `timings_ms` with `tofu_init`, `tofu_apply`, `bake` (on a host with [`bake: auto`](docs/incus.md#automatic-bake-bake-auto): finding or baking the recipe's image, with `image: {"alias","action":"baked\|reused","bake_ms"}`; a plan has `image` with `action` `bake` or `reuse`, what the apply would do), `prepare` (the VM agent wait on Incus; keyctl/tun and the reboot on Proxmox), `bootstrap`, then `funnel` and `recipe` when they ran, and `total`; the same line goes to stderr as `province: timings: …`, also on failure. |
 | `env provision <name> [--recipe r]` | Applies the env's recipe again, or switches it to recipe `r`. The env must be bootstrapped and running. |
 | `env list` | All environments with recorded and live status (one API call, or one `incus query`, per host; an unreachable host, or one whose token variable is unset, shows `unknown`). JSON: each env has `expires_at` (RFC3339 UTC, only with a ttl) and `expired`; the text table's `EXPIRES` column marks expired envs `(expired)`. |

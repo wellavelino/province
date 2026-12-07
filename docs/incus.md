@@ -80,9 +80,9 @@ A guest that is stopped can be started with `incus start <remote>:<name>`; comma
 
 ## VMs
 
-`province env create api --host box --kind vm` makes the env an Incus virtual machine (`type = "virtual-machine"`) from the same image alias; Incus picks the image's VM variant. A VM has its own kernel, so it is a stronger wall than a container: use it for untrusted code. It boots in 10 to 30 seconds; before the bootstrap, province waits (up to two minutes) until `incus exec` reaches the VM's agent.
+`province env create api --host box --kind vm` makes the env an Incus virtual machine (`type = "virtual-machine"`) from the same image alias; Incus picks the image's VM variant. A VM has its own kernel, so it is a stronger wall than a container: use it for untrusted code. It boots in 10 to 30 seconds; before the bootstrap, province waits (up to two minutes) until `incus exec` reaches the VM's agent. Under nested virtualisation (Incus in a VM, itself in a VM) a boot can take several minutes, and the wait can run out: the VM is kept, so re-run `province env create <name> --apply` (see [Recovery](../README.md#recovery)). A pre-baked image ([`bake: auto`](#automatic-bake-bake-auto)) shortens the bootstrap that follows.
 
-- The server needs KVM (`/dev/kvm`); in a Proxmox VM, give it CPU type `host`.
+- The server needs KVM (`/dev/kvm`) and QEMU; in a Proxmox VM, give it CPU type `host`. Incus's own install page lists QEMU separately: on Ubuntu's own `incus`, run `sudo apt install qemu-system`, then `sudo systemctl restart incus`, since Incus looks for QEMU only when it starts. `incus info` then shows `qemu` under `driver`. Without it, `env create --kind vm` refuses at the plan (exit 2) and says so.
 - `--cpu`, `--ram` and `--disk` work as for containers; the root disk is created at `--disk` GiB.
 - `--docker` installs Docker as usual; a VM needs none of the container `security.*` keys, so none are set.
 - `tailscale.tun: device` is refused for a VM: it passes the host's `/dev/net/tun` into a container, and a VM has its own. Keep `tun: userspace` (the default).
