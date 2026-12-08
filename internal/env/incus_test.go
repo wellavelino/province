@@ -22,7 +22,8 @@ func withIncus(t *testing.T, r *rig) *incustest.Fake {
 	r.m.Cfg.Hosts = append(r.m.Cfg.Hosts, config.Host{Name: "box", Backend: config.BackendIncus, Remote: "box",
 		Image: config.DefaultIncusImage, StoragePool: "default"})
 	f := &incustest.Fake{Name: "box", Journal: r.j, Pools: []string{"default"}, Networks: []string{"incusbr0"},
-		ExecOut: "apt noise\nPROVINCE_TS_IP=100.64.0.9\n", ExecOuts: map[string]string{"nproc": "2\n"}}
+		ExecOut: "apt noise\nPROVINCE_TS_IP=100.64.0.9\n", ExecOuts: map[string]string{"nproc": "2\n"},
+		ServerInfo: incus.Server{Driver: "lxc | qemu"}}
 	r.m.Incus = func(h config.Host) incus.Client {
 		if h.Name != "box" {
 			t.Errorf("incus client asked for %s", h.Name)
@@ -219,7 +220,7 @@ func TestIncusExistingEnvRefusalNamesTheInstance(t *testing.T) {
 func isolate(r *rig, f *incustest.Fake) {
 	h := &r.m.Cfg.Hosts[2]
 	h.Network, h.Isolated = "incusbr0", true
-	f.ServerInfo = incus.Server{Extensions: []string{"network_acl", incus.ExtBridgeACLDevices}, Firewall: "nftables"}
+	f.ServerInfo.Extensions, f.ServerInfo.Firewall = []string{"network_acl", incus.ExtBridgeACLDevices}, "nftables"
 	f.NetworkInfo = map[string]incus.Network{"incusbr0": {Name: "incusbr0", Type: "bridge", Managed: true,
 		Config: map[string]string{"ipv4.address": "10.0.100.1/24", "ipv6.address": "fd42::1/64"}}}
 }

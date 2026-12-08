@@ -41,16 +41,26 @@ func newInitWorld(t *testing.T) *initWorld {
 	}
 	r := &runtest.Fake{T: t}
 	r.On([]string{"/usr/bin/tofu", "version", "-json"}, runtest.Response{Stdout: `{"terraform_version":"1.13.9","platform":"linux_amd64"}`})
-	r.On([]string{"incus", "query", "local:/1.0"}, runtest.Response{Stdout: `{"api_version":"1.0"}`})
+	r.On([]string{"incus", "query", "local:/1.0"}, runtest.Response{Stdout: serverJSON})
 	r.On([]string{"incus", "query", "local:/1.0/storage-pools?recursion=1"}, runtest.Response{Stdout: poolsJSON})
 	r.On([]string{"incus", "query", "local:/1.0/networks?recursion=1"}, runtest.Response{Stdout: netsJSON})
+	scriptTailscale(r)
 	return &initWorld{
 		t:      t,
 		home:   home,
 		env:    map[string]string{"HOME": home, "USER": "you", "TS_AUTHKEY": authKey, "TS_API_KEY": apiKey},
-		path:   map[string]string{"tofu": "/usr/bin/tofu", "incus": "/usr/bin/incus"},
+		path:   map[string]string{"tofu": "/usr/bin/tofu", "incus": "/usr/bin/incus", "tailscale": "/usr/bin/tailscale"},
 		runner: r,
 	}
+}
+
+// serverJSON is a local:/1.0 answer of an Incus that runs VMs and
+// supports ACLs on bridge NICs.
+const serverJSON = `{"api_version":"1.0","api_extensions":["network_acl","network_bridge_acl_devices"],"environment":{"driver":"qemu | lxc","server_version":"6.0.5"}}`
+
+// scriptTailscale answers tailscale status for a machine on the tailnet.
+func scriptTailscale(r *runtest.Fake) {
+	r.On([]string{"/usr/bin/tailscale", "status", "--json"}, runtest.Response{Stdout: `{"BackendState":"Running","Self":{"DNSName":"laptop.tail1234.ts.net."}}`})
 }
 
 func (w *initWorld) deps() Deps {
@@ -96,6 +106,17 @@ func (d initDoc) check(t *testing.T, name string) (ok bool, fix string) {
 	return false, ""
 }
 
+func (d initDoc) detail(t *testing.T, name string) string {
+	t.Helper()
+	for _, c := range d.Checks {
+		if c.Name == name {
+			return c.Detail
+		}
+	}
+	t.Fatalf("no check %q in %+v", name, d.Checks)
+	return ""
+}
+
 func (w *initWorld) runJSON(args ...string) (outcome, initDoc) {
 	w.t.Helper()
 	o := runCLI(w.t, w.deps(), append([]string{"--json", "init"}, args...)...)
@@ -138,7 +159,7 @@ func TestInitAllChecksPassWritesAConfigTheLoaderAccepts(t *testing.T) {
 	}
 	// The next steps run as printed: --config names the file, since
 	// PROVINCE_CONFIG does not.
-	if !slices.Contains(d.Next, "province --config "+w.cfgPath()+" env create demo --apply") {
+	if !slices.Contains(d.Next, "province --config "+shellQuote(w.cfgPath())+" env create demo --apply") {
 		t.Errorf("next = %q", d.Next)
 	}
 }
@@ -243,8 +264,8 @@ func requiredFails(t *testing.T, w *initWorld, name, fix string) initDoc {
 	if ok || !strings.Contains(gotFix, fix) {
 		t.Errorf("%s: ok = %v, fix = %q, want it to contain %q", name, ok, gotFix, fix)
 	}
-	if d.Config.Written {
-		t.Errorf("config written after a failed check: %+v", d.Config)
+	if d.Config.Written || len(d.Next) != 0 {
+		t.Errorf("config written after a failed check: %+v, next %q", d.Config, d.Next)
 	}
 	if _, err := os.Stat(w.cfgPath()); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("config file exists after a failed check: %v", err)
@@ -262,6 +283,7 @@ func TestInitTofuBroken(t *testing.T) {
 	w := newInitWorld(t)
 	w.runner = &runtest.Fake{T: t}
 	w.runner.On([]string{"/usr/bin/tofu"}, runtest.Response{Code: 1, Stderr: "boom"})
+	scriptTailscale(w.runner)
 	w.runner.On([]string{"incus", "query", "local:/1.0"}, runtest.Response{Stdout: `{}`})
 	w.runner.On([]string{"incus", "query", "local:/1.0/storage-pools?recursion=1"}, runtest.Response{Stdout: poolsJSON})
 	w.runner.On([]string{"incus", "query", "local:/1.0/networks?recursion=1"}, runtest.Response{Stdout: netsJSON})
@@ -273,8 +295,9 @@ func TestInitIncusMissingSkipsItsOtherChecks(t *testing.T) {
 	delete(w.path, "incus")
 	w.runner = &runtest.Fake{T: t} // fails the test on any incus command
 	w.runner.On([]string{"/usr/bin/tofu", "version", "-json"}, runtest.Response{Stdout: `{"terraform_version":"1.13.9"}`})
+	scriptTailscale(w.runner)
 	d := requiredFails(t, w, "incus", "linuxcontainers.org/incus")
-	for _, n := range []string{"incus_daemon", "incus_storage_pool", "incus_bridge"} {
+	for _, n := range []string{"incus_daemon", "incus_storage_pool", "incus_bridge", "incus_version", "incus_vm"} {
 		if ok, _ := d.check(t, n); ok {
 			t.Errorf("%s ok without incus", n)
 		}
@@ -283,9 +306,14 @@ func TestInitIncusMissingSkipsItsOtherChecks(t *testing.T) {
 
 // incusDown makes the daemon query fail and scripts id's answers.
 func incusDown(t *testing.T, w *initWorld, sessionGroups, dbGroups string) {
+	incusDownWith(t, w, sessionGroups, dbGroups, "Error: permission denied")
+}
+
+func incusDownWith(t *testing.T, w *initWorld, sessionGroups, dbGroups, stderr string) {
 	w.runner = &runtest.Fake{T: t}
 	w.runner.On([]string{"/usr/bin/tofu", "version", "-json"}, runtest.Response{Stdout: `{"terraform_version":"1.13.9"}`})
-	w.runner.On([]string{"incus", "query"}, runtest.Response{Code: 1, Stderr: "Error: permission denied"})
+	scriptTailscale(w.runner)
+	w.runner.On([]string{"incus", "query"}, runtest.Response{Code: 1, Stderr: stderr})
 	w.runner.On([]string{"id", "-un"}, runtest.Response{Stdout: "you\n"})
 	w.runner.On([]string{"id", "-nG", "you"}, runtest.Response{Stdout: dbGroups + "\n"})
 	w.runner.On([]string{"id", "-nG"}, runtest.Response{Stdout: sessionGroups + "\n"})
@@ -313,6 +341,7 @@ func TestInitIncusNotInitialised(t *testing.T) {
 	w := newInitWorld(t)
 	w.runner = &runtest.Fake{T: t}
 	w.runner.On([]string{"/usr/bin/tofu", "version", "-json"}, runtest.Response{Stdout: `{"terraform_version":"1.13.9"}`})
+	scriptTailscale(w.runner)
 	w.runner.On([]string{"incus", "query", "local:/1.0"}, runtest.Response{Stdout: `{}`})
 	w.runner.On([]string{"incus", "query", "local:/1.0/storage-pools?recursion=1"}, runtest.Response{Stdout: `[]`})
 	// Unmanaged bridges (Docker's) do not count.
@@ -327,6 +356,7 @@ func TestInitPicksAnotherPoolAndBridge(t *testing.T) {
 	w := newInitWorld(t)
 	w.runner = &runtest.Fake{T: t}
 	w.runner.On([]string{"/usr/bin/tofu", "version", "-json"}, runtest.Response{Stdout: `{"terraform_version":"1.13.9"}`})
+	scriptTailscale(w.runner)
 	w.runner.On([]string{"incus", "query", "local:/1.0"}, runtest.Response{Stdout: `{}`})
 	w.runner.On([]string{"incus", "query", "local:/1.0/storage-pools?recursion=1"}, runtest.Response{Stdout: `[{"name":"tank"}]`})
 	w.runner.On([]string{"incus", "query", "local:/1.0/networks?recursion=1"}, runtest.Response{Stdout: `[{"name":"lxdbr1","type":"bridge","managed":true}]`})
@@ -347,7 +377,7 @@ func TestInitSSHKeyMissing(t *testing.T) {
 	if err := os.Remove(filepath.Join(w.home, ".ssh", "id_ed25519.pub")); err != nil {
 		t.Fatal(err)
 	}
-	requiredFails(t, w, "ssh_key", "ssh-keygen -t ed25519")
+	requiredFails(t, w, "ssh_key", "ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ''")
 }
 
 func TestInitSSHKeyInvalidIsSkipped(t *testing.T) {
@@ -407,5 +437,206 @@ func TestInitTextOutput(t *testing.T) {
 	o = runCLI(t, w.deps(), "init", "--config", w.cfgPath())
 	if o.code != 0 || !strings.Contains(o.stdout, "Wrote "+w.cfgPath()) || !strings.Contains(o.stdout, "env create demo --apply") {
 		t.Errorf("code = %d\n%s\n%s", o.code, o.stdout, o.stderr)
+	}
+}
+
+// The file init writes by default is read by default, so the next steps
+// leave --config out; they keep it when PROVINCE_CONFIG names another file.
+func TestInitNextStepsOmitConfigFlagForTheDefaultPath(t *testing.T) {
+	w := newInitWorld(t)
+	def := filepath.Join(w.home, ".config", "province", "province.yaml")
+	o, d := w.runJSON()
+	if o.code != 0 || d.Config.Path != def || !slices.Contains(d.Next, "province env create demo --apply") {
+		t.Fatalf("code = %d, path = %q, next = %q", o.code, d.Config.Path, d.Next)
+	}
+	o, d = w.runJSON("--config", def, "--force")
+	if o.code != 0 || !slices.Contains(d.Next, "province env create demo --apply") {
+		t.Fatalf("--config <default>: code = %d, next = %q", o.code, d.Next)
+	}
+	w.env["XDG_CONFIG_HOME"] = filepath.Join(w.home, "xdg")
+	xdgDef := filepath.Join(w.home, "xdg", "province", "province.yaml")
+	o, d = w.runJSON()
+	if o.code != 0 || d.Config.Path != xdgDef || !slices.Contains(d.Next, "province env create demo --apply") {
+		t.Fatalf("XDG_CONFIG_HOME: code = %d, path = %q, next = %q", o.code, d.Config.Path, d.Next)
+	}
+	o, d = w.runJSON("--config", def, "--force")
+	if o.code != 0 || !slices.Contains(d.Next, "province --config "+shellQuote(def)+" env create demo --apply") {
+		t.Fatalf("~/.config under another XDG_CONFIG_HOME: code = %d, next = %q", o.code, d.Next)
+	}
+	w.env["PROVINCE_CONFIG"] = filepath.Join(w.home, "other.yaml")
+	o, d = w.runJSON("--config", def, "--force")
+	if o.code != 0 || !slices.Contains(d.Next, "province --config "+shellQuote(def)+" env create demo --apply") {
+		t.Fatalf("PROVINCE_CONFIG elsewhere: code = %d, next = %q", o.code, d.Next)
+	}
+}
+
+func TestInitTagFlag(t *testing.T) {
+	w := newInitWorld(t)
+	if o, _ := w.runJSON("--config", w.cfgPath(), "--tag", "tag:ci"); o.code != 0 {
+		t.Fatalf("code = %d\n%s", o.code, o.stdout)
+	}
+	cfg, err := config.Load(w.cfgPath())
+	if err != nil || cfg.Tailscale.Tag != "tag:ci" {
+		t.Fatalf("tag = %q, %v", cfg.Tailscale.Tag, err)
+	}
+	w = newInitWorld(t)
+	delete(w.env, "TS_AUTHKEY")
+	o, d := w.runJSON("--config", w.cfgPath(), "--tag", "tag:ci")
+	if _, fix := d.check(t, "TS_AUTHKEY"); o.code != 2 || !strings.Contains(fix, "tag:ci") || strings.Contains(fix, "tag:dev") {
+		t.Fatalf("code = %d, fix = %q", o.code, fix)
+	}
+}
+
+func TestInitBadTagRefusedBeforeAnyCheck(t *testing.T) {
+	w := newInitWorld(t)
+	o := runCLI(t, w.deps(), "--json", "init", "--config", w.cfgPath(), "--tag", "dev")
+	if o.code != 2 || !strings.Contains(o.stdout, `"code":"refused"`) || !strings.Contains(o.stdout, "must look like tag:") {
+		t.Fatalf("code = %d\n%s", o.code, o.stdout)
+	}
+	if n := len(w.runner.Calls()); n != 0 {
+		t.Fatalf("%d commands ran", n)
+	}
+	if _, err := os.Stat(w.cfgPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("config written: %v", err)
+	}
+}
+
+// incus's first-run hints (incus admin init, launch ubuntu/22.04) are not
+// what province wants, and their lines broke the table: keep the Error line.
+func TestInitDaemonErrorKeepsOnlyIncusErrorLine(t *testing.T) {
+	const firstRun = "If this is your first time running Incus on this machine, you should also run: incus admin init\n" +
+		"To start your first container, try: incus launch images:ubuntu/22.04\n" +
+		"Or for a virtual machine: incus launch images:ubuntu/22.04 --vm\n\n" +
+		"Error: You don't have the needed permissions to talk to the incus daemon (socket path: /var/lib/incus/unix.socket)\n"
+	w := newInitWorld(t)
+	incusDownWith(t, w, "you sudo", "you sudo", firstRun)
+	d := requiredFails(t, w, "incus_daemon", "sudo usermod -aG incus-admin you")
+	det := d.detail(t, "incus_daemon")
+	if !strings.Contains(det, "You don't have the needed permissions") || strings.Contains(det, "\n") || strings.Contains(det, "incus launch") {
+		t.Fatalf("detail = %q", det)
+	}
+	o := runCLI(t, w.deps(), "init", "--config", w.cfgPath())
+	if strings.Contains(o.stdout, "incus launch") {
+		t.Fatalf("text output:\n%s", o.stdout)
+	}
+
+	w = newInitWorld(t)
+	incusDownWith(t, w, "you incus-admin", "you incus-admin", "first line\nlast line\n\n")
+	defer func() {
+		w = newInitWorld(t)
+		incusDownWith(t, w, "you incus-admin", "you incus-admin", "Error: first\nhint\nError: second\n")
+		if det := requiredFails(t, w, "incus_daemon", "systemctl start incus").detail(t, "incus_daemon"); !strings.HasSuffix(det, "Error: second") {
+			t.Errorf("detail = %q, want the last Error line", det)
+		}
+	}()
+	d = requiredFails(t, w, "incus_daemon", "systemctl start incus")
+	if det := d.detail(t, "incus_daemon"); !strings.Contains(det, "last line") || strings.Contains(det, "first line") {
+		t.Fatalf("detail = %q", det)
+	}
+}
+
+// advised runs init on a world whose required checks pass and returns the
+// named advisory check, which must not change the exit code.
+func advised(t *testing.T, w *initWorld, name string) (ok bool, detail, fix, stdout string) {
+	t.Helper()
+	o, d := w.runJSON("--config", w.cfgPath())
+	if o.code != 0 || !d.Config.Written {
+		t.Fatalf("code = %d, config = %+v\n%s", o.code, d.Config, o.stdout)
+	}
+	for _, c := range d.Checks {
+		if c.Name == name {
+			if c.Required {
+				t.Errorf("%s is required", name)
+			}
+			return c.OK, c.Detail, c.Fix, o.stdout
+		}
+	}
+	t.Fatalf("no check %q", name)
+	return
+}
+
+func scriptServer(w *initWorld, server string) {
+	w.runner = &runtest.Fake{T: w.t}
+	w.runner.On([]string{"/usr/bin/tofu", "version", "-json"}, runtest.Response{Stdout: `{"terraform_version":"1.13.9"}`})
+	w.runner.On([]string{"incus", "query", "local:/1.0"}, runtest.Response{Stdout: server})
+	w.runner.On([]string{"incus", "query", "local:/1.0/storage-pools?recursion=1"}, runtest.Response{Stdout: poolsJSON})
+	w.runner.On([]string{"incus", "query", "local:/1.0/networks?recursion=1"}, runtest.Response{Stdout: netsJSON})
+	scriptTailscale(w.runner)
+}
+
+// Ubuntu 24.04's own incus, without qemu-system: containers work, VMs do not.
+func TestInitAdvisesQEMUForVMs(t *testing.T) {
+	w := newInitWorld(t)
+	scriptServer(w, `{"api_extensions":["network_bridge_acl_devices"],"environment":{"driver":"lxc","server_version":"6.0.5"}}`)
+	ok, _, fix, _ := advised(t, w, "incus_vm")
+	if ok || !strings.Contains(fix, "qemu-system") || !strings.Contains(fix, "systemctl restart incus") {
+		t.Fatalf("incus_vm: ok = %v, fix = %q", ok, fix)
+	}
+	if ok, _, _, _ := advised(t, newInitWorld(t), "incus_vm"); !ok {
+		t.Fatal("incus_vm not ok with qemu")
+	}
+}
+
+func TestInitAdvisesNewerIncusForIsolatedHosts(t *testing.T) {
+	w := newInitWorld(t)
+	scriptServer(w, `{"api_extensions":["network_acl"],"environment":{"driver":"lxc | qemu","server_version":"6.0.0"}}`)
+	ok, detail, fix, _ := advised(t, w, "incus_version")
+	if ok || !strings.Contains(detail, "6.0.0") || !strings.Contains(fix, "Zabbly") || !strings.Contains(fix, "6.0.4") {
+		t.Fatalf("incus_version: ok = %v, detail = %q, fix = %q", ok, detail, fix)
+	}
+	if ok, detail, _, _ := advised(t, newInitWorld(t), "incus_version"); !ok || !strings.Contains(detail, "6.0.5") {
+		t.Fatalf("incus_version with the extension: ok = %v, detail = %q", ok, detail)
+	}
+}
+
+func TestInitIncusDownSkipsTheAdvisedIncusRows(t *testing.T) {
+	w := newInitWorld(t)
+	incusDown(t, w, "you incus-admin", "you incus-admin")
+	d := requiredFails(t, w, "incus_daemon", "systemctl start incus")
+	for _, n := range []string{"incus_version", "incus_vm"} {
+		if det := d.detail(t, n); !strings.HasPrefix(det, "not checked") {
+			t.Errorf("%s detail = %q", n, det)
+		}
+	}
+}
+
+// ssh dev@<env> needs this machine on the tailnet; init advises it and
+// never prints the status output, which names the tailnet's machines.
+func TestInitAdvisesTailscale(t *testing.T) {
+	cases := map[string]struct {
+		onPath bool
+		resp   runtest.Response
+		ok     bool
+		want   string // in detail or fix
+	}{
+		"not installed": {false, runtest.Response{}, false, "tailscale.com/download"},
+		"down":          {true, runtest.Response{Code: 1, Stderr: "failed to connect to local tailscaled"}, false, "tailscale up"},
+		"logged out":    {true, runtest.Response{Stdout: `{"BackendState":"NeedsLogin","Self":{"DNSName":"laptop.tail1234.ts.net."}}`}, false, "NeedsLogin"},
+		"running":       {true, runtest.Response{Stdout: `{"BackendState":"Running","Self":{"DNSName":"laptop.tail1234.ts.net."}}`}, true, "Running"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newInitWorld(t)
+			w.runner = &runtest.Fake{T: t}
+			w.runner.On([]string{"/usr/bin/tofu", "version", "-json"}, runtest.Response{Stdout: `{"terraform_version":"1.13.9"}`})
+			w.runner.On([]string{"incus", "query", "local:/1.0"}, runtest.Response{Stdout: serverJSON})
+			w.runner.On([]string{"incus", "query", "local:/1.0/storage-pools?recursion=1"}, runtest.Response{Stdout: poolsJSON})
+			w.runner.On([]string{"incus", "query", "local:/1.0/networks?recursion=1"}, runtest.Response{Stdout: netsJSON})
+			if c.onPath {
+				w.runner.On([]string{"/usr/bin/tailscale", "status", "--json"}, c.resp)
+			} else {
+				delete(w.path, "tailscale")
+			}
+			ok, detail, fix, stdout := advised(t, w, "tailscale")
+			if ok != c.ok || !strings.Contains(detail+" "+fix, c.want) {
+				t.Fatalf("ok = %v, detail = %q, fix = %q", ok, detail, fix)
+			}
+			if !ok && !strings.Contains(fix, "tailscale up") {
+				t.Errorf("fix = %q", fix)
+			}
+			if strings.Contains(stdout, "tail1234") {
+				t.Errorf("printed the status output:\n%s", stdout)
+			}
+		})
 	}
 }

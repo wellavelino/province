@@ -321,7 +321,8 @@ func (b incusBackend) check() error {
 }
 
 // plan checks that the remote answers and has the pool and the network,
-// and, for an isolated host, that it can enforce the env's network ACL.
+// for a VM that the server has QEMU, and, for an isolated host, that it
+// can enforce the env's network ACL.
 func (b incusBackend) plan(ctx context.Context, md *Metadata) (planned, error) {
 	c, err := b.client()
 	if err != nil {
@@ -344,10 +345,23 @@ func (b incusBackend) plan(ctx context.Context, md *Metadata) (planned, error) {
 			return planned{}, errs.Preflightf("network %s not found on incus remote %s (see `incus network list %s:`)", h.Network, h.Remote, h.Remote)
 		}
 	}
+	if !md.vm() && !h.Isolated {
+		return planned{}, nil
+	}
+	s, err := c.Server(ctx)
+	if err != nil {
+		return planned{}, &errs.Error{Kind: errs.Preflight, Err: err}
+	}
+	if md.vm() && !s.VMs() {
+		return planned{}, errs.Preflightf("host %s cannot run VMs: incus remote %s reports instance drivers %q, without qemu. "+
+			"Install QEMU on the server (Ubuntu/Debian: sudo apt install qemu-system) and check that it has /dev/kvm, "+
+			"then restart Incus, which looks for QEMU only when it starts (sudo systemctl restart incus); "+
+			"`incus info %s:` then lists qemu under driver", h.Name, h.Remote, s.Driver, h.Remote)
+	}
 	if !h.Isolated {
 		return planned{}, nil
 	}
-	gws, err := b.planIsolated(ctx, c, md)
+	gws, err := b.planIsolated(ctx, c, md, s)
 	if err != nil {
 		return planned{}, err
 	}
@@ -357,14 +371,10 @@ func (b incusBackend) plan(ctx context.Context, md *Metadata) (planned, error) {
 // planIsolated checks that the server can enforce an ACL on the env's NIC
 // (in the host's project too: Incus before 6.0.6 and 6.22 cannot) and
 // returns the bridge's addresses, to which DNS and DHCP stay allowed.
-func (b incusBackend) planIsolated(ctx context.Context, c incus.Client, md *Metadata) ([]string, error) {
+func (b incusBackend) planIsolated(ctx context.Context, c incus.Client, md *Metadata, s incus.Server) ([]string, error) {
 	h := b.h
 	if n := tfgen.IncusACLName(md.Name); len(n) > 63 {
 		return nil, errs.Preflightf("host %s is isolated, and env %s's network ACL name %s would be over the 63 characters Incus allows: use an env name of at most 54 characters", h.Name, md.Name, n)
-	}
-	s, err := c.Server(ctx)
-	if err != nil {
-		return nil, &errs.Error{Kind: errs.Preflight, Err: err}
 	}
 	if !slices.Contains(s.Extensions, incus.ExtBridgeACLDevices) {
 		return nil, errs.Preflightf("host %s is isolated, but incus remote %s lacks API extension %s (network ACLs on a bridge NIC): upgrade Incus to 6.0.4 or later", h.Name, h.Remote, incus.ExtBridgeACLDevices)

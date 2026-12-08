@@ -59,6 +59,36 @@ type Server struct {
 	Extensions []string
 	Firewall   string // the firewall driver: nftables or xtables
 	Version    string // server_version: 6.0.7 on the LTS, 6.22 or 7.7 on feature releases
+	Driver     string // the instance drivers: "lxc | qemu", or "lxc" without QEMU
+}
+
+// UnmarshalJSON decodes a server from its /1.0 document.
+func (s *Server) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		Extensions  []string `json:"api_extensions"`
+		Environment struct {
+			Driver   string `json:"driver"`
+			Firewall string `json:"firewall"`
+			Version  string `json:"server_version"`
+		} `json:"environment"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	*s = Server{Extensions: raw.Extensions, Firewall: raw.Environment.Firewall, Version: raw.Environment.Version, Driver: raw.Environment.Driver}
+	return nil
+}
+
+// VMs reports whether the server can run virtual machines. Incus looks for
+// QEMU (and /dev/kvm) only when its daemon starts, so a server where QEMU
+// was installed later lists only lxc until incus is restarted.
+func (s Server) VMs() bool {
+	for _, d := range strings.Split(s.Driver, "|") {
+		if strings.TrimSpace(d) == "qemu" {
+			return true
+		}
+	}
+	return false
 }
 
 // Network is one network as the server reports it.
@@ -208,17 +238,11 @@ func (c *CLI) HasNetwork(ctx context.Context, network string) (bool, error) {
 
 // Server implements Client.
 func (c *CLI) Server(ctx context.Context) (Server, error) {
-	var raw struct {
-		Extensions  []string `json:"api_extensions"`
-		Environment struct {
-			Firewall string `json:"firewall"`
-			Version  string `json:"server_version"`
-		} `json:"environment"`
-	}
-	if err := c.query(ctx, "/1.0", &raw); err != nil {
+	var s Server
+	if err := c.query(ctx, "/1.0", &s); err != nil {
 		return Server{}, err
 	}
-	return Server{Extensions: raw.Extensions, Firewall: raw.Environment.Firewall, Version: raw.Environment.Version}, nil
+	return s, nil
 }
 
 // Network implements Client.

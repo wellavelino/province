@@ -12,11 +12,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
+	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/run"
 	"github.com/wellavelino/province/internal/secrets"
 )
@@ -45,6 +47,7 @@ type initResult struct {
 // initFound is what the checks detected for the starter config.
 type initFound struct {
 	pool, bridge, key string
+	tag               string // tailscale.tag, from --tag
 }
 
 const (
@@ -54,29 +57,35 @@ const (
 
 func (a *app) initCmd() *cobra.Command {
 	var force bool
+	var tag string
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Check this machine for Incus, OpenTofu, an SSH key and Tailscale keys, then write a starter site config",
 		Long: "Checks what an env on the local Incus needs: tofu on PATH, the incus daemon (initialised, usable by you), " +
-			"an SSH public key and TS_AUTHKEY (TS_API_KEY recommended). It installs nothing; each failed check names its fix. " +
+			"an SSH public key and TS_AUTHKEY (TS_API_KEY recommended). It also advises on Incus's version (isolated hosts need 6.0.4 or later), " +
+			"QEMU for --kind vm, and Tailscale on this machine (ssh dev@<env> needs it). It installs nothing; each failed check names its fix. " +
 			"When every required check passes it writes a starter site config to --config, else $PROVINCE_CONFIG, " +
-			"else $XDG_CONFIG_HOME/province/province.yaml, and prints the commands to create a first env. " +
-			"An existing file is kept unless --force.",
+			"else $XDG_CONFIG_HOME/province/province.yaml (~/.config/province/province.yaml), the file every command reads when nothing names another, " +
+			"and prints the commands to create a first env. An existing file is kept unless --force.",
 		Args: exactArgs(0),
 		RunE: a.action(func(cmd *cobra.Command, _ []string) error {
-			return a.runInit(cmd.Context(), force)
+			return a.runInit(cmd.Context(), force, tag)
 		}),
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "overwrite an existing config file")
+	cmd.Flags().StringVar(&tag, "tag", "tag:dev", "the starter's tailscale.tag: the tag your TS_AUTHKEY is for")
 	return cmd
 }
 
-func (a *app) runInit(ctx context.Context, force bool) error {
+func (a *app) runInit(ctx context.Context, force bool, tag string) error {
+	if !config.ValidTag(tag) {
+		return errs.Refusedf("--tag must look like tag:<name>, got %q", tag)
+	}
 	path, err := a.initPath()
 	if err != nil {
 		return err
 	}
-	checks, found := a.initChecks(ctx)
+	checks, found := a.initChecks(ctx, tag)
 	res := initResult{Checks: checks, Config: initConfig{Path: path}}
 
 	var failed []string
@@ -120,19 +129,15 @@ func (a *app) initPath() (string, error) {
 	if a.configPath != "" {
 		return filepath.Abs(a.configPath)
 	}
-	dir := a.deps.Getenv("XDG_CONFIG_HOME")
-	if dir == "" {
-		home := a.deps.Getenv("HOME")
-		if home == "" {
-			return "", errs.Refusedf("HOME is not set: pass --config")
-		}
-		dir = filepath.Join(home, ".config")
+	p := a.defaultConfigPath()
+	if p == "" {
+		return "", errs.Refusedf("HOME is not set: pass --config")
 	}
-	return filepath.Join(dir, "province", "province.yaml"), nil
+	return p, nil
 }
 
-func (a *app) initChecks(ctx context.Context) ([]initCheck, initFound) {
-	var found initFound
+func (a *app) initChecks(ctx context.Context, tag string) ([]initCheck, initFound) {
+	found := initFound{tag: tag}
 	checks := []initCheck{a.checkTofu(ctx)}
 	checks = append(checks, a.checkIncus(ctx, &found)...)
 	checks = append(checks, a.checkSSHKey(&found))
@@ -141,7 +146,7 @@ func (a *app) initChecks(ctx context.Context) ([]initCheck, initFound) {
 		required bool
 		fix      string
 	}{
-		{secrets.EnvAuthKey, true, "export TS_AUTHKEY='tskey-auth-…' (an auth key for tag:dev; README: Tailscale setup)"},
+		{secrets.EnvAuthKey, true, "export TS_AUTHKEY='tskey-auth-…' (an auth key for " + tag + "; README: Tailscale setup)"},
 		{secrets.EnvAPIKey, false, "export TS_API_KEY='tskey-api-…' (recommended: env destroy then deletes the env's tailnet node)"},
 	} {
 		c := initCheck{Name: k.name, Required: k.required, OK: a.deps.Getenv(k.name) != ""}
@@ -152,6 +157,7 @@ func (a *app) initChecks(ctx context.Context) ([]initCheck, initFound) {
 		}
 		checks = append(checks, c)
 	}
+	checks = append(checks, a.checkTailscale(ctx))
 	return checks, found
 }
 
@@ -203,7 +209,9 @@ func (a *app) checkIncus(ctx context.Context, found *initFound) []initCheck {
 	daemon := initCheck{Name: "incus_daemon", Required: true}
 	pool := initCheck{Name: "incus_storage_pool", Required: true}
 	bridge := initCheck{Name: "incus_bridge", Required: true}
-	all := func() []initCheck { return []initCheck{bin, daemon, pool, bridge} }
+	version := initCheck{Name: "incus_version"}
+	vm := initCheck{Name: "incus_vm"}
+	all := func() []initCheck { return []initCheck{bin, daemon, pool, bridge, version, vm} }
 	skip := func(why string, cs ...*initCheck) {
 		for _, c := range cs {
 			c.Detail = "not checked: " + why
@@ -213,17 +221,21 @@ func (a *app) checkIncus(ctx context.Context, found *initFound) []initCheck {
 	p, err := a.lookPath("incus")
 	if err != nil {
 		bin.Detail, bin.Fix = "not on PATH", "install Incus: https://linuxcontainers.org/incus/docs/main/installing/"
-		skip("needs incus", &daemon, &pool, &bridge)
+		skip("needs incus", &daemon, &pool, &bridge, &version, &vm)
 		return all()
 	}
 	bin.OK, bin.Detail = true, p
 
-	if _, err := a.output(ctx, "incus", "query", "local:/1.0"); err != nil {
-		daemon.Detail, daemon.Fix = "the local Incus daemon does not answer: "+err.Error(), a.incusAccessFix(ctx)
-		skip("needs the daemon", &pool, &bridge)
+	out, err := a.output(ctx, "incus", "query", "local:/1.0")
+	if err != nil {
+		daemon.Detail, daemon.Fix = "the local Incus daemon does not answer: "+lastErrorLine(err), a.incusAccessFix(ctx)
+		skip("needs the daemon", &pool, &bridge, &version, &vm)
 		return all()
 	}
 	daemon.OK, daemon.Detail = true, "answers on remote local"
+	var server incus.Server
+	_ = json.Unmarshal(out, &server) // a bad answer leaves it empty: both rows advise
+	a.checkIncusServer(server, &version, &vm)
 
 	var pools []struct {
 		Name string `json:"name"`
@@ -271,6 +283,87 @@ func (a *app) checkIncus(ctx context.Context, found *initFound) []initCheck {
 		bridge.Fix = fixIncusInit
 	}
 	return all()
+}
+
+// checkIncusServer fills the advisory rows on what the server reports:
+// ACLs on bridge NICs (isolated hosts) and QEMU (--kind vm).
+func (a *app) checkIncusServer(s incus.Server, version, vm *initCheck) {
+	v := s.Version
+	if v == "" {
+		v = "unknown"
+	}
+	if slices.Contains(s.Extensions, incus.ExtBridgeACLDevices) {
+		version.OK, version.Detail = true, "Incus "+v
+	} else {
+		version.Detail = "Incus " + v + " lacks network ACLs on bridge NICs, which isolated hosts need"
+		version.Fix = "for isolated: true, use Incus 6.0.4 or later, e.g. the Zabbly packages (6.0 LTS): https://github.com/zabbly/incus"
+	}
+	d := s.Driver
+	if d == "" {
+		d = "none reported"
+	}
+	if s.VMs() {
+		vm.OK, vm.Detail = true, "drivers: "+d
+	} else {
+		vm.Detail = "no qemu driver (drivers: " + d + "): --kind vm will be refused"
+		vm.Fix = "for --kind vm, on Ubuntu's own incus package: sudo apt install qemu-system (with /dev/kvm), then sudo systemctl restart incus"
+	}
+}
+
+// lastErrorLine is the line of a failed command's stderr that says what
+// went wrong: its last "Error:" line, else its last line. incus prints
+// first-run hints before it, which are not what province wants.
+func lastErrorLine(err error) string {
+	var ee *run.ExitError
+	if errors.As(err, &ee) {
+		var last, lastErr string
+		for _, l := range strings.Split(ee.Stderr, "\n") {
+			l = strings.TrimSpace(l)
+			if strings.HasPrefix(l, "Error:") {
+				lastErr = l
+			}
+			if l != "" {
+				last = l
+			}
+		}
+		if lastErr != "" {
+			return lastErr
+		}
+		if last != "" {
+			return last
+		}
+	}
+	msg, _, _ := strings.Cut(err.Error(), "\n")
+	return msg
+}
+
+// checkTailscale advises Tailscale on this machine: ssh dev@<env> goes over
+// the tailnet. Only the backend state is read: the rest of the status
+// names the tailnet's machines.
+func (a *app) checkTailscale(ctx context.Context) initCheck {
+	const fix = "install Tailscale on the machine you ssh from (https://tailscale.com/download) and run: sudo tailscale up"
+	c := initCheck{Name: "tailscale"}
+	bin, err := a.lookPath("tailscale")
+	if err != nil {
+		c.Detail, c.Fix = "not on PATH: ssh dev@<env> needs this machine on your tailnet", fix
+		return c
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := a.output(ctx, bin, "status", "--json")
+	var st struct{ BackendState string }
+	if err == nil {
+		err = json.Unmarshal(out, &st)
+	}
+	switch {
+	case err != nil:
+		c.Detail, c.Fix = "tailscale status failed: is tailscaled running?", "sudo tailscale up"
+	case st.BackendState != "Running":
+		c.Detail, c.Fix = "this machine is not on a tailnet (state "+st.BackendState+")", "sudo tailscale up"
+	default:
+		c.OK, c.Detail = true, "Running"
+	}
+	return c
 }
 
 func (a *app) queryJSON(ctx context.Context, path string, v any) error {
@@ -342,7 +435,7 @@ func (a *app) checkSSHKey(found *initFound) initCheck {
 		}
 	}
 	c.Detail = "no public key in ~/.ssh (" + strings.Join(sshKeyNames, ", ") + ")"
-	c.Fix = "ssh-keygen -t ed25519"
+	c.Fix = "ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ''"
 	return c
 }
 
@@ -379,7 +472,7 @@ func writeStarter(path, home string, f initFound) error {
 		"state_dir: ~/province\n" +
 		"user: dev\n" +
 		"ssh_public_keys: [" + yamlString(key) + "]\n" +
-		"tailscale: { tag: \"tag:dev\" }\n" +
+		"tailscale: { tag: " + yamlString(f.tag) + " }\n" +
 		"hosts:\n" +
 		"  - { " + host + " }\n"
 	dir := filepath.Dir(path)
@@ -414,10 +507,15 @@ func yamlString(s string) string {
 }
 
 // initNext is the commands to run next, as they can be pasted: with
-// --config unless $PROVINCE_CONFIG already names the file.
+// --config unless the commands read the file without it, because
+// $PROVINCE_CONFIG names it, or it is the default file and
+// $PROVINCE_CONFIG is unset.
 func (a *app) initNext(path string) []string {
 	p := "province"
-	if env := a.deps.Getenv("PROVINCE_CONFIG"); env == "" || !samePath(env, path) {
+	env := a.deps.Getenv("PROVINCE_CONFIG")
+	def := a.defaultConfigPath()
+	read := (env != "" && samePath(env, path)) || (env == "" && def != "" && samePath(def, path))
+	if !read {
 		p += " --config " + shellQuote(path)
 	}
 	return []string{
