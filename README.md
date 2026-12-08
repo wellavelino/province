@@ -5,7 +5,8 @@
 <p align="center"><b>Throwaway dev environments on hardware you own, for you and your AI agents.</b><br>
 Incus or Proxmox · Tailscale · one binary, no server</p>
 
-<p align="center"><img src="docs/assets/demo.gif" alt="Demo: install province v0.1.0, bake the agent image, then a Claude Code agent creates a throwaway VM with province, investigates issue #29 in it, comments its findings and destroys the VM" width="800"></p>
+<p align="center"><img src="docs/assets/demo.gif" alt="Demo: a person asks Claude Code to verify a fix in a throwaway VM. Claude creates a VM with province, runs the tests for issue #29 in it over ssh, destroys the VM and reports in the chat" width="800"><br>
+<sub>A person asks Claude Code to verify a fix in a throwaway VM. The agent image was baked beforehand, which needs a clone of this repo.</sub></p>
 
 Province creates, sets up, moves and publishes development environments on your own Proxmox VE or Incus hosts, one command each, so you and your AI agents can go from idea to running pilot without clicking through a hypervisor UI.
 
