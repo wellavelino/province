@@ -28,7 +28,8 @@ STEP=inputs
 on_exit() {
   local rc=$?
   if [ "$rc" -ne 0 ]; then
-    # A newline first: the step's own stderr may not end with one.
+    # A newline first: the step's own stderr may not end with one (when it
+    # does, the guest output shows a blank line here).
     printf '\n' >&2
     log "failed at $STEP (exit $rc)"
   fi
