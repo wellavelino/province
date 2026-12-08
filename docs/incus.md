@@ -80,7 +80,7 @@ A guest that is stopped can be started with `incus start <remote>:<name>`; comma
 
 ## Docker
 
-`--docker` in a container needs Incus 6.0.6 or later (6.19 or later outside the 6.0 LTS), or a distribution build with the fix. Ubuntu 24.04's own `incus` package (6.0.0) does not work, even after `apt upgrade`: use the [Zabbly](https://github.com/zabbly/incus) 6.0 LTS packages, or make the env a VM (`--kind vm`), which works on 6.0.0.
+`--docker` in a container needs Incus 6.0.6 or later (6.19 or later outside the 6.0 LTS), or a distribution build with the fix. Ubuntu 24.04's own `incus` package (6.0.0) is not supported for `--docker` containers: Docker installs but cannot run any container, even after `apt upgrade`. Instead, use the [Zabbly](https://github.com/zabbly/incus) 6.0 LTS packages, or make the env a VM (`--kind vm`), which works on 6.0.0.
 
 With `--docker`, the bootstrap ends by running one container: Docker's own `docker-init` (`/usr/libexec/docker/docker-init`), imported as a one-file image, so it needs no registry. If that container cannot start, the bootstrap fails (`status: bootstrap_failed`) and shows Docker's error. A guest whose Docker has no `docker-init` there skips the check (the `--verbose` output says so).
 

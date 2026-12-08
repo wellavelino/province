@@ -57,7 +57,7 @@ Status: v1. Containers on both backends; VMs (`--kind vm`) on Incus only, Proxmo
 
 **A Tailscale tailnet**, where every environment joins tagged (for example `tag:dev`): an auth key (`TS_AUTHKEY`) and, recommended, an API access token (`TS_API_KEY`). See [Tailscale setup](#tailscale-setup). The machine you ssh from must be on the same tailnet, with MagicDNS on (the default): [install Tailscale](https://tailscale.com/download) there and run `sudo tailscale up`.
 
-**For `--docker` in a container on Incus**: Incus 6.0.6 or later (6.19 or later outside the 6.0 LTS), or a distribution build with the fix. Ubuntu 24.04's own `incus` package (6.0.0) does not work, even after `apt upgrade`: use the [Zabbly](https://github.com/zabbly/incus) 6.0 LTS packages, or `--kind vm`. Details: [Docker on Incus](docs/incus.md#docker).
+**For `--docker` in a container on Incus**: Incus 6.0.6 or later (6.19 or later outside the 6.0 LTS), or a distribution build with the fix. Ubuntu 24.04's own `incus` package (6.0.0) is not supported for `--docker` containers: Docker installs but cannot run any container, even after `apt upgrade`. Instead, use the [Zabbly](https://github.com/zabbly/incus) 6.0 LTS packages, or `--kind vm`. Details: [Docker on Incus](docs/incus.md#docker).
 
 **Your site config**, a YAML file in your own private repo. Province reads its path from `--config`, else `PROVINCE_CONFIG`, else `~/.config/province/province.yaml` (`$XDG_CONFIG_HOME/province/province.yaml`) if it exists, which is where `province init` writes it.
 
