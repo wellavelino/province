@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,8 +36,8 @@ func (a *app) writeError(err error) {
 		if errors.As(err, new(reported)) {
 			return
 		}
-		b, _ := json.Marshal(errorDoc{Error: msg, Code: errs.KindOf(err), GuestOutput: guest})
-		_ = a.print(string(b) + "\n")
+		s, _ := encodeJSON(errorDoc{Error: msg, Code: errs.KindOf(err), GuestOutput: guest}, "")
+		_ = a.print(s)
 		return
 	}
 	fmt.Fprintf(a.stderr, "province: %s\n", escapeControl(msg))

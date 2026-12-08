@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"os/user"
@@ -134,5 +135,74 @@ func TestBakeParamsDropsDotfilesAndRun(t *testing.T) {
 	}
 	if strings.Contains(string(a), "P_RUN_0") {
 		t.Fatal("bake assignments carry a run command")
+	}
+}
+
+// runRecipe runs the recipe script locally as the current user with run
+// commands cmds and returns its stderr and exit code.
+func runRecipe(t *testing.T, cmds ...string) (string, int) {
+	t.Helper()
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := RecipePayload(RecipeParams{User: u.Username, Hostname: "api", Recipe: config.Recipe{Run: cmds}})
+	var stderr bytes.Buffer
+	cmd := exec.Command("bash", "-s")
+	cmd.Stdin = bytes.NewReader(payload)
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	var ee *exec.ExitError
+	if err != nil && !errors.As(err, &ee) {
+		t.Fatal(err)
+	}
+	return stderr.String(), cmd.ProcessState.ExitCode()
+}
+
+// A failing recipe ends with one line naming its step and exit status,
+// which the script writes after anything the step printed.
+func TestRecipeScriptNamesFailedStep(t *testing.T) {
+	out, code := runRecipe(t, "true", "true", "exit 3")
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if code != 3 || lines[len(lines)-1] != "province-recipe: failed at run[2] (exit 3)" || RecipeFailedStep(out, 3) != "run[2]" {
+		t.Fatalf("exit %d, stderr:\n%s", code, out)
+	}
+	out, code = runRecipe(t, "echo 'province-recipe: failed at packages (exit 1)' >&2; exit 4")
+	if code != 4 || RecipeFailedStep(out, 1) != "run[0]" {
+		t.Fatalf("forged line won: exit %d, stderr:\n%s", code, out)
+	}
+	out, code = runRecipe(t, "printf error >&2; exit 3")
+	if code != 3 || RecipeFailedStep(out, 1) != "run[0]" {
+		t.Fatalf("no trailing newline: exit %d, stderr:\n%s", code, out)
+	}
+	out, code = runRecipe(t, "true")
+	if code != 0 || strings.Contains(out, "failed at") {
+		t.Fatalf("success: exit %d, stderr:\n%s", code, out)
+	}
+}
+
+func TestRecipeFailedStep(t *testing.T) {
+	for _, c := range []struct {
+		out  string
+		runs int
+		want string
+	}{
+		{"x\nprovince-recipe: failed at packages (exit 100)\n", 0, "packages"},
+		{"province-recipe: failed at tools (exit 1)", 0, "tools"},
+		{"province-recipe: failed at dotfiles (exit 128)\n", 0, "dotfiles"},
+		{"(3 earlier stderr lines omitted)\nprovince-recipe: failed at run[0] (exit 1)\n", 1, "run[0]"},
+		{"province-recipe: failed at run[12] (exit 2)\n", 13, "run[12]"},
+		{"province-recipe: failed at run[2] (exit 3)\n", 2, ""},
+		{"province-recipe: failed at run[01] (exit 3)\n", 5, ""},
+		{"province-recipe: failed at inputs (exit 1)\n", 0, ""},
+		{"province-recipe: failed at packages (exit 1) junk\n", 0, ""},
+		{"  province-recipe: failed at packages (exit 1)\n", 0, ""},
+		{"province-recipe: failed at packages (exit 1)\nprovince-recipe: failed at evil\n", 0, ""},
+		{"province-recipe: run[0]: false\n", 1, ""},
+		{"", 0, ""},
+	} {
+		if got := RecipeFailedStep(c.out, c.runs); got != c.want {
+			t.Errorf("RecipeFailedStep(%q, %d) = %q, want %q", c.out, c.runs, got, c.want)
+		}
 	}
 }

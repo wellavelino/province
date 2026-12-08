@@ -99,9 +99,7 @@ func (a *app) envCreateCmd() *cobra.Command {
 				return err
 			}
 			return a.emit(res, func(w io.Writer) {
-				for _, s := range res.Warnings {
-					fmt.Fprintf(w, "warning: %s\n", s)
-				}
+				// Warnings went to stderr as they happened.
 				if res.Status == env.StatusBootstrapped {
 					fmt.Fprintf(w, "Created %s on %s (%s), tailnet IP %s\n%s\n", res.Name, res.Host, env.GuestRef(res.VMID, res.Instance), res.TailscaleIP, res.SSH)
 					if res.Recipe != nil {
@@ -134,8 +132,8 @@ func (a *app) envCreateCmd() *cobra.Command {
 	fl.IntVar(&o.Expose, "expose", 0, "publish this guest port on the public internet through Tailscale Funnel (https://<name>.<tailnet>.ts.net/); refused on untrusted hosts")
 	fl.StringVar(&o.Recipe, "recipe", "", "recipe from the site config to apply after bootstrap (default: the recorded one, then defaults.recipe; none for none)")
 	fl.BoolVar(&o.Apply, "apply", false, "apply the plan and bootstrap the guest")
-	fl.StringVar(&ttl, "ttl", "", "time to live from --apply, e.g. 2h, 24h or 7d; `env gc --yes` destroys the env once it has expired (untrusted hosts: at most, and by default, their max_ttl)")
-	fl.BoolVar(&o.Protect, "protect", false, "protect the env: env destroy and env gc refuse it until `env protect --off` (refused on untrusted hosts)")
+	fl.StringVar(&ttl, "ttl", "", "time to live from --apply, a `duration` such as 2h, 24h or 7d; env gc --yes destroys the env once it has expired (untrusted hosts: at most, and by default, their max_ttl)")
+	fl.BoolVar(&o.Protect, "protect", false, "protect the env: env destroy and env gc refuse it until env protect --off (refused on untrusted hosts)")
 	fl.BoolVar(&o.Yes, "yes", false, "confirm publishing a port on the public internet (--expose, or a port recorded by an earlier plan)")
 	return cmd
 }
@@ -182,9 +180,9 @@ func (a *app) envListCmd() *cobra.Command {
 			}
 			return a.emit(listResult{Envs: views}, func(w io.Writer) {
 				tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-				fmt.Fprintln(tw, "NAME\tHOST\tGUEST\tSTATUS\tLIVE\tRECIPE\tTAILNET IP\tPUBLIC URL\tEXPIRES")
+				fmt.Fprintln(tw, "NAME\tHOST\tKIND\tGUEST\tSTATUS\tLIVE\tRECIPE\tTAILNET IP\tPUBLIC URL\tEXPIRES")
 				for _, v := range views {
-					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.Host, guestColumn(v.VMID, v.Instance), v.Status, v.LiveStatus, v.Recipe, v.TailscaleIP, v.PublicURL, expiry(v))
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.Host, v.Kind, guestColumn(v.VMID, v.Instance), v.Status, v.LiveStatus, v.Recipe, v.TailscaleIP, v.PublicURL, expiry(v))
 				}
 				tw.Flush()
 				for _, v := range views {
@@ -213,11 +211,11 @@ func (a *app) envShowCmd() *cobra.Command {
 			}
 			return a.emit(v, func(w io.Writer) {
 				if v.Instance != "" || v.Backend == config.BackendIncus {
-					fmt.Fprintf(w, "name:         %s\nhost:         %s (incus)\ninstance:     %s\nstatus:       %s\nlive:         %s\n",
-						v.Name, v.Host, guestColumn(0, v.Instance), v.Status, v.LiveStatus)
+					fmt.Fprintf(w, "name:         %s\nkind:         %s\nhost:         %s (incus)\ninstance:     %s\nstatus:       %s\nlive:         %s\n",
+						v.Name, v.Kind, v.Host, guestColumn(0, v.Instance), v.Status, v.LiveStatus)
 				} else {
-					fmt.Fprintf(w, "name:         %s\nhost:         %s (node %s)\nvmid:         %d\nstatus:       %s\nlive:         %s\n",
-						v.Name, v.Host, v.Node, v.VMID, v.Status, v.LiveStatus)
+					fmt.Fprintf(w, "name:         %s\nkind:         %s\nhost:         %s (node %s)\nvmid:         %d\nstatus:       %s\nlive:         %s\n",
+						v.Name, v.Kind, v.Host, v.Node, v.VMID, v.Status, v.LiveStatus)
 				}
 				if v.Recipe != "" {
 					fmt.Fprintf(w, "recipe:       %s\n", v.Recipe)
@@ -228,7 +226,7 @@ func (a *app) envShowCmd() *cobra.Command {
 				if v.Untrusted {
 					fmt.Fprintf(w, "untrusted:    yes (VM, isolated, ttl capped, never published; tag %s)\n", v.Tag)
 				}
-				fmt.Fprintf(w, "size:        %d cores, %d MiB, %d GiB\ndocker:       %v\ntailnet IP:   %s\n", v.CPU, v.RAM, v.Disk, v.Docker, v.TailscaleIP)
+				fmt.Fprintf(w, "size:         %d cores, %d MiB, %d GiB\ndocker:       %v\ntailnet IP:   %s\n", v.CPU, v.RAM, v.Disk, v.Docker, v.TailscaleIP)
 				if v.SSH != "" {
 					fmt.Fprintf(w, "ssh:          %s\n", v.SSH)
 				}
@@ -273,10 +271,8 @@ func (a *app) envDestroyCmd() *cobra.Command {
 				return err
 			}
 			return a.emit(res, func(w io.Writer) {
+				// Warnings went to stderr as they happened.
 				fmt.Fprintf(w, "Destroyed %s (%s on %s)\n", res.Name, env.GuestRef(res.VMID, res.Instance), res.Host)
-				for _, s := range res.Warnings {
-					fmt.Fprintf(w, "warning: %s\n", s)
-				}
 				a.writeGuestOutput(w, res.GuestOutput, false)
 			})
 		}),
@@ -400,7 +396,7 @@ func (a *app) envProtectCmd() *cobra.Command {
 func (a *app) envGCCmd() *cobra.Command {
 	var yes bool
 	cmd := &cobra.Command{
-		Use:   "gc --yes",
+		Use:   "gc [--yes]",
 		Short: "Destroy every expired environment (--ttl) that is not protected",
 		Args:  exactArgs(0),
 		RunE: a.action(func(cmd *cobra.Command, _ []string) error {
@@ -420,9 +416,6 @@ func (a *app) envGCCmd() *cobra.Command {
 					switch e.Outcome {
 					case env.GCDestroyed:
 						fmt.Fprintf(w, "Destroyed %s (%s on %s), expired %s\n", e.Name, env.GuestRef(e.VMID, e.Instance), e.Host, e.ExpiresAt.Format(time.RFC3339))
-						for _, s := range e.Warnings {
-							fmt.Fprintf(w, "warning: %s: %s\n", e.Name, s)
-						}
 						a.writeGuestOutput(w, e.GuestOutput, false)
 					case env.GCSkipped:
 						fmt.Fprintf(w, "Skipped %s (%s), expired %s\n", e.Name, e.Reason, e.ExpiresAt.Format(time.RFC3339))

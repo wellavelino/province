@@ -101,7 +101,9 @@ func (m *Mover) Prune(ctx context.Context, o PruneOpts) (*PruneResult, error) {
 			og, err = c.ListGuests(ctx, other.Node)
 		}
 		if err != nil {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("host %s not checked for a copy: %v", other.Name, err))
+			w := fmt.Sprintf("host %s not checked for a copy: %v", other.Name, err)
+			res.Warnings = append(res.Warnings, w)
+			m.logf("warning: %s", w)
 			continue
 		}
 		for _, x := range og {

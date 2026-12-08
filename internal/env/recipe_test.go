@@ -2,12 +2,14 @@ package env
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
+	"github.com/wellavelino/province/internal/run"
 )
 
 func withRecipes(r *rig) {
@@ -94,7 +96,8 @@ func TestCreateRecipeFailureIsFailedAndNamesProvision(t *testing.T) {
 		return nil
 	}
 	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Recipe: "base", Apply: true})
-	if errs.KindOf(err) != errs.Failed || !strings.Contains(err.Error(), "province env provision demo") {
+	if errs.KindOf(err) != errs.Failed || !strings.HasPrefix(err.Error(), "created demo (") ||
+		!strings.Contains(err.Error(), " but recipe base failed; fix it, then run `province env provision demo --recipe base`: apt-get") {
 		t.Fatalf("err = %v", err)
 	}
 	if md := r.metadata(t, "demo"); md.Status != StatusBootstrapped || md.Recipe != "base" {
@@ -132,5 +135,48 @@ func TestProvisionRefusesUnbootstrapped(t *testing.T) {
 	seed(t, r, Metadata{Name: "demo", Host: "pve1", Status: StatusPlanned})
 	if _, err := r.m.Provision(ctx, "demo", "go"); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "not bootstrapped") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// failRecipe makes the recipe exec (bash -s) in pve1's guest fail with err.
+func failRecipe(r *rig, err error) {
+	r.hosts["pve1"].Fail = func(call string) error {
+		if strings.HasPrefix(call, "pve1 Exec") && strings.HasSuffix(call, "bash -s") {
+			return err
+		}
+		return nil
+	}
+}
+
+const recipeStderr = "province-recipe: run[2]: exit 3\nprovince-recipe: failed at run[2] (exit 3)\n"
+
+// A failing env provision names the step and exit status the recipe
+// reported, and the command to re-run; the guest's lines stay apart.
+func TestProvisionFailureNamesStep(t *testing.T) {
+	r := newRig(t)
+	withRecipes(r)
+	r.m.Cfg.Recipes["rp"] = config.Recipe{Run: []string{"true", "true", "exit 3"}}
+	bootstrapped(t, r)
+	failRecipe(r, fmt.Errorf("pct exec 105 on pve1: %w", run.MarkGuest(&run.ExitError{Cmd: "pct exec 105 -- bash -s", Code: 3, Stderr: recipeStderr})))
+	_, err := r.m.Provision(ctx, "demo", "rp")
+	want := "recipe rp failed at run[2] (exit 3); fix it, then run `province env provision demo --recipe rp`: pct exec 105 on pve1: "
+	if errs.KindOf(err) != errs.Failed || !strings.HasPrefix(err.Error(), want) || errs.GuestOutput(err) != strings.TrimRight(recipeStderr, "\n") && errs.GuestOutput(err) != recipeStderr {
+		t.Fatalf("err = %v, guest output %q", err, errs.GuestOutput(err))
+	}
+	if md := r.metadata(t, "demo"); md.Recipe != "" {
+		t.Fatalf("recipe recorded after a failure: %q", md.Recipe)
+	}
+
+	// No step it can trust: the hint without one.
+	for _, e := range []error{
+		errors.New("ssh: connection reset"),
+		run.MarkGuest(&run.ExitError{Cmd: "bash -s", Code: 3, Stderr: "province-recipe: failed at run[7] (exit 3)\n"}),
+	} {
+		failRecipe(r, e)
+		_, err = r.m.Provision(ctx, "demo", "rp")
+		if errs.KindOf(err) != errs.Failed || !strings.HasPrefix(err.Error(), "recipe rp failed") || strings.Contains(err.Error(), "run[7]") ||
+			!strings.Contains(err.Error(), "; fix it, then run `province env provision demo --recipe rp`: ") {
+			t.Fatalf("err = %v", err)
+		}
 	}
 }

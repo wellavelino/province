@@ -9,7 +9,7 @@ import (
 	"github.com/wellavelino/province/internal/errs"
 )
 
-// load reads an environment's metadata; an unknown env is a plain failure.
+// load reads an environment's metadata; an unknown env is refused.
 func (m *Manager) load(name string) (*Metadata, error) {
 	if err := config.ValidName(name); err != nil {
 		return nil, &errs.Error{Kind: errs.Refused, Err: err}

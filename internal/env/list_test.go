@@ -108,7 +108,7 @@ func TestShow(t *testing.T) {
 	}
 
 	_, err = r.m.Show(ctx, "nope")
-	if err == nil || errs.ExitCode(err) != 1 || !strings.Contains(err.Error(), "not found") {
+	if err == nil || errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("unknown env: %v", err)
 	}
 }

@@ -184,6 +184,12 @@ On an Incus host, a VM image can carry a recipe's packages and tools, so creatin
 
 ## When a recipe fails
 
-During `env create --apply`, a failing recipe does not undo the env: it is bootstrapped and on the tailnet. The command exits 1, names the step that failed, and tells you to fix the recipe and run `province env provision <name>`.
+During `env create --apply`, a failing recipe does not undo the env: it is bootstrapped and on the tailnet. The command exits 1, names the step that failed and its exit status, and tells you to fix the recipe and run `province env provision <name> --recipe <recipe>`. A failing `env provision` says the same:
+
+```
+province: recipe go failed at run[2] (exit 3); fix it, then run `province env provision api --recipe go`: …
+```
+
+The step is `packages`, `tools`, `dotfiles` or `run[N]`, the Nth `run` command counting from 0. The recipe's last line of output, `province-recipe: failed at <step> (exit <status>)`, is where province reads it.
 
 With `--verbose`, the output of each step goes to stderr with a `province-recipe:` prefix; without it, only a failure shows the last lines, under `guest output:`. A failing `run` command stops the list at that command.

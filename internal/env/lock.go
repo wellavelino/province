@@ -2,7 +2,6 @@ package env
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -25,9 +24,10 @@ const locksDir = ".locks"
 // errBusy is wrapped by the refusal for an env another command holds.
 var errBusy = errors.New("env is busy")
 
-// notFound is the error for an env with no state dir or record.
+// notFound is the error for an env with no state dir or record: a
+// refusal, as nothing was attempted.
 func (m *Manager) notFound(name string) error {
-	return fmt.Errorf("env %s not found in %s", name, m.Cfg.StateDir)
+	return errs.Refusedf("env %s not found in %s", name, m.Cfg.StateDir)
 }
 
 // lock takes env name's lock without waiting; a held lock is a Refused

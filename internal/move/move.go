@@ -82,7 +82,9 @@ func (m *Mover) Move(ctx context.Context, o Opts) (*Result, error) {
 	}
 	if err := p.dst.Remove(cleanup, p.dumpPath); err != nil {
 		res.Dump = p.dumpPath
-		res.Warnings = append(res.Warnings, fmt.Sprintf("dump %s on %s not removed: %v", p.dumpPath, p.to.Name, err))
+		w := fmt.Sprintf("dump %s on %s not removed: %v", p.dumpPath, p.to.Name, err)
+		res.Warnings = append(res.Warnings, w)
+		m.logf("warning: %s", w)
 	} else {
 		res.DumpRemoved = true
 	}

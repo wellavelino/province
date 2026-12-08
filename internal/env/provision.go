@@ -3,10 +3,13 @@ package env
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/wellavelino/province/internal/bootstrap"
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
+	"github.com/wellavelino/province/internal/run"
 )
 
 // Recipe is a resolved recipe as plans and results show it.
@@ -51,7 +54,27 @@ func (m *Manager) applyRecipe(ctx context.Context, g guest, md *Metadata, r *Rec
 		return err
 	}
 	m.logf("applying recipe %s to %s", r.Name, md.Name)
-	return g.Exec(ctx, bytes.NewReader(payload), nil, "bash", "-s")
+	if err := g.Exec(ctx, bytes.NewReader(payload), nil, "bash", "-s"); err != nil {
+		return recipeFailed(md.Name, r, err)
+	}
+	return nil
+}
+
+// recipeFailed is the error for recipe r failing in env name: the step it
+// stopped at, from the last line recipe.sh writes (see
+// bootstrap.RecipeFailedStep), the exit status, and the command to re-run,
+// with --recipe: env provision does not record a recipe that failed.
+// The guest's output stays in err's chain as data.
+func recipeFailed(name string, r *Recipe, err error) error {
+	where := ""
+	if step := bootstrap.RecipeFailedStep(errs.GuestOutput(err), len(r.Run)); step != "" {
+		where = " at " + step
+	}
+	var ee *run.ExitError
+	if errors.As(err, &ee) {
+		where += fmt.Sprintf(" (exit %d)", ee.Code)
+	}
+	return &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("recipe %s failed%s; fix it, then run `province env provision %s --recipe %s`: %w", r.Name, where, name, r.Name, err)}
 }
 
 // ProvisionResult is the outcome of env provision.

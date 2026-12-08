@@ -133,7 +133,7 @@ func TestDestroyPlannedSkipsTailscale(t *testing.T) {
 func TestDestroyUnknownEnv(t *testing.T) {
 	r := newRig(t)
 	_, err := r.m.Destroy(ctx, "ghost")
-	if err == nil || errs.ExitCode(err) != 1 || r.mutations() != 0 {
+	if err == nil || errs.KindOf(err) != errs.Refused || r.mutations() != 0 {
 		t.Fatalf("err = %v, calls = %v", err, r.j.Entries())
 	}
 }
