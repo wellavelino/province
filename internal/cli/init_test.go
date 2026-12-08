@@ -159,7 +159,7 @@ func TestInitAllChecksPassWritesAConfigTheLoaderAccepts(t *testing.T) {
 	}
 	// The next steps run as printed: --config names the file, since
 	// PROVINCE_CONFIG does not.
-	if !slices.Contains(d.Next, "province --config "+w.cfgPath()+" env create demo --apply") {
+	if !slices.Contains(d.Next, "province --config "+shellQuote(w.cfgPath())+" env create demo --apply") {
 		t.Errorf("next = %q", d.Next)
 	}
 }
@@ -460,12 +460,12 @@ func TestInitNextStepsOmitConfigFlagForTheDefaultPath(t *testing.T) {
 		t.Fatalf("XDG_CONFIG_HOME: code = %d, path = %q, next = %q", o.code, d.Config.Path, d.Next)
 	}
 	o, d = w.runJSON("--config", def, "--force")
-	if o.code != 0 || !slices.Contains(d.Next, "province --config "+def+" env create demo --apply") {
+	if o.code != 0 || !slices.Contains(d.Next, "province --config "+shellQuote(def)+" env create demo --apply") {
 		t.Fatalf("~/.config under another XDG_CONFIG_HOME: code = %d, next = %q", o.code, d.Next)
 	}
 	w.env["PROVINCE_CONFIG"] = filepath.Join(w.home, "other.yaml")
 	o, d = w.runJSON("--config", def, "--force")
-	if o.code != 0 || !slices.Contains(d.Next, "province --config "+def+" env create demo --apply") {
+	if o.code != 0 || !slices.Contains(d.Next, "province --config "+shellQuote(def)+" env create demo --apply") {
 		t.Fatalf("PROVINCE_CONFIG elsewhere: code = %d, next = %q", o.code, d.Next)
 	}
 }
