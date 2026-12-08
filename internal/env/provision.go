@@ -62,7 +62,8 @@ func (m *Manager) applyRecipe(ctx context.Context, g guest, md *Metadata, r *Rec
 
 // recipeFailed is the error for recipe r failing in env name: the step it
 // stopped at, from the last line recipe.sh writes (see
-// bootstrap.RecipeFailedStep), the exit status, and the command to re-run.
+// bootstrap.RecipeFailedStep), the exit status, and the command to re-run,
+// with --recipe: a recipe that failed is not recorded.
 // The guest's output stays in err's chain as data.
 func recipeFailed(name string, r *Recipe, err error) error {
 	where := ""
@@ -73,7 +74,7 @@ func recipeFailed(name string, r *Recipe, err error) error {
 	if errors.As(err, &ee) {
 		where += fmt.Sprintf(" (exit %d)", ee.Code)
 	}
-	return &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("recipe %s failed%s; fix it, then run `province env provision %s`: %w", r.Name, where, name, err)}
+	return &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("recipe %s failed%s; fix it, then run `province env provision %s --recipe %s`: %w", r.Name, where, name, r.Name, err)}
 }
 
 // ProvisionResult is the outcome of env provision.

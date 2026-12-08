@@ -171,6 +171,10 @@ func TestRecipeScriptNamesFailedStep(t *testing.T) {
 	if code != 4 || RecipeFailedStep(out, 1) != "run[0]" {
 		t.Fatalf("forged line won: exit %d, stderr:\n%s", code, out)
 	}
+	out, code = runRecipe(t, "printf error >&2; exit 3")
+	if code != 3 || RecipeFailedStep(out, 1) != "run[0]" {
+		t.Fatalf("no trailing newline: exit %d, stderr:\n%s", code, out)
+	}
 	out, code = runRecipe(t, "true")
 	if code != 0 || strings.Contains(out, "failed at") {
 		t.Fatalf("success: exit %d, stderr:\n%s", code, out)

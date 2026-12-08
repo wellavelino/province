@@ -237,7 +237,7 @@ func TestProvisionFailureJSON(t *testing.T) {
 	o := w.run("--json", "env", "provision", "demo", "--recipe", "rp")
 	var doc errorDoc
 	decodeOne(t, o.stdout, &doc)
-	if o.code != 1 || doc.Code != "failed" || !strings.HasPrefix(doc.Error, "recipe rp failed at run[1] (exit 1); fix it, then run `province env provision demo`: ") ||
+	if o.code != 1 || doc.Code != "failed" || !strings.HasPrefix(doc.Error, "recipe rp failed at run[1] (exit 1); fix it, then run `province env provision demo --recipe rp`: ") ||
 		!strings.Contains(doc.GuestOutput, "echo x > /etc/f && false") || strings.Contains(doc.Error, "echo") {
 		t.Fatalf("provision: %d %+v", o.code, doc)
 	}

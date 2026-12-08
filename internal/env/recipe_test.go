@@ -97,7 +97,7 @@ func TestCreateRecipeFailureIsFailedAndNamesProvision(t *testing.T) {
 	}
 	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Recipe: "base", Apply: true})
 	if errs.KindOf(err) != errs.Failed || !strings.HasPrefix(err.Error(), "created demo (") ||
-		!strings.Contains(err.Error(), " but recipe base failed; fix it, then run `province env provision demo`: apt-get") {
+		!strings.Contains(err.Error(), " but recipe base failed; fix it, then run `province env provision demo --recipe base`: apt-get") {
 		t.Fatalf("err = %v", err)
 	}
 	if md := r.metadata(t, "demo"); md.Status != StatusBootstrapped || md.Recipe != "base" {
@@ -159,7 +159,7 @@ func TestProvisionFailureNamesStep(t *testing.T) {
 	bootstrapped(t, r)
 	failRecipe(r, fmt.Errorf("pct exec 105 on pve1: %w", run.MarkGuest(&run.ExitError{Cmd: "pct exec 105 -- bash -s", Code: 3, Stderr: recipeStderr})))
 	_, err := r.m.Provision(ctx, "demo", "rp")
-	want := "recipe rp failed at run[2] (exit 3); fix it, then run `province env provision demo`: pct exec 105 on pve1: "
+	want := "recipe rp failed at run[2] (exit 3); fix it, then run `province env provision demo --recipe rp`: pct exec 105 on pve1: "
 	if errs.KindOf(err) != errs.Failed || !strings.HasPrefix(err.Error(), want) || errs.GuestOutput(err) != strings.TrimRight(recipeStderr, "\n") && errs.GuestOutput(err) != recipeStderr {
 		t.Fatalf("err = %v, guest output %q", err, errs.GuestOutput(err))
 	}
@@ -175,7 +175,7 @@ func TestProvisionFailureNamesStep(t *testing.T) {
 		failRecipe(r, e)
 		_, err = r.m.Provision(ctx, "demo", "rp")
 		if errs.KindOf(err) != errs.Failed || !strings.HasPrefix(err.Error(), "recipe rp failed") || strings.Contains(err.Error(), "run[7]") ||
-			!strings.Contains(err.Error(), "; fix it, then run `province env provision demo`: ") {
+			!strings.Contains(err.Error(), "; fix it, then run `province env provision demo --recipe rp`: ") {
 			t.Fatalf("err = %v", err)
 		}
 	}

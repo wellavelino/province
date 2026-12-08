@@ -28,6 +28,8 @@ STEP=inputs
 on_exit() {
   local rc=$?
   if [ "$rc" -ne 0 ]; then
+    # A newline first: the step's own stderr may not end with one.
+    printf '\n' >&2
     log "failed at $STEP (exit $rc)"
   fi
 }
