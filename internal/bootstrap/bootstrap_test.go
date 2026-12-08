@@ -243,7 +243,8 @@ func runCheckDocker(t *testing.T, runErr string, init bool) (int, string, string
 		t.Fatal(err)
 	}
 	calls := filepath.Join(dir, "calls")
-	fake := "#!/bin/sh\necho \"$*\" >>" + calls + "\ncase $1 in\nimport) cat >/dev/null; echo sha256:0 ;;\n" +
+	// Paths go through the environment, so a TMPDIR with spaces works.
+	fake := "#!/bin/sh\necho \"$*\" >>\"$CALLS\"\ncase $1 in\nimport) cat >/dev/null; echo sha256:0 ;;\n" +
 		"run) if [ -n \"$RUN_ERR\" ]; then echo \"$RUN_ERR\" >&2; exit 126; fi; echo 'tini version 0.19.0' ;;\nesac\n"
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
@@ -255,9 +256,9 @@ func runCheckDocker(t *testing.T, runErr string, init bool) (int, string, string
 		}
 	}
 	prog := "set -euo pipefail\nlog() { printf '%s\\n' \"$*\" >&2; }\n" + fnText(t, "check_docker") +
-		"DOCKER_INIT=" + initPath + "\nCHECK_IMAGE=province-docker-check:latest\nP_HOSTNAME=demo\ncheck_docker\n"
+		"CHECK_IMAGE=province-docker-check:latest\nP_HOSTNAME=demo\ncheck_docker\n"
 	cmd := exec.Command("bash", "-c", prog)
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "RUN_ERR="+runErr)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "RUN_ERR="+runErr, "CALLS="+calls, "DOCKER_INIT="+initPath)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	code := 0
