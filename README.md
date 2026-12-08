@@ -100,7 +100,10 @@ Each archive also has a build provenance attestation. To check it, you need [gh]
 
 ```
 (
-  d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; cd "$d"
+  set -e
+  d=$(mktemp -d) || exit 1
+  trap 'rm -rf "$d"' EXIT
+  cd "$d" || exit 1
   gh release download --repo wellavelino/province --pattern province_linux_amd64.tar.gz
   gh attestation verify province_linux_amd64.tar.gz --repo wellavelino/province
 )
