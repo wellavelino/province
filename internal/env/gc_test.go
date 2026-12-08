@@ -288,3 +288,68 @@ func TestProtectRefusesDestroy(t *testing.T) {
 		t.Fatalf("unknown env: %v", err)
 	}
 }
+
+// slowBootstrap makes r's bootstrap exec on pve1 take d on the clock now,
+// and fail with err (nil: succeed).
+func slowBootstrap(r *rig, now *time.Time, d time.Duration, err error) {
+	r.hosts["pve1"].Fail = func(call string) error {
+		if strings.HasSuffix(call, " bash -s") {
+			*now = now.Add(d)
+			return err
+		}
+		return nil
+	}
+}
+
+func TestCreateTTLStartsWhenReady(t *testing.T) {
+	r := newRig(t)
+	now := clock(r)
+	slowBootstrap(r, now, 5*time.Minute, nil)
+	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true, TTL: 6 * time.Minute, Protect: true, Docker: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The clock starts once the bootstrap is done, not when --apply started.
+	want := fixedNow.Add(11 * time.Minute)
+	if md := r.metadata(t, "demo"); !md.ExpiresAt.Equal(want) || md.ExpiresAt.Location() != time.UTC {
+		t.Fatalf("expires %v, want %v", md.ExpiresAt, want)
+	}
+	if res.TTL != "6m0s" || !res.ExpiresAt.Equal(want) || !res.Protected || !res.Docker {
+		t.Fatalf("result: ttl %q expires %v protected %v docker %v", res.TTL, res.ExpiresAt, res.Protected, res.Docker)
+	}
+}
+
+func TestCreateTTLRerunKeepsExpiry(t *testing.T) {
+	r := newRig(t)
+	now := clock(r)
+	slowBootstrap(r, now, time.Minute, errors.New("boom"))
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true, TTL: time.Hour}); err == nil {
+		t.Fatal("bootstrap did not fail")
+	}
+	// A failed create keeps the expiry set when --apply started, so
+	// env gc still collects it.
+	first := fixedNow.Add(time.Hour)
+	if md := r.metadata(t, "demo"); md.Status != StatusBootstrapFailed || !md.ExpiresAt.Equal(first) {
+		t.Fatalf("after failure: %+v", md)
+	}
+	// A re-run without --ttl does not restart the clock.
+	slowBootstrap(r, now, time.Minute, nil)
+	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md := r.metadata(t, "demo"); !md.ExpiresAt.Equal(first) || !res.ExpiresAt.Equal(first) {
+		t.Fatalf("re-run: expires %v (result %v), want %v", md.ExpiresAt, res.ExpiresAt, first)
+	}
+}
+
+func TestCreatePlanReportsLifetime(t *testing.T) {
+	r := newRig(t)
+	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", TTL: 6 * time.Minute, Protect: true, Docker: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TTL != "6m0s" || !res.ExpiresAt.IsZero() || !res.Protected || !res.Docker {
+		t.Fatalf("plan result: ttl %q expires %v protected %v docker %v", res.TTL, res.ExpiresAt, res.Protected, res.Docker)
+	}
+}

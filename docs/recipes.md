@@ -192,4 +192,4 @@ province: recipe go failed at run[2] (exit 3); fix it, then run `province env pr
 
 The step is `packages`, `tools`, `dotfiles` or `run[N]`, the Nth `run` command counting from 0. The recipe's last line of output, `province-recipe: failed at <step> (exit <status>)`, is where province reads it.
 
-With `--verbose`, the output of each step goes to stderr with a `province-recipe:` prefix; without it, only a failure shows the last lines, under `guest output:`. A failing `run` command stops the list at that command.
+Each step prints one `province-recipe:` line on stderr. With `--verbose`, its output goes to stderr too; without it, only a failure shows the last lines, under `guest output:`. A failing `run` command stops the list at that command.

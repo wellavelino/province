@@ -243,3 +243,13 @@ func TestCanceledCommandKeepsStderrTail(t *testing.T) {
 		t.Fatalf("guest text in the message: %v", err)
 	}
 }
+
+// A progress bar redraws its line with carriage returns; the tail keeps
+// what a terminal would show last on each line.
+func TestStderrTailCollapsesCarriageReturns(t *testing.T) {
+	e := &ExitError{Stderr: "installing mise\r\n\r####  6.8%\r########  23.3%\r################ 100.0%\nmise: installed\r\n", Guest: true}
+	want := "installing mise\n################ 100.0%\nmise: installed"
+	if got := e.GuestOutput(); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

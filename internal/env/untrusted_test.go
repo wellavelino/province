@@ -1,6 +1,7 @@
 package env
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -195,5 +196,38 @@ func TestFreePageReportingIsKeptOnceApplied(t *testing.T) {
 	tf, _ := os.ReadFile(filepath.Join(r.dir("api"), "main.tf.json"))
 	if strings.Contains(string(tf), "raw.qemu.conf") || r.metadata(t, "api").FreePageReporting {
 		t.Fatalf("an applied VM picked up the new host setting:\n%s", tf)
+	}
+}
+
+// On an untrusted host, a re-run after a failed bootstrap keeps the
+// expiry the first --apply set: its ttl is not renewed.
+func TestUntrustedRerunKeepsExpiry(t *testing.T) {
+	r := newRig(t)
+	now := clock(r)
+	box := withIncus(t, r)
+	untrust(r, box)
+	fail := true
+	box.Fail = func(call string) error {
+		if strings.HasSuffix(call, " bash -s") {
+			*now = now.Add(time.Minute)
+			if fail {
+				return errors.New("boom")
+			}
+		}
+		return nil
+	}
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Apply: true, TTL: time.Hour}); err == nil {
+		t.Fatal("bootstrap did not fail")
+	}
+	first := fixedNow.Add(time.Hour)
+	if md := r.metadata(t, "api"); !md.ExpiresAt.Equal(first) {
+		t.Fatalf("after failure: expires %v", md.ExpiresAt)
+	}
+	fail = false
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	if md := r.metadata(t, "api"); !md.ExpiresAt.Equal(first) {
+		t.Fatalf("re-run: expires %v, want %v", md.ExpiresAt, first)
 	}
 }

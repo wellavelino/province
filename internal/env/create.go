@@ -36,7 +36,8 @@ type CreateOpts struct {
 	// defaults.recipe; "none" applies none.
 	Recipe string
 	Apply  bool
-	// TTL > 0 records a time to live, counted from --apply (see startTTL);
+	// TTL > 0 records a time to live, counted from when --apply has made
+	// the env ready (see lifetime);
 	// Protect marks the env protected. Neither clears what is recorded.
 	TTL     time.Duration
 	Protect bool
@@ -72,6 +73,13 @@ type CreateResult struct {
 	// recipe; total is the whole command, preflight and record writes
 	// included.
 	Timings map[string]int64 `json:"timings_ms"`
+	// Docker, TTL and Protected are the env's recorded choices; ExpiresAt,
+	// set once --apply has started the ttl's clock, is when `env gc --yes`
+	// may destroy it.
+	Docker    bool      `json:"docker"`
+	TTL       string    `json:"ttl,omitempty"`
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	Protected bool      `json:"protected"`
 }
 
 // createPhases and destroyPhases are the orders timings are logged in.
@@ -112,6 +120,8 @@ func pick(vals ...int) int {
 }
 
 // Create plans an environment, or with Apply creates and bootstraps it.
+// When the env is bootstrapped but its port could not be published or its
+// recipe failed, it returns both the result and the error.
 func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, error) {
 	start := m.Now()
 	if err := config.ValidName(o.Name); err != nil {
@@ -175,6 +185,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 			return nil, err
 		}
 		res.Status, res.Changes, res.Plan = md.Status, changes, text
+		res.options(md)
 		return res, nil
 	}
 
@@ -182,12 +193,18 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	if err != nil {
 		return nil, err
 	}
-	if err := m.postBootstrap(ctx, b, host, md, recipe, o.Name, dir, ip, timings); err != nil {
-		return nil, err
-	}
+	perr := m.postBootstrap(ctx, b, host, md, recipe, o.Name, dir, ip, timings)
 	res.Status, res.VMID, res.Instance, res.TailscaleIP, res.PublicURL, res.Changes = md.Status, md.VMID, md.Instance, ip, md.PublicURL, true
 	res.SSH = m.sshHint(o.Name)
-	return res, nil
+	res.options(md)
+	// A failed publish or recipe leaves a bootstrapped, usable env: the
+	// result comes with the error.
+	return res, perr
+}
+
+// options copies env md's docker, ttl, expiry and protection to res.
+func (res *CreateResult) options(md *Metadata) {
+	res.Docker, res.TTL, res.ExpiresAt, res.Protected = md.Docker, md.TTL, md.ExpiresAt, md.Protected
 }
 
 // resolve merges the flags o with env o.Name's record, if any, and the
@@ -344,9 +361,13 @@ func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend
 			err = errors.Join(err, werr)
 		}
 		return "", fmt.Errorf("bootstrap of %s (%s on %s) failed: %w; the %s and %s are kept: fix the cause and re-run `province env create %s --apply`",
-			name, md.guestRef(host), host.Name, err, md.guestNoun(), dir, name)
+			name, md.guestLabel(), host.Name, err, md.guestNoun(), dir, name)
 	}
 	md.Status, md.TailscaleIP, md.PublicURL = StatusBootstrapped, ip, ""
+	if md.clockSet {
+		// The ttl counts from now, when the env is ready.
+		md.startClock(m.Now())
+	}
 	if w := m.recordDevice(ctx, md); w != "" {
 		m.logf("warning: %s", w)
 		res.Warnings = append(res.Warnings, w)
@@ -378,7 +399,7 @@ func (m *Manager) postBootstrap(ctx context.Context, b backend, host config.Host
 			// The guest exists, so this is a failure after changes, whatever
 			// the cause; env expose is the retry.
 			return &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("created %s (%s on %s, tailnet IP %s) but did not publish port %d (retry with `province env expose %s --port %d --yes`): %w",
-				name, md.guestRef(host), host.Name, ip, md.ExposePort, name, md.ExposePort, err)}
+				name, md.guestLabel(), host.Name, ip, md.ExposePort, name, md.ExposePort, err)}
 		}
 		md.PublicURL = url
 		if err := m.writeMetadata(dir, md); err != nil {
@@ -389,7 +410,7 @@ func (m *Manager) postBootstrap(ctx context.Context, b backend, host config.Host
 		if err := m.timed(timings, "recipe", func() error { return m.applyRecipe(ctx, g, md, recipe) }); err != nil {
 			// The env is bootstrapped and usable; env provision is the retry.
 			return &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("created %s (%s on %s, tailnet IP %s) but %w",
-				name, md.guestRef(host), host.Name, ip, err)}
+				name, md.guestLabel(), host.Name, ip, err)}
 		}
 	}
 	return nil
@@ -538,7 +559,11 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 	if err != nil {
 		return "", err
 	}
-	m.logf("bootstrapping %s (%s); on a stock image this installs packages and takes a minute or more", md.Name, md.guestRef(h))
+	more := ""
+	if md.Docker {
+		more = "; Docker adds a few minutes"
+	}
+	m.logf("bootstrapping %s (%s); on a stock image this installs packages and takes a minute or more%s", md.Name, md.guestRef(h), more)
 	var out bytes.Buffer
 	if err := g.Exec(ctx, bytes.NewReader(payload), &out, "bash", "-s"); err != nil {
 		return "", err

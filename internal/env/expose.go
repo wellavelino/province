@@ -136,12 +136,12 @@ func (m *Manager) runningGuest(ctx context.Context, md *Metadata, verb string) (
 		// SSH. Check it before any change, as `pct status` did: Incus's
 		// listing already came through the same client.
 		if err := g.Exec(ctx, nil, nil, "true"); err != nil {
-			return nil, &errs.Error{Kind: errs.Preflight, Err: fmt.Errorf("env %s (%s on %s) is running, but province cannot run commands in it: %w", name, md.guestRef(h), md.Host, err)}
+			return nil, &errs.Error{Kind: errs.Preflight, Err: fmt.Errorf("env %s (%s on %s) is running, but province cannot run commands in it: %w", name, md.guestLabel(), md.Host, err)}
 		}
 	}
 	if st != "running" {
 		return nil, errs.Refusedf("env %s (%s on %s) is %s; start it first (%s), then re-run env %s",
-			name, md.guestRef(h), md.Host, st, g.StartHint(), verb)
+			name, md.guestLabel(), md.Host, st, g.StartHint(), verb)
 	}
 	return g, nil
 }

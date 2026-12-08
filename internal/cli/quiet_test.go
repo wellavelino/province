@@ -15,8 +15,8 @@ import (
 	"github.com/wellavelino/province/internal/tofu"
 )
 
-// By default tofu is quiet and the env manager's host clients stream
-// nothing; -v and --verbose restore both streams.
+// By default tofu is quiet and the env manager's host clients stream only
+// the guests' step lines; -v and --verbose restore both streams.
 func TestVerboseFlagReachesTofuAndHosts(t *testing.T) {
 	for _, flag := range []string{"", "-v", "--verbose"} {
 		w := newWorld(t)
@@ -39,8 +39,8 @@ func TestVerboseFlagReachesTofuAndHosts(t *testing.T) {
 			t.Fatalf("%q: no host built", flag)
 		}
 		for _, l := range w.hostLogs {
-			if (l != nil) != verbose {
-				t.Fatalf("%q: host log = %v, want non-nil %v", flag, l, verbose)
+			if _, steps := l.(*stepLines); l == nil || steps == verbose {
+				t.Fatalf("%q: host log = %v, want step lines only %v", flag, l, !verbose)
 			}
 		}
 	}
@@ -60,7 +60,7 @@ func TestIncusHostsQuietByDefault(t *testing.T) {
 			t.Fatalf("%q: no incus client built", flag)
 		}
 		for _, l := range w.incusLogs {
-			if (l != nil) != (flag != "") {
+			if _, steps := l.(*stepLines); l == nil || steps != (flag == "") {
 				t.Fatalf("%q: incus log = %v", flag, l)
 			}
 		}
