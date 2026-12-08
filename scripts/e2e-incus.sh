@@ -2,7 +2,8 @@
 # End-to-end test against a real Incus server through its `local` remote,
 # run on the Incus host itself. Needs: go, tofu, incus, jq, curl and
 # python3 on PATH, and an Incus the current user can use; for the isolated
-# env, Incus 6.0.4+ (6.4+ outside the LTS) with the nftables firewall.
+# env, Incus 6.0.4+ (6.4+ outside the LTS) with the nftables firewall, and
+# for its full lifecycle with --docker, 6.0.6+ (6.19+ outside the LTS).
 #
 # Two envs, to keep creates few:
 #   C: a container on an isolated host (network incusbr0), --protect --ttl 1s,
