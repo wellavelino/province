@@ -15,7 +15,7 @@ func TestHumanOutputEscapesControlCharacters(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	md := `{"name":"demo","kind":"lxc","host":"pve1","node":"pve1","status":"planned","recipe":"x\u001b[2Ky\u0007\r","created_at":"2026-11-08T10:15:00Z","updated_at":"2026-11-08T10:15:00Z"}`
+	md := `{"name":"demo","kind":"lxc","backend":"incus","host":"pve1","status":"planned","recipe":"x\u001b[2Ky\u0007\r","created_at":"2026-11-08T10:15:00Z","updated_at":"2026-11-08T10:15:00Z"}`
 	if err := os.WriteFile(filepath.Join(dir, "province.json"), []byte(md), 0o600); err != nil {
 		t.Fatal(err)
 	}

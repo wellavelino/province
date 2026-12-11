@@ -1,13 +1,13 @@
 # Incus hosts
 
-Province can run environments on [Incus](https://linuxcontainers.org/incus/) as well as on Proxmox VE. Incus runs the same kind of LXC containers on any Linux machine, so a spare box or your own workstation is enough.
+Province runs environments on [Incus](https://linuxcontainers.org/incus/). Incus runs LXC containers and QEMU VMs on any Linux machine, so a spare box or your own workstation is enough. (Proxmox VE hosts and `guest move`/`prune` moved to the separate tool `proxmox-transport`.)
 
-On an Incus host, an env is one Incus container, or with `--kind vm` one Incus virtual machine. OpenTofu declares it (provider `lxc/incus`), and province runs the bootstrap and recipes through `incus exec`. Everything inside the guest is the same as on Proxmox: your user and SSH keys, sudo, optional Docker, Tailscale, [recipes](recipes.md) and Funnel.
+On an Incus host, an env is one Incus container, or with `--kind vm` one Incus virtual machine. Province creates it through the Incus API (the local Unix socket, or the remote's HTTPS address with the client certificate from `incus remote add`; the `incus` CLI when neither is available), and runs the bootstrap and recipes through `incus exec`. Inside the guest: your user and SSH keys, sudo, optional Docker, Tailscale, [recipes](recipes.md) and Funnel.
 
 ## What you need
 
-- **The `incus` client** on the machine that runs province, next to `tofu`.
-- **An Incus remote** for each Incus host, added once with `incus remote add`. Province, tofu and the `incus` client all authenticate through it, so no Incus secret passes through province.
+- **The `incus` client** on the machine that runs province.
+- **An Incus remote** for each Incus host, added once with `incus remote add`. Province and the `incus` client both authenticate through it, so no Incus secret passes through province.
 - A storage pool on the server (`default` unless you set `storage_pool`), and a profile or network that gives containers a NIC with internet access.
 
 ## Set up the remote
@@ -50,11 +50,11 @@ hosts:
     free_page_reporting: true   # optional: VMs hand memory the guest frees back to the host; see below
 ```
 
-Hosts without `backend` are Proxmox hosts, so existing site files keep working. Settings of the other backend are refused on a host (for example `token_env` on an Incus host, or `remote` on a Proxmox host). A site with only Incus hosts needs no `defaults.storage`, `defaults.bridge` or `defaults.template`; `defaults.cpu`, `ram`, `disk` and `recipe` apply to both backends.
+`backend` is optional: every host is an Incus host. A site file from before the Proxmox split, with `backend: proxmox` or Proxmox settings (`node`, `endpoint`, `ssh`, `token_env`, `dump_dir`, `vmid_start`, `defaults.storage`, `defaults.bridge`, `defaults.template`), is refused with each setting named; move those hosts to a `proxmox-transport` config. `defaults.cpu`, `ram`, `disk` and `recipe` apply to every host.
 
 ## Use it
 
-With the remote added and the host in your site config, the rest of [Getting started](../README.md#getting-started) (Tailscale, then `env create`) is the same as on Proxmox:
+With the remote added and the host in your site config, follow the rest of [Getting started](../README.md#getting-started) (Tailscale, then `env create`):
 
 ```
 province env create api --host box --recipe go
@@ -62,17 +62,16 @@ province env create api --host box --recipe go --apply
 province env list
 ```
 
-Before tofu runs, province checks that the remote answers and has the storage pool (and the network, if set). The env's guest is named after the env; `env show` lists it as `instance` instead of `vmid`.
+Before it creates anything, province checks that the remote answers and has the storage pool (and the network, if set). The env's guest is named after the env; `env show` lists it as `instance`.
 
 | Command | On Incus |
 |---|---|
 | `env create`, `list`, `show`, `destroy` | Yes |
 | `env provision` (recipes) | Yes |
 | `env expose`, `unexpose` (Funnel) | Yes |
-| `--docker` | Yes: sets `security.nesting` and the `mknod` and `setxattr` syscall interception in the tofu config. See [Docker](#docker) for the Incus versions it needs |
+| `--docker` | Yes: sets `security.nesting` and the `mknod` and `setxattr` syscall interception on the instance. See [Docker](#docker) for the Incus versions it needs |
 | `tailscale.tun: device` | Containers: passes `/dev/net/tun` through as a `unix-char` device. VMs: refused (exit 2) |
 | `--kind vm` | Yes: see [VMs](#vms) |
-| `guest move`, `guest prune` | No: refused with exit 2. They move guests between Proxmox hosts only. |
 | `isolated: true` | Yes: a network ACL on eth0 (see [Isolated envs](#isolated-envs)) |
 | `untrusted: true` | Yes, Incus only: see [Untrusted hosts](#untrusted-hosts) |
 
@@ -104,16 +103,16 @@ Or destroy the env (`province env destroy <name> --yes`) and create it again wit
 
 ## Isolated envs
 
-With `isolated: true` on a host, its envs reach the internet but not the LAN they sit on, the Incus host included, and they cannot send packets to tailnet addresses through the host: they reach tailnet addresses only through their own Tailscale. The tofu config declares a network ACL, `province-<env>`, and attaches it to the env's eth0 NIC. The host enforces it in its own firewall, outside the container, so the env's sudo user cannot undo it.
+With `isolated: true` on a host, its envs reach the internet but not the LAN they sit on, the Incus host included, and they cannot send packets to tailnet addresses through the host: they reach tailnet addresses only through their own Tailscale. Province creates a network ACL, `province-<env>`, and attaches it to the env's eth0 NIC. The host enforces it in its own firewall, outside the container, so the env's sudo user cannot undo it.
 
 What the env may send (egress; the NIC drops everything else):
 
 - anything outside `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fc00::/7` and `fe80::/10` (the LAN) and the tailnet ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48`: the internet. IPv6 link-local is closed because the Incus host answers on its own `fe80::` address on the bridge. Multicast stays open, for router solicitations and DHCPv6, and Incus itself accepts neighbour solicitations and advertisements on the NIC before any ACL rule, so IPv6 neighbour discovery still works;
-- DNS (UDP and TCP 53) and DHCP (UDP 67 and 547) to the network's own addresses, its `ipv4.address` and `ipv6.address`, which province reads before tofu runs.
+- DNS (UDP and TCP 53) and DHCP (UDP 67 and 547) to the network's own addresses, its `ipv4.address` and `ipv6.address`, which province reads before it creates the env.
 
-Incus applies drop rules before allow rules whatever their order, so the ACL is an allowlist with a default drop rather than a drop list with exceptions. The env also gets no profile (`profiles = []`): a NIC that the project's default profile adds, such as an `eth1` on the LAN, would not carry the ACL. Its root disk and eth0 are declared in the tofu config, so it needs none, but anything else the default profile sets (cloud-init, extra devices) does not reach an isolated env. Ingress stays open (default action `allow`): Tailscale and SSH over the tailnet work as before. Replies to connections the env opened always flow.
+Incus applies drop rules before allow rules whatever their order, so the ACL is an allowlist with a default drop rather than a drop list with exceptions. The env also gets no profile (an empty `profiles` list): a NIC that the project's default profile adds, such as an `eth1` on the LAN, would not carry the ACL. Its root disk and eth0 are set on the instance itself, so it needs none, but anything else the default profile sets (cloud-init, extra devices) does not reach an isolated env. Ingress stays open (default action `allow`): Tailscale and SSH over the tailnet work as before. Replies to connections the env opened always flow.
 
-Before tofu runs, `env create` checks, and refuses with exit 2 otherwise, that:
+Before it creates anything, `env create` checks, and refuses with exit 2 otherwise, that:
 
 - the host has `network` set (checked when the site config loads), and it is a managed `bridge` network, such as `incusbr0`, with an IPv4 or IPv6 address;
 - the server supports ACLs on bridge NICs (API extension `network_bridge_acl_devices`: Incus 6.0.4 or later in the 6.0 LTS series, 6.4 or later otherwise; Ubuntu 24.04's own `incus` package, 6.0.0, is too old, while the [Zabbly](https://github.com/zabbly/incus) packages are recent);
@@ -214,17 +213,19 @@ systemctl --user enable --now province-gc.timer
 loginctl enable-linger "$USER"   # run user timers without a login session
 ```
 
-`PATH` must include `tofu` and `incus`, which `env destroy` runs. `journalctl --user -u province-gc` shows each run's JSON.
+`PATH` must include `incus`, which province falls back to when it cannot reach the Incus API directly. `journalctl --user -u province-gc` shows each run's JSON.
 
 ## Pre-baked images
 
 Most of a VM's bootstrap installs the same packages every time: base packages, Tailscale and, with `--docker`, Docker. A pre-baked image already has them, and bootstrap skips whatever is installed, so it has much less to do. Bake one per kind: an image made from a VM serves VMs only. The image's disk is its size (`--disk`, 4 GiB by default): an env from it needs at least that much `--disk`, and Incus refuses a smaller one.
 
 ```sh
-# on a machine with the incus CLI and the province repo; --remote is the host's remote
-scripts/incus-bake-image.sh --remote box --alias province/debian-13
-scripts/incus-bake-image.sh --remote box --alias province/debian-13-docker --docker
+# --host is a host from the site config; the image is published on its remote and project
+province image bake --host box --alias province/debian-13
+province image bake --host box --alias province/debian-13-docker --docker
 ```
+
+`--kind lxc` bakes a container image instead (default `vm`), `--base` starts from another image than the host's `image:`, and `--disk`/`--ram` size the builder (default the host's `bake_disk`/`bake_ram`, 4 GiB and 2048 MiB). An existing alias is reused unless you pass `--force`.
 
 Then point the host at it, with the alias only (no `images:` prefix), so Incus looks it up on the host's own remote:
 
@@ -233,23 +234,23 @@ hosts:
   - { name: agent, backend: incus, remote: box, network: incusbr0, isolated: true, untrusted: true, image: province/debian-13 }
 ```
 
-What the script does, so you can do it by hand without the repo. Each phase is its own `incus exec … bash -s`, so a failed one stops the bake before anything is published:
+What the bake does, so you can do it by hand without province. Each phase is its own `incus exec … bash -s`, so a failed one stops the bake before anything is published:
 
 1. `incus launch images:debian/13 box:province-bake --vm -d root,size=4GiB` and wait until `incus exec` answers.
-2. Install: run the install functions of `internal/bootstrap/bootstrap.sh` in it (`wait_network`, `install_base`, `setup_locales`, `install_tailscale`, `apt_install <packages>` for any `--packages`, and for Docker `docker_package`, then `systemctl disable --now docker.service docker.socket containerd.service`), with `P_TUN=userspace`. No auth key, no user, no tailnet join.
+2. Install: run the install functions of `internal/bootstrap/bootstrap.sh` in it (`wait_network`, `install_base`, `setup_locales`, `install_tailscale`, and for Docker `docker_package`, then `systemctl disable --now docker.service docker.socket containerd.service`), with `P_TUN=userspace`. No auth key, no user, no tailnet join.
 3. Recipe, only with `--recipe` (see [Bake an image per project](#bake-an-image-per-project)): the lines `province recipe bake-vars <recipe>` prints, `useradd -m -s /bin/bash <user>` (no SSH key, no sudo), then `internal/bootstrap/recipe.sh` unchanged. Only then does the image have a user.
 4. Script, only with `--script`: copy the hook and each `--input` to `/run/province-bake/` and run the hook there as root.
 5. Boot on one vCPU (`internal/bake/boot-cpus.sh`): `maxcpus=1` on the kernel command line and a unit, `province-cpus-online`, that incus-agent.service pulls in and that brings the other vCPUs online once the agent is up. On a nested-KVM host a VM with 2 vCPUs reached its agent in a median 28 s against 14 s with 1, and the slowness lasted the whole boot; once booted it ran normally. With this an env reaches its agent as fast as with one vCPU and the bootstrap still gets all of them; `env create` checks that every vCPU is online after the bootstrap and fails if one is not. With one vCPU it does nothing, and an image without `update-grub` boots as before.
 6. Seal it: stop `tailscaled` and empty `/var/lib/tailscale`, remove `/run/province-bake`, `apt-get clean`, remove `/var/lib/apt/lists/*` and `/etc/ssh/ssh_host_*`, install and enable `province-ssh-hostkeys.service` (a oneshot `ssh-keygen -A`, `Before=ssh.service`, only while `/etc/ssh/ssh_host_ed25519_key` is missing), empty `/etc/machine-id`, vacuum the journal, `fstrim -a`. Each clone then gets its own machine-id (and so its own DHCP identity), SSH host keys, made at its first boot before ssh starts, and Tailscale node.
 7. `incus stop`, `incus publish box:province-bake box: --alias province/debian-13 --reuse --compression none`, `incus delete box:province-bake`. Uncompressed, because every create unpacks the image: on a `dir` pool `incus init` of a VM took 3.2 s from it against 4.9 s from a compressed one, for an image a few MiB larger.
 
-Tailscale in the image uses userspace networking, the only mode province allows in a VM. With `--docker`, Docker is in the image but disabled: an env created with `--docker` enables it, and one without does not run it. `--locales` defaults to `en_US.UTF-8`, the default of `guest_locales`; bake the locales your site's `guest_locales` lists, or bootstrap still installs them. With `--packages "rsync git"`, bake in a recipe's `packages` (names only), so creating an env does not run apt for them. Leave out a package the recipe pins (`name=version`): the recipe skips a package once any version is installed, so the pinned one would never be installed.
+Tailscale in the image uses userspace networking, the only mode province allows in a VM. With `--docker`, Docker is in the image but disabled: an env created with `--docker` enables it, and one without does not run it. The bake generates the locales your site's `guest_locales` lists, so bootstrap does not install them again. To bake a recipe's packages, pass `--recipe` (see [Bake an image per project](#bake-an-image-per-project)).
 
 The image has no apt package lists (they would be stale by the time an env uses them). Bootstrap and a recipe's `packages` run `apt-get update` themselves when they install something, but a recipe `run` step that calls `apt-get install` must run `apt-get update` first, as it should on any image.
 
 **Storage pool.** On a `dir` pool every create copies the whole image onto the new instance's disk (about 3 s per VM, uncompressed). A copy-on-write pool (`zfs` or `btrfs`) keeps an unpacked copy of the image and clones it per instance, which should make that step close to instant; province has not measured it yet. Set the host's `storage_pool` to such a pool to try it.
 
-The image is a cache, not the source of truth: bootstrap still runs on every create and installs what is missing, so a stale image costs time, not correctness. It does not refresh itself the way `images:debian/13` does, so rebake it on a schedule (weekly, say) to pick up security updates. If the host uses a project, pass it with `--project`, so the image is published where the host's envs are created.
+The image is a cache, not the source of truth: bootstrap still runs on every create and installs what is missing, so a stale image costs time, not correctness. It does not refresh itself the way `images:debian/13` does, so rebake it on a schedule (weekly, say) to pick up security updates. The image is published in the host's project, where its envs are created.
 
 ### Bake an image per project
 
@@ -258,9 +259,9 @@ The image is a cache, not the source of truth: bootstrap still runs on every cre
 On a stock or base image, an env is ready in under a minute, but the project's install (`pnpm install`, say) then downloads everything again. A project image carries a recipe's packages and tools and a warm dependency cache, so the install mostly reads from disk:
 
 ```sh
-# on the agent host, with province and the repo; agent.yaml is the agent's site config
-scripts/incus-bake-image.sh --remote local --alias province/web \
-  --recipe web --config agent.yaml --disk 8 \
+# on the agent host; agent.yaml is the agent's site config
+province --config agent.yaml image bake --host agent --alias province/web \
+  --recipe web --disk 8 \
   --script warm-pnpm.sh --input /path/to/project/pnpm-lock.yaml
 ```
 
@@ -277,7 +278,7 @@ recipes:
 
 - **Which image an env gets:** the host's `image:`, or with [`bake: auto`](#automatic-bake-bake-auto) the image baked for its recipe on top of it; nothing else. There is no `env create --image`, so agents never pick an image.
 - **Several projects:** either one image for all of them, from a superset recipe that `include`s each project's recipe, or one agent site config per project, each with its own host `image:`, `state_dir` and gc timer. Several hosts in one config would need `--host`, which the [agent skill](../skills/province-agent-envs/SKILL.md) forbids.
-- **What `--recipe` bakes:** the recipe's packages (version pins included, which `--packages` refuses) and its mise tools, includes merged, for the site's `user:`. Never its dotfiles (personal) or its `run` commands (they use the env's hostname and enable services). `province recipe bake-vars <recipe>` prints exactly what goes in; it reads only the site config.
+- **What `--recipe` bakes:** the recipe's packages (version pins included) and its mise tools, includes merged, for the site's `user:`. Never its dotfiles (personal) or its `run` commands (they use the env's hostname and enable services). `province recipe bake-vars <recipe>` prints exactly what goes in; it reads only the site config.
 - **The recipe still runs at create.** Bootstrap and the recipe run on every create and install whatever is missing, so a stale image costs time, not correctness. Everything an env needs must be in the recipe: the script only warms caches. Pin tool versions exactly (`22.12.0`, not `22` or `latest`), or the recipe may resolve a newer one at create and install it again.
 - **The user:** `recipe bake-vars` refuses a site config without `user:`, so the image never depends on who ran the bake. The bake creates the site's `user:` with no SSH key and no sudo; bootstrap adds those at create. An env with another user installs the tools again.
 - **Disk:** a recipe and a cache need room, so raise `--disk`. Envs from the image need at least that much `--disk`.
@@ -316,7 +317,7 @@ hosts:
 
 - **Which image:** a VM env with a recipe is created from `province/auto/<recipe>-<hash>` on the host's remote and project. The hash covers the host's `image:` (as written, not its fingerprint, so a create needs no lookup and the image does not change under you), the image disk size, and every byte the bake runs: bootstrap's install functions, the recipe's packages and tools (includes merged), the site's `user:`, `guest_locales`, Docker (an env with `--docker` gets an image with Docker installed and disabled) and the seal. A change to any of them is a new image; the same content reuses the image. A province upgrade that changes `bootstrap.sh` or the recipe script therefore rebakes every recipe's image at its next create. Dotfiles and `run` commands are never baked, so they do not change it.
 - **The first create** of a recipe bakes the image (a few minutes: `province: baking image …`, one line per phase), then creates the env from it. The next ones find it and skip the bake (`province: using image …`). A plan only says which it would be. `--json` has `image: {"alias","action":"baked"|"reused","bake_ms"}` and a `bake` entry in `timings_ms`.
-- **What it bakes** is exactly what `scripts/incus-bake-image.sh --recipe <recipe>` bakes (a test keeps the two identical): the same phases, a 4 GiB disk, no `--script` hook and so no warm dependency cache. For a cache, bake by hand and set `image:` to it; `bake: auto` then bakes the recipe on top of that image.
+- **What it bakes** is exactly what `province image bake --recipe <recipe>` bakes (both run the same code): the same phases, the host's `bake_disk`, no `--script` hook and so no warm dependency cache. For a cache, bake by hand and set `image:` to it; `bake: auto` then bakes the recipe on top of that image.
 - **Not baked:** a container env (the bake makes VM images) and an env with no recipe get the host's `image:`. An env needs `--disk 4` or more; less is refused.
 - **An env keeps its image.** The image is recorded with the env while it is planned and kept once applied, so re-running `--apply` after a recipe change bakes nothing and does not replace the guest.
 - **Concurrent creates** bake once: the bake holds a lock (`<state_dir>/.locks/<hash>.bake.lock`), and a create that finds it held waits, then uses the image the other one published. The lock is per `state_dir` on one machine: two site configs with different `state_dir`s on one host can bake the same image at once, and the second publish fails (its create then fails; re-run it). Likewise `image prune` knows only its own config's recipes: with two site configs on one remote, each one's images are stale to the other's prune.
@@ -325,7 +326,6 @@ hosts:
 - **Stale images** pile up as recipes change. `province image list` shows the `province/auto/` images of each Incus remote and project (once, under its first host), `current` or `stale`; `province image prune` lists the stale ones and `--yes` deletes them. Stale means no create on any host of that remote and project would use it now: its recipe is gone, renamed or changed, or no host there has `bake: auto` any more. Prune never touches an image without the `province/auto/` prefix, and deletes only the alias when the image has others. Envs created from a pruned image keep running.
 - **Security updates:** the image does not refresh itself. Prune and let the next create rebake (`image prune --yes` only drops stale images; to force a rebake of a current one, `incus image delete <remote>:<alias>`).
 - **No secrets,** as above: the bake runs with no auth key and no tailnet state, and the seal refuses a builder that is on the tailnet.
-- Proxmox hosts refuse `bake:` when the config loads.
 
 ## Free page reporting
 
@@ -348,6 +348,5 @@ The cost: that setting lets every client trusted for the project set any raw QEM
 
 ## Limits
 
-- `--kind vm` works on Incus only; on a Proxmox host it is refused (exit 2) until province can create VMs there (that needs a cloud-init template with qemu-guest-agent).
 - Turning `untrusted` on for a host applies to envs planned after. An existing env is refused `env expose` and `env protect`, and its next `env create` is refused when its kind, ttl, recorded tailnet tag, `expose_port` or `protected` breaks the host's rules: destroy it and plan it again. An env protected before the host turned untrusted stays protected, and `env gc` skips it, until someone runs `env protect --off`.
 - An env stays on the backend it was created on. If a host's `backend` changes in the config, commands on its existing envs are refused; destroy and recreate them.

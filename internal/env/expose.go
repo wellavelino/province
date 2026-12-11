@@ -12,7 +12,7 @@ import (
 	"github.com/wellavelino/province/internal/errs"
 )
 
-// Commands run in the guest (pct exec <vmid> -- ...), checked against the
+// Commands run in the guest (incus exec <instance> -- ...), checked against the
 // tailscale 1.104 CLI source.
 var (
 	tsStatusArgv = []string{"tailscale", "status", "--json", "--peers=false"}

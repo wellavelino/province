@@ -93,7 +93,7 @@ func (r *rig) mutations() int {
 		fields := strings.Fields(e)
 		if len(fields) >= 2 {
 			switch fields[1] {
-			case "Instances", "HasStoragePool", "HasNetwork", "Server", "Network", "Images":
+			case "Instances", "HasStoragePool", "HasNetwork", "Server", "Network", "HostAddresses", "Images":
 				continue
 			}
 			if fields[0] == "tailnet" && fields[1] == "find" {

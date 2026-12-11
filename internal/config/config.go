@@ -239,6 +239,10 @@ func Load(path string) (*Config, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
 	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
+		if keys := proxmoxKeys(b); len(keys) > 0 {
+			return nil, fmt.Errorf("site config %s: %s are Proxmox settings: Proxmox hosts and guest move/prune moved to proxmox-transport, which takes its own config; province manages Incus hosts only, so remove them here: %w",
+				path, strings.Join(keys, ", "), err)
+		}
 		return nil, fmt.Errorf("site config %s: %w", path, err)
 	}
 	if err := c.applyDefaults(); err != nil {
@@ -417,4 +421,48 @@ func (c *Config) recipeNames() []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// Settings that only Proxmox hosts used, before Proxmox support moved to
+// proxmox-transport.
+var (
+	proxmoxTopKeys      = []string{"vmid_start"}
+	proxmoxDefaultsKeys = []string{"storage", "bridge", "template"}
+	proxmoxHostKeys     = []string{"node", "endpoint", "insecure", "ssh", "sudo", "dump_dir", "token_env"}
+)
+
+// proxmoxKeys lists the Proxmox-only settings in site file b, for an error
+// that says where they went rather than only that they are unknown. A file
+// that does not parse as a mapping has none.
+func proxmoxKeys(b []byte) []string {
+	var raw struct {
+		Top      map[string]any   `yaml:",inline"`
+		Defaults map[string]any   `yaml:"defaults"`
+		Hosts    []map[string]any `yaml:"hosts"`
+	}
+	if yaml.Unmarshal(b, &raw) != nil {
+		return nil
+	}
+	var keys []string
+	for _, k := range proxmoxTopKeys {
+		if _, ok := raw.Top[k]; ok {
+			keys = append(keys, k)
+		}
+	}
+	for _, k := range proxmoxDefaultsKeys {
+		if _, ok := raw.Defaults[k]; ok {
+			keys = append(keys, "defaults."+k)
+		}
+	}
+	for i, h := range raw.Hosts {
+		if b, _ := h["backend"].(string); b == "proxmox" {
+			keys = append(keys, fmt.Sprintf("hosts[%d].backend: proxmox", i))
+		}
+		for _, k := range proxmoxHostKeys {
+			if _, ok := h[k]; ok {
+				keys = append(keys, fmt.Sprintf("hosts[%d].%s", i, k))
+			}
+		}
+	}
+	return keys
 }

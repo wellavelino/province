@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-const token = "province@pve!cli=FAKE-EXAMPLE-0000-1111-222233334444"
-
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
 func TestFromEnvTailscale(t *testing.T) {
@@ -17,39 +15,11 @@ func TestFromEnvTailscale(t *testing.T) {
 	}
 }
 
-func TestTokenNamesVarAndHost(t *testing.T) {
-	_, err := Token(env(nil), "PROVINCE_TOKEN_PVE2", "pve2")
-	if err == nil || !strings.Contains(err.Error(), "PROVINCE_TOKEN_PVE2") || !strings.Contains(err.Error(), "pve2") {
-		t.Fatalf("missing token: %v", err)
-	}
-	for _, bad := range []string{"abc", "user@pve=secret", "user!id=secret", "user@pve!id", "user@pve!id="} {
-		_, err := Token(env(map[string]string{"T": bad}), "T", "pve1")
-		if err == nil {
-			t.Errorf("accepted malformed token %q", bad)
-			continue
-		}
-		if strings.Contains(err.Error(), bad) {
-			t.Errorf("error echoes the value: %v", err)
-		}
-	}
-	if v, err := Token(env(map[string]string{"T": " " + token + "\n"}), "T", "pve1"); err != nil || v != token {
-		t.Fatalf("token = %q, %v", v, err)
-	}
-}
-
-func TestAddTokenScrubsTokenAndBareSecret(t *testing.T) {
-	r := NewRedactor()
-	r.AddToken("root@pam!b=1111-2222")
-	if got := r.Scrub("x root@pam!b=1111-2222 y 1111-2222"); got != "x [redacted] y [redacted]" {
-		t.Fatalf("Scrub = %q", got)
-	}
-}
-
 func TestScrub(t *testing.T) {
-	r := FromEnvValues(env(map[string]string{EnvAPIToken: token, EnvAuthKey: "tskey-auth-abc"}))
-	in := "header PVEAPIToken=" + token + " key=tskey-auth-abc bare=" + TokenSecret(token)
+	r := FromEnvValues(env(map[string]string{EnvAuthKey: "tskey-auth-abc", EnvAPIKey: "tskey-api-def"}))
+	in := "key=tskey-auth-abc api=tskey-api-def"
 	got := r.Scrub(in)
-	want := "header PVEAPIToken=[redacted] key=[redacted] bare=[redacted]"
+	want := "key=[redacted] api=[redacted]"
 	if got != want {
 		t.Fatalf("Scrub = %q\nwant    %q", got, want)
 	}
@@ -57,7 +27,7 @@ func TestScrub(t *testing.T) {
 
 func TestScrubIgnoresUnsetSecrets(t *testing.T) {
 	// TS_API_KEY is optional; an empty value must not match everywhere.
-	r := FromEnvValues(env(map[string]string{EnvAPIToken: token}))
+	r := FromEnvValues(env(map[string]string{EnvAuthKey: "tskey-auth-abc"}))
 	if got := r.Scrub("plain text"); got != "plain text" {
 		t.Fatalf("Scrub = %q", got)
 	}
@@ -93,12 +63,12 @@ func TestAuthKeyFor(t *testing.T) {
 }
 
 func TestIsName(t *testing.T) {
-	for _, n := range []string{EnvAuthKey, EnvAPIKey, EnvAPIToken, "TS_AUTHKEY_AGENT", "TS_AUTHKEY_CI_RUNNER_7"} {
+	for _, n := range []string{EnvAuthKey, EnvAPIKey, "TS_AUTHKEY_AGENT", "TS_AUTHKEY_CI_RUNNER_7"} {
 		if !IsName(n) {
 			t.Errorf("IsName(%s) = false", n)
 		}
 	}
-	for _, n := range []string{"PATH", "TS_TAILNET", "TS_AUTHKEYX", "HOME"} {
+	for _, n := range []string{"PATH", "TS_TAILNET", "TS_AUTHKEYX", "HOME", "PROXMOX_VE_API_TOKEN"} {
 		if IsName(n) {
 			t.Errorf("IsName(%s) = true", n)
 		}
