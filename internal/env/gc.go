@@ -126,14 +126,26 @@ var errGCSkip = errors.New("env gc: skip")
 // destroy, unless there is nothing to destroy. With failures it returns
 // the result and an error.
 func (m *Manager) GC(ctx context.Context, yes bool) (*GCResult, error) {
-	mds, err := m.allMetadata()
+	entries, err := m.allMetadataEntries()
 	if err != nil {
 		return nil, err
 	}
 	now := m.Now()
 	res := &GCResult{Envs: []GCEnv{}}
 	var doomed, protected []string
-	for _, md := range mds {
+	var corrupt []GCEnv
+	for _, entry := range entries {
+		if entry.err != nil {
+			m.logf("warning: env gc: %s: %v", entry.dir, entry.err)
+			corrupt = append(corrupt, GCEnv{
+				Name:    entry.dir,
+				Outcome: GCFailed,
+				Error:   entry.err.Error(),
+				Code:    errs.Failed,
+			})
+			continue
+		}
+		md := entry.md
 		if !md.expired(now) {
 			continue
 		}
@@ -154,6 +166,11 @@ func (m *Manager) GC(ctx context.Context, yes bool) (*GCResult, error) {
 		return nil, errs.Refusedf("%s: pass --yes", msg)
 	}
 	if !yes {
+		if len(corrupt) > 0 {
+			res.Envs = append(res.Envs, corrupt...)
+			res.Failed = len(corrupt)
+			return res, fmt.Errorf("env gc: %d env record(s) could not be read", res.Failed)
+		}
 		return res, nil
 	}
 	for i := range res.Envs {
@@ -194,8 +211,12 @@ func (m *Manager) GC(ctx context.Context, yes bool) (*GCResult, error) {
 		}
 		e.Outcome, e.Warnings, e.GuestOutput = GCDestroyed, d.Warnings, d.GuestOutput
 	}
+	if len(corrupt) > 0 {
+		res.Envs = append(res.Envs, corrupt...)
+		res.Failed += len(corrupt)
+	}
 	if res.Failed > 0 {
-		return res, fmt.Errorf("env gc: %d of %d expired env(s) could not be destroyed", res.Failed, len(doomed))
+		return res, fmt.Errorf("env gc: %d of %d env(s) failed", res.Failed, len(doomed)+len(corrupt))
 	}
 	return res, nil
 }

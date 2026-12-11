@@ -78,9 +78,20 @@ func TestNeverDeletesUntaggedOrMissing(t *testing.T) {
 }
 
 func TestAmbiguousMatchDeletesNothing(t *testing.T) {
-	c, s := newServer(t, `{"devices":[{"id":"1","hostname":"demo","tags":["tag:dev"]},{"id":"2","hostname":"demo","tags":["tag:dev"]}]}`)
+	c, s := newServer(t, `{"devices":[{"id":"1","hostname":"demo","addresses":["100.64.0.7"],"tags":["tag:dev"]},{"id":"2","hostname":"demo","addresses":["100.64.0.7"],"tags":["tag:dev"]}]}`)
 	ok, err := c.DeleteDeviceByHostname(context.Background(), "demo", "100.64.0.7", "tag:dev")
 	if err == nil || ok || len(s.deleted) != 0 {
+		t.Fatalf("ok=%v err=%v deleted=%v", ok, err, s.deleted)
+	}
+}
+
+func TestDeleteDeviceByHostnameIgnoresStaleNamesakeAtOtherIP(t *testing.T) {
+	c, s := newServer(t, `{"devices":[
+		{"id":"stale","hostname":"demo","name":"demo.tail-abc.ts.net","addresses":["100.64.0.99"],"tags":["tag:dev"]},
+		{"id":"live","hostname":"demo","name":"demo-1.tail-abc.ts.net","addresses":["100.64.0.7"],"tags":["tag:dev"]}
+	]}`)
+	ok, err := c.DeleteDeviceByHostname(context.Background(), "demo", "100.64.0.7", "tag:dev")
+	if err != nil || !ok || len(s.deleted) != 1 || s.deleted[0] != "live" {
 		t.Fatalf("ok=%v err=%v deleted=%v", ok, err, s.deleted)
 	}
 }

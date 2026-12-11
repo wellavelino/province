@@ -35,6 +35,16 @@ func TestLockedEnvRefusesDestroyProtectAndApply(t *testing.T) {
 	busy(t, "destroy", err, "demo")
 	_, err = r.m.Protect("demo", true)
 	busy(t, "protect", err, "demo")
+	_, err = r.m.Expose(ctx, "demo", 8080)
+	busy(t, "expose", err, "demo")
+	_, err = r.m.Unexpose(ctx, "demo")
+	busy(t, "unexpose", err, "demo")
+	_, err = r.m.Provision(ctx, "demo", "base")
+	busy(t, "provision", err, "demo")
+	to, _ := r.m.Cfg.HostByName("pve2")
+	if rr := r.m.Rehome(ctx, "demo", to, 200, ""); !rr.TofuOutOfSync || !strings.Contains(rr.Error, "env demo is busy") {
+		t.Fatalf("rehome while busy: %+v", rr)
+	}
 	_, err = r.m.Create(ctx, CreateOpts{Name: "planned", Apply: true})
 	busy(t, "create --apply", err, "planned")
 	if r.mutations() != 0 || r.apiCalls() != 0 || len(r.tofuHosts) != 0 {

@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -243,6 +245,51 @@ func (c *CLI) Server(ctx context.Context) (Server, error) {
 		return Server{}, err
 	}
 	return s, nil
+}
+
+// HostAddresses returns the Incus host's own global non-private IP addresses
+// from /1.0/resources, so isolated env ACLs can block egress to the host's
+// public IP(s) as well as RFC1918/LAN ranges.
+func (c *CLI) HostAddresses(ctx context.Context) ([]string, error) {
+	var raw struct {
+		Network struct {
+			Cards []struct {
+				Ports []struct {
+					Addresses []struct {
+						Address string `json:"address"`
+						Scope   string `json:"scope"`
+					} `json:"addresses"`
+				} `json:"ports"`
+			} `json:"cards"`
+		} `json:"network"`
+	}
+	if err := c.query(ctx, "/1.0/resources", &raw); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, card := range raw.Network.Cards {
+		for _, port := range card.Ports {
+			for _, a := range port.Addresses {
+				if a.Scope != "" && a.Scope != "global" {
+					continue
+				}
+				ip, err := netip.ParseAddr(strings.TrimSpace(a.Address))
+				if err != nil {
+					continue
+				}
+				ip = ip.Unmap()
+				if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+					continue
+				}
+				s := ip.String()
+				if !slices.Contains(out, s) {
+					out = append(out, s)
+				}
+			}
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 // Network implements Client.

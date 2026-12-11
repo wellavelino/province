@@ -206,3 +206,56 @@ func TestRecipeFailedStep(t *testing.T) {
 		}
 	}
 }
+
+// TestRecipeAptInstallRespectsPinnedVersion verifies that apt_install queries
+// dpkg-query once for all packages and installs a pinned package when a
+// different version is already installed.
+func TestRecipeAptInstallRespectsPinnedVersion(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dpkgLog := filepath.Join(dir, "dpkg.log")
+	aptLog := filepath.Join(dir, "apt.log")
+	fakeDpkg := "#!/bin/sh\nprintf 'call\\n' >>\"$DPKG_LOG\"\n" +
+		"printf 'git\\tinstall ok installed\\t2.47.0\\n'\n" +
+		"printf 'postgresql-16\\tinstall ok installed\\t16.3-1\\n'\n" +
+		"printf 'jq\\tinstall ok installed\\t1.7.1\\n'\n"
+	fakeApt := "#!/bin/sh\necho \"$*\" >>\"$APT_LOG\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "dpkg-query"), []byte(fakeDpkg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "apt-get"), []byte(fakeApt), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Strip the PATH reset in recipe.sh only by sourcing apt_install directly.
+	_, body, ok := strings.Cut(string(recipeScript), "\napt_install() {\n")
+	if !ok {
+		t.Fatal("recipe.sh lacks apt_install")
+	}
+	body, _, _ = strings.Cut(body, "\n}\n")
+	harness := "set -euo pipefail\nlog() { :; }\napt_install() {\n" + body + "\n}\n" +
+		"apt_install git jq=1.7.1 postgresql-16=16.4-1 curl\n"
+	cmd := exec.Command("bash", "-c", harness)
+	cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOME=" + u.HomeDir, "DPKG_LOG=" + dpkgLog, "APT_LOG=" + aptLog}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	dpkgCalls, _ := os.ReadFile(dpkgLog)
+	if n := len(strings.Split(strings.TrimSpace(string(dpkgCalls)), "\n")); n != 1 {
+		t.Fatalf("dpkg-query called %d times, want 1:\n%s", n, dpkgCalls)
+	}
+	aptCalls, _ := os.ReadFile(aptLog)
+	wantApt := "update -q\ninstall -y -q --allow-downgrades postgresql-16=16.4-1 curl\n"
+	if string(aptCalls) != wantApt {
+		t.Fatalf("apt-get calls =\n%q\nwant:\n%q", string(aptCalls), wantApt)
+	}
+}

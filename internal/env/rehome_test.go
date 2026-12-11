@@ -34,6 +34,16 @@ func TestFindByGuest(t *testing.T) {
 			t.Errorf("FindByGuest(%s, %d) = %q, %v; want %q", c.host, c.vmid, got, err, c.want)
 		}
 	}
+	// A mismatched name inside province.json must not override the directory name.
+	if err := mkdirAll(r.dir("realname")); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.m.writeMetadata(r.dir("realname"), &Metadata{Name: "../escape", Host: "pve1", VMID: 205, Status: StatusBootstrapped}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.m.FindByGuest("pve1", 205); err != nil || got != "realname" {
+		t.Fatalf("FindByGuest with spoofed md.Name = %q, %v; want realname", got, err)
+	}
 }
 
 func TestRehomeSuccess(t *testing.T) {

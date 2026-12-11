@@ -165,3 +165,32 @@ func TestForceStopArgv(t *testing.T) {
 		t.Fatalf("calls = %+v", calls)
 	}
 }
+
+func TestHostAddressesFiltersPrivateAndKeepsGlobal(t *testing.T) {
+	f := &runtest.Fake{T: t}
+	f.On([]string{"incus", "query"}, runtest.Response{Stdout: `{
+		"network": {
+			"cards": [{
+				"ports": [{
+					"addresses": [
+						{"address": "10.0.0.5", "scope": "global"},
+						{"address": "127.0.0.1", "scope": "host"},
+						{"address": "fe80::1", "scope": "link"},
+						{"address": "203.0.113.5", "scope": "global"},
+						{"address": "2001:db8::1", "scope": "global"},
+						{"address": "203.0.113.5", "scope": "global"}
+					]
+				}]
+			}]
+		}
+	}`})
+	c := &CLI{Runner: f, Remote: "box"}
+	got, err := c.HostAddresses(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"2001:db8::1", "203.0.113.5"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("HostAddresses = %v, want %v", got, want)
+	}
+}

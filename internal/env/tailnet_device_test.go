@@ -97,9 +97,16 @@ func TestDestroyDeletesOnlyTheEnvsOwnDevice(t *testing.T) {
 			t.Fatalf("deletes=%v", d)
 		}
 	})
-	t.Run("own_plus_namesake_refused", func(t *testing.T) {
+	t.Run("own_plus_namesake_deletes_own", func(t *testing.T) {
 		res, reqs := destroyWithDevices(t, joined, devicesJSON(devOwn, devNamesake))
-		if d := deletes(reqs); len(d) != 0 || len(res.Warnings) == 0 {
+		if d := deletes(reqs); !slices.Equal(d, []string{"ENV-DEVICE"}) || len(res.Warnings) != 0 {
+			t.Fatalf("deletes=%v warnings=%q", d, res.Warnings)
+		}
+	})
+	t.Run("ambiguous_same_ip_refused", func(t *testing.T) {
+		dup := strings.Replace(devOwn, "ENV-DEVICE", "DUP-DEVICE", 1)
+		res, reqs := destroyWithDevices(t, joined, devicesJSON(devOwn, dup))
+		if d := deletes(reqs); len(d) != 0 || !notRevoked(res) {
 			t.Fatalf("deletes=%v warnings=%q", d, res.Warnings)
 		}
 	})

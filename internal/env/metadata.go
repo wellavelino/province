@@ -58,6 +58,9 @@ type Metadata struct {
 	Docker      bool   `json:"docker"`
 	Tun         string `json:"tun"`
 	TailscaleIP string `json:"tailscale_ip,omitempty"`
+	// TailscaleDNS is the MagicDNS name Tailscale assigned to the guest
+	// (e.g. "demo-1.tailnet.ts.net"), validated against the env's name.
+	TailscaleDNS string `json:"tailscale_dns,omitempty"`
 	// TailscaleDeviceID is the env's node in the Tailscale API, looked up
 	// from the operator side after bootstrap; destroy deletes it by ID.
 	TailscaleDeviceID string `json:"tailscale_device_id,omitempty"`
@@ -137,6 +140,18 @@ func (m *Manager) untrusted(md *Metadata) bool {
 
 // sshHint is how to reach env name once it is on the tailnet.
 func (m *Manager) sshHint(name string) string { return "ssh " + m.Cfg.User + "@" + name }
+
+// sshHintFor returns the ssh hint for md, preferring the short label of the
+// MagicDNS name Tailscale assigned (which may carry a -1 suffix on collision).
+func (m *Manager) sshHintFor(md *Metadata) string {
+	host := md.Name
+	if md.TailscaleDNS != "" && ownTSNetName(md.TailscaleDNS, md.Name) == nil {
+		if label, _, _ := strings.Cut(md.TailscaleDNS, "."); label != "" {
+			host = label
+		}
+	}
+	return m.sshHint(host)
+}
 
 // sleep is m.Sleep, or a real sleep that returns early with ctx's error.
 func (m *Manager) sleep(ctx context.Context, d time.Duration) error {

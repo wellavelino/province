@@ -88,6 +88,11 @@ type ProvisionResult struct {
 // else the env's recorded recipe, else defaults.recipe. The choice is
 // recorded once the recipe has run.
 func (m *Manager) Provision(ctx context.Context, name, recipeFlag string) (*ProvisionResult, error) {
+	unlock, err := m.lock(name, false)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	md, g, err := m.runningEnv(ctx, name, "provision")
 	if err != nil {
 		return nil, err

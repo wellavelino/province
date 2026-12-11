@@ -3,6 +3,7 @@ package tfgen
 import (
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,8 +43,9 @@ type Incus struct {
 	// are the network's own addresses (the bridge's ipv4.address and
 	// ipv6.address, without prefix length): DNS and DHCP to them stay
 	// allowed.
-	Isolated bool
-	Gateways []string
+	Isolated      bool
+	Gateways      []string
+	HostAddresses []string // host's own public/global IPs to block in egress ACL
 	// FreePageReporting (VMs only) has the guest report freed pages to
 	// the host, which drops them from QEMU's memory.
 	FreePageReporting bool
@@ -74,23 +76,100 @@ var IsolatedLAN = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169
 // tunnel, not eth0. fd7a:115c:a1e0::/48 is already inside fc00::/7.
 var TailnetRanges = []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}
 
-// isolatedAllowed is every address outside IsolatedLAN and TailnetRanges,
-// as IP ranges. Incus orders ACL rules drop, reject, allow, whatever the
-// list order, so a drop rule for the LAN would beat any allow rule for the
-// gateway's DNS. The ACL is therefore an allowlist with a default drop:
-// these ranges and DNS/DHCP to the gateways. TestIsolatedAllowedIsComplement
-// checks it against IsolatedLAN and TailnetRanges.
-var isolatedAllowed = []string{
-	"0.0.0.0-9.255.255.255",
-	"11.0.0.0-100.63.255.255",
-	"100.128.0.0-169.253.255.255",
-	"169.255.0.0-172.15.255.255",
-	"172.32.0.0-192.167.255.255",
-	"192.169.0.0-255.255.255.255",
-	"::-fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
-	"fe00::-fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
-	"fec0::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+// IsolatedSpecial are non-routable / special-purpose ranges that an isolated
+// env should never send packets to (unspecified, loopback, IPv4 multicast and
+// reserved, IPv6 unspecified/loopback/IPv4-mapped). IPv6 multicast (ff00::/8)
+// stays allowed for router solicitations and DHCPv6; DHCPv4 broadcast
+// (255.255.255.255:67) has its own narrow rule.
+var IsolatedSpecial = []string{
+	"0.0.0.0/8",
+	"127.0.0.0/8",
+	"224.0.0.0/4",
+	"240.0.0.0/4",
+	"::/128",
+	"::1/128",
+	"::ffff:0:0/96",
 }
+
+type ipSpan struct{ lo, hi netip.Addr }
+
+func lastAddrOf(p netip.Prefix) netip.Addr {
+	b := p.Masked().Addr().AsSlice()
+	for i := p.Bits(); i < len(b)*8; i++ {
+		b[i/8] |= 1 << (7 - i%8)
+	}
+	a, _ := netip.AddrFromSlice(b)
+	return a
+}
+
+// allowedDestinations computes the complement of IsolatedLAN, TailnetRanges,
+// IsolatedSpecial, and any extra host addresses, formatted as Incus ACL
+// destination entries (single IP or lo-hi range).
+func allowedDestinations(extraHosts []string) []string {
+	var blocked []ipSpan
+	addPrefix := func(s string) {
+		p := netip.MustParsePrefix(s).Masked()
+		blocked = append(blocked, ipSpan{p.Addr(), lastAddrOf(p)})
+	}
+	for _, c := range IsolatedLAN {
+		addPrefix(c)
+	}
+	for _, c := range TailnetRanges {
+		addPrefix(c)
+	}
+	for _, c := range IsolatedSpecial {
+		addPrefix(c)
+	}
+	for _, h := range extraHosts {
+		if a, err := netip.ParseAddr(strings.TrimSpace(h)); err == nil {
+			a = a.Unmap()
+			blocked = append(blocked, ipSpan{a, a})
+		}
+	}
+	out := subtractSpans(netip.MustParseAddr("0.0.0.0"), netip.MustParseAddr("255.255.255.255"), blocked, true)
+	out = append(out, subtractSpans(netip.MustParseAddr("::"), netip.MustParseAddr("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"), blocked, false)...)
+	return out
+}
+
+func subtractSpans(first, last netip.Addr, blocked []ipSpan, wantV4 bool) []string {
+	var in []ipSpan
+	for _, s := range blocked {
+		if s.lo.Is4() == wantV4 {
+			in = append(in, s)
+		}
+	}
+	slices.SortFunc(in, func(a, b ipSpan) int {
+		if c := a.lo.Compare(b.lo); c != 0 {
+			return c
+		}
+		return a.hi.Compare(b.hi)
+	})
+	var out []string
+	cur := first
+	for _, b := range in {
+		if !cur.IsValid() || b.hi.Less(cur) {
+			continue
+		}
+		if cur.Less(b.lo) {
+			out = append(out, formatSpan(cur, b.lo.Prev()))
+		}
+		cur = b.hi.Next()
+	}
+	if cur.IsValid() && !last.Less(cur) {
+		out = append(out, formatSpan(cur, last))
+	}
+	return out
+}
+
+func formatSpan(lo, hi netip.Addr) string {
+	if lo == hi {
+		return lo.String()
+	}
+	return lo.String() + "-" + hi.String()
+}
+
+// isolatedAllowed is the default egress allowlist with no extra host IPs.
+var isolatedAllowed = allowedDestinations(nil)
 
 type incusFile struct {
 	Terraform terraform           `json:"terraform"`
@@ -179,7 +258,7 @@ func GenerateIncus(i Incus) ([]byte, error) {
 		nic := devices[slices.IndexFunc(devices, func(d device) bool { return d.Name == "eth0" })].Properties
 		nic["security.acls"] = acl.Name
 		nic["security.acls.default.egress.action"] = "drop"
-		nic["security.acls.default.ingress.action"] = "allow"
+		nic["security.acls.default.ingress.action"] = "drop"
 		// A NIC the default profile adds (eth1 on the LAN, say) would not
 		// carry the ACL. The env gets no profile: its root disk and eth0
 		// are declared here, so it needs none.
@@ -223,22 +302,25 @@ func GenerateIncus(i Incus) ([]byte, error) {
 // at most 63 characters, so env names longer than 54 cannot be isolated.
 func IncusACLName(name string) string { return "province-" + name }
 
-// isolatedACL is the egress allowlist of an isolated env: everything but
-// the LAN and the tailnet ranges, and DNS and DHCP to the network's own
-// addresses.
-// Ingress is left open (the NIC's default ingress action is allow).
+// isolatedACL is the egress allowlist of an isolated env: everything outside
+// the LAN, tailnet, special-purpose ranges and the host's own public IPs,
+// plus DNS and DHCP to the network's own addresses (and DHCPv4 broadcast).
+// Ingress defaults to drop (stateful replies to outbound traffic stay allowed).
 func isolatedACL(i Incus) networkACL {
 	gw := lit(strings.Join(i.Gateways, ","))
+	allowed := allowedDestinations(i.HostAddresses)
 	return networkACL{
 		Name:        lit(IncusACLName(i.Name)),
-		Description: lit("Managed by province: env " + i.Name + " reaches the internet, not the LAN or the tailnet through the host"),
+		Description: lit("Managed by province: env " + i.Name + " reaches the internet, not the LAN, host or tailnet through the host"),
 		Remote:      lit(i.Remote),
 		Project:     lit(i.Project),
 		Egress: []aclRule{
-			{Description: "internet: everything outside the LAN and tailnet ranges", Action: "allow", State: "enabled",
-				Destination: lit(strings.Join(isolatedAllowed, ","))},
+			{Description: "internet: everything outside LAN, special, tailnet and host addresses", Action: "allow", State: "enabled",
+				Destination: lit(strings.Join(allowed, ","))},
 			{Description: "DNS and DHCP to the network's gateway", Action: "allow", State: "enabled", Protocol: "udp",
 				Destination: gw, DestinationPort: "53,67,547"},
+			{Description: "DHCPv4 broadcast discovery", Action: "allow", State: "enabled", Protocol: "udp",
+				Destination: "255.255.255.255", DestinationPort: "67"},
 			{Description: "DNS over TCP to the network's gateway", Action: "allow", State: "enabled", Protocol: "tcp",
 				Destination: gw, DestinationPort: "53"},
 		},
