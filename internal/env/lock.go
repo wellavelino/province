@@ -11,14 +11,14 @@ import (
 )
 
 // locksDir is the directory in state_dir that holds one lock file per env
-// name, <name>.lock. The commands that change an env (create, destroy, gc,
-// protect) hold a flock on it, so two of them never act on one env at
-// once. The kernel drops a lock when its process exits, so a crash leaves
-// no stale lock. Lock files are never removed: they sit outside the env's
-// state dir, so destroy can remove that dir while a waiter has the file
-// open, and a later env of the same name locks the same file. The name
-// starts with a dot, which no env name can, and holds no province.json, so
-// listings skip it.
+// name, <name>.lock. Every command that changes an env (create, destroy,
+// gc, protect, expose, unexpose, provision, rehome) holds a flock on it, so
+// two of them never act on one env at once. The kernel drops a lock when its
+// process exits, so a crash leaves no stale lock. Lock files are never
+// removed: they sit outside the env's state dir, so destroy can remove that
+// dir while a waiter has the file open, and a later env of the same name
+// locks the same file. The name starts with a dot, which no env name can,
+// and holds no province.json, so listings skip it.
 const locksDir = ".locks"
 
 // errBusy is wrapped by the refusal for an env another command holds.

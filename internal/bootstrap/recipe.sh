@@ -52,13 +52,32 @@ as_user() {
   sudo -u "$P_USER" -H env -C "$USER_HOME" "PATH=$USER_HOME/.local/share/mise/shims:$USER_HOME/.local/bin:$PATH" "$@"
 }
 
-# apt_install installs packages (one per argument) that are not installed yet.
+# apt_install installs packages (one per argument, optionally name=version)
+# that are not installed yet, or whose installed version differs from the pin.
 apt_install() {
-  local -a missing=()
-  local p
+  local -a names=() missing=() extra=()
+  local -A status=() version=()
+  local p name want pkg st ver
   for p in "$@"; do
-    if ! grep -q 'install ok installed' <<<"$(dpkg-query -W -f='${Status}' "${p%%=*}" 2>/dev/null)"; then
+    names+=("${p%%=*}")
+  done
+  while IFS=$'\t' read -r pkg st ver; do
+    if [ -n "$pkg" ]; then
+      status["$pkg"]="$st"
+      version["$pkg"]="$ver"
+    fi
+  done < <(dpkg-query -W -f='${Package}\t${Status}\t${Version}\n' "${names[@]}" 2>/dev/null || true)
+  for p in "$@"; do
+    name="${p%%=*}"
+    want=""
+    if [ "$name" != "$p" ]; then
+      want="${p#*=}"
+    fi
+    if [ "${status[$name]:-}" != "install ok installed" ]; then
       missing+=("$p")
+    elif [ -n "$want" ] && [ "${version[$name]:-}" != "$want" ]; then
+      missing+=("$p")
+      extra=(--allow-downgrades)
     fi
   done
   if [ "${#missing[@]}" -eq 0 ]; then
@@ -66,7 +85,7 @@ apt_install() {
   fi
   log "installing packages: ${missing[*]}"
   apt-get update -q
-  apt-get install -y -q "${missing[@]}"
+  apt-get install -y -q "${extra[@]}" "${missing[@]}"
 }
 
 install_packages() {

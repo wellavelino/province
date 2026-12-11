@@ -126,6 +126,9 @@ type planned struct {
 	// Gateways: Incus, isolated envs: the network's own addresses, which
 	// keep serving DNS and DHCP to the env.
 	Gateways []string
+	// HostAddresses: Incus, isolated envs: the host's own public/global IP
+	// addresses to exclude from the egress allowlist.
+	HostAddresses []string
 }
 
 // backendFor returns host h's backend.
@@ -361,36 +364,43 @@ func (b incusBackend) plan(ctx context.Context, md *Metadata) (planned, error) {
 	if !h.Isolated {
 		return planned{}, nil
 	}
-	gws, err := b.planIsolated(ctx, c, md, s)
+	gws, hostAddrs, err := b.planIsolated(ctx, c, md, s)
 	if err != nil {
 		return planned{}, err
 	}
-	return planned{Gateways: gws}, nil
+	return planned{Gateways: gws, HostAddresses: hostAddrs}, nil
+}
+
+// hostAddresser is an optional incus.Client capability returning the server's
+// own global non-private IP addresses for isolated ACL exclusion.
+type hostAddresser interface {
+	HostAddresses(ctx context.Context) ([]string, error)
 }
 
 // planIsolated checks that the server can enforce an ACL on the env's NIC
 // (in the host's project too: Incus before 6.0.6 and 6.22 cannot) and
-// returns the bridge's addresses, to which DNS and DHCP stay allowed.
-func (b incusBackend) planIsolated(ctx context.Context, c incus.Client, md *Metadata, s incus.Server) ([]string, error) {
+// returns the bridge's addresses (for DNS/DHCP) and any host public IPs to
+// exclude from egress.
+func (b incusBackend) planIsolated(ctx context.Context, c incus.Client, md *Metadata, s incus.Server) ([]string, []string, error) {
 	h := b.h
 	if n := tfgen.IncusACLName(md.Name); len(n) > 63 {
-		return nil, errs.Preflightf("host %s is isolated, and env %s's network ACL name %s would be over the 63 characters Incus allows: use an env name of at most 54 characters", h.Name, md.Name, n)
+		return nil, nil, errs.Preflightf("host %s is isolated, and env %s's network ACL name %s would be over the 63 characters Incus allows: use an env name of at most 54 characters", h.Name, md.Name, n)
 	}
 	if !slices.Contains(s.Extensions, incus.ExtBridgeACLDevices) {
-		return nil, errs.Preflightf("host %s is isolated, but incus remote %s lacks API extension %s (network ACLs on a bridge NIC): upgrade Incus to 6.0.4 or later", h.Name, h.Remote, incus.ExtBridgeACLDevices)
+		return nil, nil, errs.Preflightf("host %s is isolated, but incus remote %s lacks API extension %s (network ACLs on a bridge NIC): upgrade Incus to 6.0.4 or later", h.Name, h.Remote, incus.ExtBridgeACLDevices)
 	}
 	if s.Firewall != "nftables" {
-		return nil, errs.Preflightf("host %s is isolated, but incus remote %s uses the %q firewall driver; network ACLs on a bridge NIC need nftables (install nftables on the server and restart Incus; `incus info %s:` shows the driver)", h.Name, h.Remote, s.Firewall, h.Remote)
+		return nil, nil, errs.Preflightf("host %s is isolated, but incus remote %s uses the %q firewall driver; network ACLs on a bridge NIC need nftables (install nftables on the server and restart Incus; `incus info %s:` shows the driver)", h.Name, h.Remote, s.Firewall, h.Remote)
 	}
 	if h.Project != "" && h.Project != "default" && !s.NICACLsUseNetworkProject() {
-		return nil, errs.Preflightf("host %s is isolated and uses project %s, but incus remote %s runs Incus %q, which looks a NIC's network ACL up in the instance's project, so the env would fail to start with \"Network ACL not found\" (lxc/incus#2918): upgrade Incus to 6.0.6 or later (6.22 or later outside the 6.0 LTS), or remove project: from host %s so its envs go in the default project", h.Name, h.Project, h.Remote, s.Version, h.Name)
+		return nil, nil, errs.Preflightf("host %s is isolated and uses project %s, but incus remote %s runs Incus %q, which looks a NIC's network ACL up in the instance's project, so the env would fail to start with \"Network ACL not found\" (lxc/incus#2918): upgrade Incus to 6.0.6 or later (6.22 or later outside the 6.0 LTS), or remove project: from host %s so its envs go in the default project", h.Name, h.Project, h.Remote, s.Version, h.Name)
 	}
 	n, err := c.Network(ctx, h.Network)
 	if err != nil {
-		return nil, &errs.Error{Kind: errs.Preflight, Err: err}
+		return nil, nil, &errs.Error{Kind: errs.Preflight, Err: err}
 	}
 	if n.Type != "bridge" || !n.Managed {
-		return nil, errs.Preflightf("host %s is isolated, but network %s on incus remote %s is a %s network (managed: %v); isolation needs a managed bridge network such as incusbr0", h.Name, h.Network, h.Remote, n.Type, n.Managed)
+		return nil, nil, errs.Preflightf("host %s is isolated, but network %s on incus remote %s is a %s network (managed: %v); isolation needs a managed bridge network such as incusbr0", h.Name, h.Network, h.Remote, n.Type, n.Managed)
 	}
 	var gws []string
 	for _, k := range []string{"ipv4.address", "ipv6.address"} {
@@ -400,14 +410,20 @@ func (b incusBackend) planIsolated(ctx context.Context, c incus.Client, md *Meta
 		}
 		p, err := netip.ParsePrefix(v)
 		if err != nil {
-			return nil, errs.Preflightf("network %s on incus remote %s has %s %q, not an address with a prefix length", h.Network, h.Remote, k, v)
+			return nil, nil, errs.Preflightf("network %s on incus remote %s has %s %q, not an address with a prefix length", h.Network, h.Remote, k, v)
 		}
 		gws = append(gws, p.Addr().String())
 	}
 	if len(gws) == 0 {
-		return nil, errs.Preflightf("host %s is isolated, but network %s on incus remote %s has no ipv4.address or ipv6.address: the env would have no DHCP or DNS server it may reach", h.Name, h.Network, h.Remote)
+		return nil, nil, errs.Preflightf("host %s is isolated, but network %s on incus remote %s has no ipv4.address or ipv6.address: the env would have no DHCP or DNS server it may reach", h.Name, h.Network, h.Remote)
 	}
-	return gws, nil
+	var hostAddrs []string
+	if ha, ok := c.(hostAddresser); ok {
+		if addrs, err := ha.HostAddresses(ctx); err == nil {
+			hostAddrs = addrs
+		}
+	}
+	return gws, hostAddrs, nil
 }
 
 // mainTF carries nesting and /dev/net/tun itself, so prepare has nothing
@@ -421,7 +437,7 @@ func (b incusBackend) mainTF(md *Metadata, _ []string, p planned) ([]byte, error
 		Name: md.Name, Remote: b.h.Remote, Project: b.h.Project, Image: image,
 		Pool: b.h.StoragePool, Network: b.h.Network, CPU: md.CPU, RAM: md.RAM, Disk: md.Disk,
 		VM: md.vm(), Docker: md.Docker, TunDevice: !md.vm() && md.Tun == config.TunDevice,
-		Isolated: md.Isolated, Gateways: p.Gateways, FreePageReporting: md.FreePageReporting,
+		Isolated: md.Isolated, Gateways: p.Gateways, HostAddresses: p.HostAddresses, FreePageReporting: md.FreePageReporting,
 	})
 }
 

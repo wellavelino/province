@@ -195,7 +195,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	}
 	perr := m.postBootstrap(ctx, b, host, md, recipe, o.Name, dir, ip, timings)
 	res.Status, res.VMID, res.Instance, res.TailscaleIP, res.PublicURL, res.Changes = md.Status, md.VMID, md.Instance, ip, md.PublicURL, true
-	res.SSH = m.sshHint(o.Name)
+	res.SSH = m.sshHintFor(md)
 	res.options(md)
 	// A failed publish or recipe leaves a bootstrapped, usable env: the
 	// result comes with the error.
@@ -349,12 +349,12 @@ func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend
 	if err := b.adopt(outputs, md); err != nil {
 		return "", err
 	}
-	md.Status, md.TailscaleIP, md.TailscaleDeviceID = StatusApplied, "", ""
+	md.Status, md.TailscaleIP, md.TailscaleDNS, md.TailscaleDeviceID = StatusApplied, "", "", ""
 	if err := m.writeMetadata(dir, md); err != nil {
 		return "", err
 	}
 
-	ip, err := m.bootstrap(ctx, host, md, keys, fresh, timings)
+	ip, dns, err := m.bootstrap(ctx, host, md, keys, fresh, timings)
 	if err != nil {
 		md.Status = StatusBootstrapFailed
 		if werr := m.writeMetadata(dir, md); werr != nil {
@@ -364,6 +364,9 @@ func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend
 			name, md.guestLabel(), host.Name, err, md.guestNoun(), dir, name)
 	}
 	md.Status, md.TailscaleIP, md.PublicURL = StatusBootstrapped, ip, ""
+	if dns != "" && ownTSNetName(dns, md.Name) == nil {
+		md.TailscaleDNS = dns
+	}
 	if md.clockSet {
 		// The ttl counts from now, when the env is ready.
 		md.startClock(m.Now())
@@ -531,16 +534,16 @@ func (m *Manager) readKeys() ([]string, error) {
 // and only to a guest that has not joined the tailnet yet: a re-run on a
 // joined guest (one whose bootstrap failed after `tailscale up`) sends
 // none. A fresh guest, never bootstrapped, is not probed.
-func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, keys []string, fresh bool, timings map[string]int64) (string, error) {
+func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, keys []string, fresh bool, timings map[string]int64) (string, string, error) {
 	b := m.backendFor(h)
 	if err := m.timed(timings, "prepare", func() error { return b.prepare(ctx, md) }); err != nil {
-		return "", err
+		return "", "", err
 	}
 	start := m.Now()
 	defer func() { timings["bootstrap"] = m.Now().Sub(start).Milliseconds() }()
 	g, err := b.guest(md)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	// No address (no tailscale yet, not logged in) or a failed exec, which
 	// the bootstrap itself will then report, means not joined: send the key.
@@ -557,7 +560,7 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 		AuthKey: authKey, Joined: joined,
 	})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	more := ""
 	if md.Docker {
@@ -566,18 +569,19 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 	m.logf("bootstrapping %s (%s); on a stock image this installs packages and takes a minute or more%s", md.Name, md.guestRef(h), more)
 	var out bytes.Buffer
 	if err := g.Exec(ctx, bytes.NewReader(payload), &out, "bash", "-s"); err != nil {
-		return "", err
+		return "", "", err
 	}
 	ip, err := bootstrap.ParseResult(out.String())
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	dns := bootstrap.ParseDNS(out.String())
 	if c, ok := b.(cpuChecker); ok {
 		if err := c.checkCPUs(ctx, g, md); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
-	return ip, nil
+	return ip, dns, nil
 }
 
 // DefaultAgentTimeout is how long create waits, by default, for a new VM's
