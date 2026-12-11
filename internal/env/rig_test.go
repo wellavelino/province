@@ -5,25 +5,22 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/wellavelino/province/internal/config"
-	"github.com/wellavelino/province/internal/hostops"
-	"github.com/wellavelino/province/internal/hostops/hostopstest"
-	"github.com/wellavelino/province/internal/proxmox"
-	"github.com/wellavelino/province/internal/proxmox/proxmoxtest"
+	"github.com/wellavelino/province/internal/incus"
+	"github.com/wellavelino/province/internal/incus/incustest"
 	"github.com/wellavelino/province/internal/secrets"
 	"github.com/wellavelino/province/internal/tofu"
 	"github.com/wellavelino/province/internal/tofu/tofutest"
 )
 
 const (
-	template = "local:vztmpl/debian-13-standard_13.0-1_amd64.tar.zst"
-	authKey  = "tskey-auth-test"
-	apiToken = "province@pve!cli=FAKE-EXAMPLE-0000-1111-222233334444"
-	pubKey   = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa dev@laptop"
+	authKey = "tskey-auth-test"
+	pubKey  = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa dev@laptop"
 )
 
 var fixedNow = time.Date(2026, 11, 8, 10, 15, 0, 0, time.UTC)
@@ -33,9 +30,8 @@ type rig struct {
 	tofu      *tofutest.Fake
 	mu        sync.Mutex
 	tofuHosts []string // host each Tofu() call was made for
-	clients   map[string]*proxmoxtest.Fake
-	hosts     map[string]*hostopstest.Fake
-	j         *hostopstest.Journal
+	incus     map[string]*incustest.Fake
+	j         *incustest.Journal
 	log       *bytes.Buffer
 }
 
@@ -49,32 +45,33 @@ func newRig(t *testing.T) *rig {
 	cfg := &config.Config{
 		StateDir:      filepath.Join(tmp, "state"),
 		User:          "dev",
-		VMIDStart:     100,
 		SSHPublicKeys: []string{keyFile},
+		GuestLocales:  []string{"en_US.UTF-8"},
 		Tailscale:     config.Tailscale{Tag: "tag:dev", Tun: config.TunUserspace},
-		Defaults: config.Defaults{Host: "pve1", Storage: "local-lvm", Bridge: "vmbr0", Template: template,
-			CPU: 2, RAM: 2048, Disk: 16},
+		Defaults:      config.Defaults{Host: "box1", CPU: 2, RAM: 2048, Disk: 16},
 		Hosts: []config.Host{
-			{Name: "pve1", Node: "pve1", Endpoint: "https://pve1.example:8006", SSH: "pve1", DumpDir: "/var/lib/vz/dump", TokenEnv: "PROXMOX_VE_API_TOKEN"},
-			{Name: "pve2", Node: "pve2", Endpoint: "https://pve2.example:8006", SSH: "pve2", DumpDir: "/var/lib/vz/dump", TokenEnv: "PROXMOX_VE_API_TOKEN"},
+			{Name: "box1", Backend: config.BackendIncus, Remote: "box1", Image: config.DefaultIncusImage, StoragePool: "default"},
+			{Name: "box2", Backend: config.BackendIncus, Remote: "box2", Image: config.DefaultIncusImage, StoragePool: "default"},
 		},
 	}
-	j := &hostopstest.Journal{}
+	j := &incustest.Journal{}
 	r := &rig{
-		tofu:    &tofutest.Fake{PlanText: "Plan: 1 to add", Changes: true, Outputs: map[string]json.RawMessage{"vmid": json.RawMessage("105")}},
-		clients: map[string]*proxmoxtest.Fake{},
-		hosts:   map[string]*hostopstest.Fake{},
-		j:       j,
-		log:     &bytes.Buffer{},
+		tofu:  &tofutest.Fake{PlanText: "Plan: 1 to add", Changes: true, Outputs: map[string]json.RawMessage{"name": json.RawMessage(`"demo"`)}},
+		incus: map[string]*incustest.Fake{},
+		j:     j,
+		log:   &bytes.Buffer{},
 	}
 	r.tofu.OnCall = func(c string) { j.Add("tofu " + c) }
 	for _, h := range cfg.Hosts {
-		r.clients[h.Name] = &proxmoxtest.Fake{
-			Templates: []string{template},
-			BridgeLs:  []string{"vmbr0"},
-			StorageLs: []proxmox.Storage{{Name: "local-lvm", Content: []string{"rootdir", "images"}, Avail: 100 << 30, Active: true}},
+		r.incus[h.Name] = &incustest.Fake{
+			Name:       h.Name,
+			Journal:    j,
+			Pools:      []string{"default"},
+			Networks:   []string{"incusbr0"},
+			ExecOut:    "apt noise\nPROVINCE_TS_IP=100.64.0.7\n",
+			ExecOuts:   map[string]string{"nproc": "2\n"},
+			ServerInfo: incus.Server{Driver: "lxc | qemu"},
 		}
-		r.hosts[h.Name] = &hostopstest.Fake{Name: h.Name, Journal: j, ExecOut: "apt noise\nPROVINCE_TS_IP=100.64.0.7\n"}
 	}
 	r.m = &Manager{
 		Cfg:     cfg,
@@ -85,10 +82,9 @@ func newRig(t *testing.T) *rig {
 			r.mu.Unlock()
 			return r.tofu, nil
 		},
-		Client: func(h config.Host) (proxmox.Client, error) { return r.clients[h.Name], nil },
-		Host:   func(h config.Host) hostops.Host { return r.hosts[h.Name] },
-		Now:    func() time.Time { return fixedNow },
-		Log:    r.log,
+		Incus: func(h config.Host) incus.Client { return r.incus[h.Name] },
+		Now:   func() time.Time { return fixedNow },
+		Log:   r.log,
 	}
 	return r
 }
@@ -104,12 +100,29 @@ func (r *rig) metadata(t *testing.T, name string) *Metadata {
 	return md
 }
 
-// mutations counts calls that could change anything: tofu and SSH.
-func (r *rig) mutations() int { return len(r.j.Entries()) }
+// mutations counts mutating journal entries (tofu, exec, force-stop,
+// tailnet deletes, image bake mutations), excluding read-only queries.
+func (r *rig) mutations() int {
+	n := 0
+	for _, e := range r.j.Entries() {
+		fields := strings.Fields(e)
+		if len(fields) >= 2 {
+			switch fields[1] {
+			case "Instances", "HasStoragePool", "HasNetwork", "Server", "Network", "Images":
+				continue
+			}
+			if fields[0] == "tailnet" && fields[1] == "find" {
+				continue
+			}
+		}
+		n++
+	}
+	return n
+}
 
 func (r *rig) apiCalls() int {
 	n := 0
-	for _, c := range r.clients {
+	for _, c := range r.incus {
 		n += len(c.Calls())
 	}
 	return n

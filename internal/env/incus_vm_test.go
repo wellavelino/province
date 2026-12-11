@@ -238,20 +238,6 @@ func TestIncusContainerDoesNotWaitForAnAgent(t *testing.T) {
 	}
 }
 
-func TestVMRefusedOnProxmox(t *testing.T) {
-	r := newRig(t)
-	_, err := r.m.Create(ctx, CreateOpts{Name: "web", Host: "pve1", Kind: KindVM})
-	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "cloud-init template with qemu-guest-agent") || !strings.Contains(err.Error(), "planned") {
-		t.Fatalf("err = %v", err)
-	}
-	if r.mutations() != 0 || r.apiCalls() != 0 {
-		t.Fatalf("calls: %v", r.j.Entries())
-	}
-	if _, err := os.Stat(r.dir("web")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("state dir written: %v", err)
-	}
-}
-
 func TestVMUsesKernelTun(t *testing.T) {
 	r := newRig(t)
 	withIncus(t, r)

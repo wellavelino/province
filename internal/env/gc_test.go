@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/wellavelino/province/internal/errs"
-	"github.com/wellavelino/province/internal/proxmox"
+	"github.com/wellavelino/province/internal/incus"
 )
 
 // clock makes r's Manager read *now.
@@ -22,8 +22,8 @@ func clock(r *rig) *time.Time {
 func TestMetadataLifetimeRoundTrip(t *testing.T) {
 	r := newRig(t)
 	exp := fixedNow.Add(2 * time.Hour)
-	seed(t, r, Metadata{Name: "a", Host: "pve1", VMID: 105, Status: StatusBootstrapped, TTL: "2h0m0s", ExpiresAt: exp, Protected: true},
-		Metadata{Name: "b", Host: "pve1", VMID: 106, Status: StatusBootstrapped})
+	seed(t, r, Metadata{Name: "a", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "a", Status: StatusBootstrapped, TTL: "2h0m0s", ExpiresAt: exp, Protected: true},
+		Metadata{Name: "b", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "b", Status: StatusBootstrapped})
 	md := r.metadata(t, "a")
 	if md.TTL != "2h0m0s" || !md.ExpiresAt.Equal(exp) || !md.Protected {
 		t.Fatalf("round trip: %+v", md)
@@ -85,7 +85,7 @@ func TestCreateApplyWithShortTTL(t *testing.T) {
 	if md := r.metadata(t, "demo"); !md.ExpiresAt.Equal(fixedNow.Add(time.Second)) {
 		t.Fatalf("expires %v", md.ExpiresAt)
 	}
-	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
+	r.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
 	if v, _ := r.m.Show(ctx, "demo"); v.Expired {
 		t.Fatal("expired at once")
 	}
@@ -99,9 +99,9 @@ func TestListExpired(t *testing.T) {
 	r := newRig(t)
 	now := clock(r)
 	seed(t, r,
-		Metadata{Name: "a", Host: "pve1", Status: StatusPlanned, ExpiresAt: fixedNow.Add(time.Hour)},
-		Metadata{Name: "b", Host: "pve1", Status: StatusPlanned, ExpiresAt: fixedNow.Add(-time.Minute)},
-		Metadata{Name: "c", Host: "pve1", Status: StatusPlanned},
+		Metadata{Name: "a", Backend: "incus", Host: "box1", Status: StatusPlanned, ExpiresAt: fixedNow.Add(time.Hour)},
+		Metadata{Name: "b", Backend: "incus", Host: "box1", Status: StatusPlanned, ExpiresAt: fixedNow.Add(-time.Minute)},
+		Metadata{Name: "c", Backend: "incus", Host: "box1", Status: StatusPlanned},
 	)
 	expired := func() map[string]bool {
 		views, err := r.m.List(ctx)
@@ -123,22 +123,22 @@ func TestListExpired(t *testing.T) {
 	}
 }
 
-// expiredEnvs seeds three expired bootstrapped envs (a, b on pve1; p
+// expiredEnvs seeds three expired bootstrapped envs (a, b on box1; p
 // protected) and one live one (z).
 func expiredEnvs(t *testing.T, r *rig) {
 	t.Helper()
 	past := fixedNow.Add(-time.Minute)
 	seed(t, r,
-		Metadata{Name: "a", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapped, ExpiresAt: past},
-		Metadata{Name: "b", Host: "pve1", Node: "pve1", VMID: 106, Status: StatusBootstrapped, ExpiresAt: past},
-		Metadata{Name: "p", Host: "pve1", Node: "pve1", VMID: 107, Status: StatusBootstrapped, ExpiresAt: past, Protected: true},
-		Metadata{Name: "z", Host: "pve1", Node: "pve1", VMID: 108, Status: StatusBootstrapped, ExpiresAt: fixedNow.Add(time.Hour)},
+		Metadata{Name: "a", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "a", Status: StatusBootstrapped, ExpiresAt: past},
+		Metadata{Name: "b", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "b", Status: StatusBootstrapped, ExpiresAt: past},
+		Metadata{Name: "p", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "p", Status: StatusBootstrapped, ExpiresAt: past, Protected: true},
+		Metadata{Name: "z", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "z", Status: StatusBootstrapped, ExpiresAt: fixedNow.Add(time.Hour)},
 	)
-	r.clients["pve1"].Guests = []proxmox.Guest{
-		{VMID: 105, Name: "a", Status: "stopped", Type: proxmox.TypeLXC},
-		{VMID: 106, Name: "b", Status: "stopped", Type: proxmox.TypeLXC},
-		{VMID: 107, Name: "p", Status: "stopped", Type: proxmox.TypeLXC},
-		{VMID: 108, Name: "z", Status: "stopped", Type: proxmox.TypeLXC},
+	r.incus["box1"].List = []incus.Instance{
+		{Name: "a", Status: "stopped", Type: incus.TypeContainer, Env: "a"},
+		{Name: "b", Status: "stopped", Type: incus.TypeContainer, Env: "b"},
+		{Name: "p", Status: "stopped", Type: incus.TypeContainer, Env: "p"},
+		{Name: "z", Status: "stopped", Type: incus.TypeContainer, Env: "z"},
 	}
 }
 
@@ -169,8 +169,8 @@ func TestGCNothingExpired(t *testing.T) {
 	r := newRig(t)
 	clock(r)
 	seed(t, r,
-		Metadata{Name: "z", Host: "pve1", VMID: 108, Status: StatusBootstrapped, ExpiresAt: fixedNow.Add(time.Hour)},
-		Metadata{Name: "p", Host: "pve1", VMID: 107, Status: StatusBootstrapped, ExpiresAt: fixedNow, Protected: true},
+		Metadata{Name: "z", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "z", Status: StatusBootstrapped, ExpiresAt: fixedNow.Add(time.Hour)},
+		Metadata{Name: "p", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "p", Status: StatusBootstrapped, ExpiresAt: fixedNow, Protected: true},
 	)
 	for _, yes := range []bool{false, true} {
 		res, err := r.m.GC(ctx, yes)
@@ -217,8 +217,8 @@ func TestGCRechecksBeforeEachDestroy(t *testing.T) {
 	r.m.GCConcurrency = 1
 	clock(r)
 	expiredEnvs(t, r)
-	seed(t, r, Metadata{Name: "c", Host: "pve1", Node: "pve1", VMID: 109, Status: StatusBootstrapped, ExpiresAt: fixedNow.Add(-time.Minute)})
-	r.clients["pve1"].Guests = append(r.clients["pve1"].Guests, proxmox.Guest{VMID: 109, Name: "c", Status: "stopped", Type: proxmox.TypeLXC})
+	seed(t, r, Metadata{Name: "c", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "c", Status: StatusBootstrapped, ExpiresAt: fixedNow.Add(-time.Minute)})
+	r.incus["box1"].List = append(r.incus["box1"].List, incus.Instance{Name: "c", Status: "stopped", Type: incus.TypeContainer, Env: "c"})
 	r.tofu.Fail = func(c string) error {
 		if c == "Destroy "+r.dir("a") {
 			b := r.metadata(t, "b")
@@ -254,11 +254,10 @@ func TestGCRechecksBeforeEachDestroy(t *testing.T) {
 func TestGCReportsDestroyRefusals(t *testing.T) {
 	r := newRig(t)
 	clock(r)
-	seed(t, r, Metadata{Name: "m", Host: "pve2", Node: "pve2", VMID: 900, Status: StatusBootstrapped, ExpiresAt: fixedNow,
-		TofuOutOfSync: true, TofuFix: []string{"tofu import x pve2/900"}})
+	seed(t, r, Metadata{Name: "m", Backend: "proxmox", Host: "box2", Instance: "m", Status: StatusBootstrapped, ExpiresAt: fixedNow})
 	res, err := r.m.GC(ctx, true)
 	if err == nil || len(res.Envs) != 1 || res.Envs[0].Outcome != GCFailed || res.Envs[0].Code != errs.Refused ||
-		!strings.Contains(res.Envs[0].Error, "tofu import x pve2/900") {
+		!strings.Contains(res.Envs[0].Error, "backend incus") {
 		t.Fatalf("res %+v, err %v", res, err)
 	}
 	if r.mutations() != 0 || !exists(r, "m") {
@@ -290,10 +289,10 @@ func TestProtectRefusesDestroy(t *testing.T) {
 	}
 }
 
-// slowBootstrap makes r's bootstrap exec on pve1 take d on the clock now,
+// slowBootstrap makes r's bootstrap exec on box1 take d on the clock now,
 // and fail with err (nil: succeed).
 func slowBootstrap(r *rig, now *time.Time, d time.Duration, err error) {
-	r.hosts["pve1"].Fail = func(call string) error {
+	r.incus["box1"].Fail = func(call string) error {
 		if strings.HasSuffix(call, " bash -s") {
 			*now = now.Add(d)
 			return err

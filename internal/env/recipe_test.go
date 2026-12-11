@@ -38,17 +38,17 @@ func TestCreatePlanShowsRecipeAndRecordsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"pve1 Exec 105 bash -s", "pve1 Exec 105 bash -s"} // bootstrap, then recipe (a fresh guest is not probed)
+	want := []string{"box1 Exec demo bash -s", "box1 Exec demo bash -s"} // bootstrap, then recipe (a fresh guest is not probed)
 	var execs []string
 	for _, e := range r.j.Entries() {
-		if strings.HasPrefix(e, "pve1 Exec") {
+		if strings.HasPrefix(e, "box1 Exec") {
 			execs = append(execs, e)
 		}
 	}
 	if !slices.Equal(execs, want) || res.Recipe.Name != "go" {
 		t.Fatalf("execs = %v, recipe = %+v", execs, res.Recipe)
 	}
-	stdins := r.hosts["pve1"].ExecStdins()
+	stdins := r.incus["box1"].ExecStdins()
 	if len(stdins) != 2 || !strings.Contains(stdins[1], "P_TOOLS=go@1.24\n") || strings.Contains(stdins[1], authKey) {
 		t.Fatalf("recipe payload wrong or carries the auth key")
 	}
@@ -87,8 +87,8 @@ func TestCreateRecipeFailureIsFailedAndNamesProvision(t *testing.T) {
 	r := newRig(t)
 	withRecipes(r)
 	n := 0
-	r.hosts["pve1"].Fail = func(call string) error {
-		if strings.HasPrefix(call, "pve1 Exec") {
+	r.incus["box1"].Fail = func(call string) error {
+		if strings.HasPrefix(call, "box1 Exec") {
 			if n++; n == 2 { // the bootstrap, the recipe (a fresh guest is not probed)
 				return errors.New("apt-get: unable to locate package")
 			}
@@ -119,7 +119,7 @@ func TestProvision(t *testing.T) {
 	if res.Recipe.Name != "go" || r.metadata(t, "demo").Recipe != "go" {
 		t.Fatalf("res = %+v", res)
 	}
-	if got := r.j.Entries(); got[len(got)-1] != "pve1 Exec 105 bash -s" {
+	if got := r.j.Entries(); got[len(got)-1] != "box1 Exec demo bash -s" {
 		t.Fatalf("calls = %v", got)
 	}
 	// Re-running uses the recorded recipe.
@@ -132,16 +132,16 @@ func TestProvision(t *testing.T) {
 func TestProvisionRefusesUnbootstrapped(t *testing.T) {
 	r := newRig(t)
 	withRecipes(r)
-	seed(t, r, Metadata{Name: "demo", Host: "pve1", Status: StatusPlanned})
+	seed(t, r, Metadata{Name: "demo", Backend: "incus", Host: "box1", Status: StatusPlanned})
 	if _, err := r.m.Provision(ctx, "demo", "go"); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "not bootstrapped") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
-// failRecipe makes the recipe exec (bash -s) in pve1's guest fail with err.
+// failRecipe makes the recipe exec (bash -s) in box1's guest fail with err.
 func failRecipe(r *rig, err error) {
-	r.hosts["pve1"].Fail = func(call string) error {
-		if strings.HasPrefix(call, "pve1 Exec") && strings.HasSuffix(call, "bash -s") {
+	r.incus["box1"].Fail = func(call string) error {
+		if strings.HasPrefix(call, "box1 Exec") && strings.HasSuffix(call, "bash -s") {
 			return err
 		}
 		return nil
@@ -157,9 +157,9 @@ func TestProvisionFailureNamesStep(t *testing.T) {
 	withRecipes(r)
 	r.m.Cfg.Recipes["rp"] = config.Recipe{Run: []string{"true", "true", "exit 3"}}
 	bootstrapped(t, r)
-	failRecipe(r, fmt.Errorf("pct exec 105 on pve1: %w", run.MarkGuest(&run.ExitError{Cmd: "pct exec 105 -- bash -s", Code: 3, Stderr: recipeStderr})))
+	failRecipe(r, fmt.Errorf("incus exec box1:demo: %w", run.MarkGuest(&run.ExitError{Cmd: "incus exec box1:demo -- bash -s", Code: 3, Stderr: recipeStderr})))
 	_, err := r.m.Provision(ctx, "demo", "rp")
-	want := "recipe rp failed at run[2] (exit 3); fix it, then run `province env provision demo --recipe rp`: pct exec 105 on pve1: "
+	want := "recipe rp failed at run[2] (exit 3); fix it, then run `province env provision demo --recipe rp`: incus exec box1:demo: "
 	if errs.KindOf(err) != errs.Failed || !strings.HasPrefix(err.Error(), want) || errs.GuestOutput(err) != strings.TrimRight(recipeStderr, "\n") && errs.GuestOutput(err) != recipeStderr {
 		t.Fatalf("err = %v, guest output %q", err, errs.GuestOutput(err))
 	}

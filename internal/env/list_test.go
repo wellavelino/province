@@ -7,9 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
-	"github.com/wellavelino/province/internal/proxmox"
+	"github.com/wellavelino/province/internal/incus"
 )
 
 func seed(t *testing.T, r *rig, mds ...Metadata) {
@@ -28,18 +27,18 @@ func seed(t *testing.T, r *rig, mds ...Metadata) {
 func TestListOneCallPerHostAndUnreachableIsUnknown(t *testing.T) {
 	r := newRig(t)
 	seed(t, r,
-		Metadata{Name: "a", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapped},
-		Metadata{Name: "b", Host: "pve1", Node: "pve1", VMID: 106, Status: StatusBootstrapFailed},
-		Metadata{Name: "c", Host: "pve1", Node: "pve1", VMID: 107, Status: StatusBootstrapped},
-		Metadata{Name: "d", Host: "pve2", Node: "pve2", VMID: 300, Status: StatusBootstrapped},
-		Metadata{Name: "e", Host: "pve1", Node: "pve1", Status: StatusPlanned},
+		Metadata{Name: "a", Host: "box1", Instance: "a", Status: StatusBootstrapped},
+		Metadata{Name: "b", Host: "box1", Instance: "b", Status: StatusBootstrapFailed},
+		Metadata{Name: "c", Host: "box1", Instance: "c", Status: StatusBootstrapped},
+		Metadata{Name: "d", Host: "box2", Instance: "d", Status: StatusBootstrapped},
+		Metadata{Name: "e", Host: "box1", Status: StatusPlanned},
 	)
-	r.clients["pve1"].Guests = []proxmox.Guest{
-		{VMID: 105, Name: "a", Status: "running", Type: "lxc"},
-		{VMID: 106, Name: "b", Status: "stopped", Type: "lxc"},
-		{VMID: 107, Name: "c", Status: "running", Type: "qemu"}, // same id, wrong type: not ours
+	r.incus["box1"].List = []incus.Instance{
+		{Name: "a", Status: "running", Type: incus.TypeContainer, Env: "a"},
+		{Name: "b", Status: "stopped", Type: incus.TypeContainer, Env: "b"},
+		{Name: "c", Status: "running", Type: incus.TypeVM, Env: "c"}, // wrong type: not ours
 	}
-	r.clients["pve2"].Err = errors.New("dial tcp: i/o timeout")
+	r.incus["box2"].Fail = func(string) error { return errors.New("dial tcp: i/o timeout") }
 
 	views, err := r.m.List(ctx)
 	if err != nil {
@@ -61,11 +60,11 @@ func TestListOneCallPerHostAndUnreachableIsUnknown(t *testing.T) {
 	if !strings.Contains(views[3].Error, "i/o timeout") {
 		t.Errorf("d error = %q", views[3].Error)
 	}
-	if n := len(r.clients["pve1"].Calls()); n != 1 {
-		t.Errorf("pve1 API calls = %d, want 1", n)
+	if n := len(r.incus["box1"].Calls()); n != 1 {
+		t.Errorf("box1 API calls = %d, want 1", n)
 	}
-	if n := len(r.clients["pve2"].Calls()); n != 1 {
-		t.Errorf("pve2 API calls = %d, want 1", n)
+	if n := len(r.incus["box2"].Calls()); n != 1 {
+		t.Errorf("box2 API calls = %d, want 1", n)
 	}
 }
 
@@ -79,8 +78,8 @@ func TestListEmptyStateDir(t *testing.T) {
 
 func TestShow(t *testing.T) {
 	r := newRig(t)
-	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapped, TailscaleIP: "100.64.0.7"})
-	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: "lxc"}}
+	seed(t, r, Metadata{Name: "demo", Host: "box1", Instance: "demo", Status: StatusBootstrapped, TailscaleIP: "100.64.0.7"})
+	r.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
 	v, err := r.m.Show(ctx, "demo")
 	if err != nil {
 		t.Fatal(err)
@@ -89,23 +88,15 @@ func TestShow(t *testing.T) {
 		t.Fatalf("view = %+v", v)
 	}
 
-	r.clients["pve1"].Err = errors.New("connection refused")
+	r.incus["box1"].Fail = func(string) error { return errors.New("connection refused") }
 	v, err = r.m.Show(ctx, "demo")
 	if err != nil || v.LiveStatus != LiveUnknown || v.Error == "" {
 		t.Fatalf("unreachable: %+v, %v", v, err)
 	}
 
-	r.clients["pve1"].Err = nil
-	r.m.Client = func(h config.Host) (proxmox.Client, error) {
-		return nil, errs.Refusedf("PROXMOX_VE_API_TOKEN (API token for host %s) is not set", h.Name)
-	}
-	v, err = r.m.Show(ctx, "demo")
-	if err != nil || v.LiveStatus != LiveUnknown || !strings.Contains(v.Error, "PROXMOX_VE_API_TOKEN") {
-		t.Fatalf("token unset: %+v, %v", v, err)
-	}
-	seed(t, r, Metadata{Name: "gone", Host: "pve9", Node: "pve9", VMID: 105, Status: StatusBootstrapped})
+	seed(t, r, Metadata{Name: "gone", Host: "box9", Instance: "gone", Status: StatusBootstrapped})
 	v, err = r.m.Show(ctx, "gone")
-	if err != nil || v.LiveStatus != LiveUnknown || !strings.Contains(v.Error, "pve9") {
+	if err != nil || v.LiveStatus != LiveUnknown || !strings.Contains(v.Error, "box9") {
 		t.Fatalf("host not in config: %+v, %v", v, err)
 	}
 
@@ -119,9 +110,8 @@ func TestListToleratesCorruptMetadataAndSuffixedSSHHint(t *testing.T) {
 	r := newRig(t)
 	seed(t, r, Metadata{
 		Name:         "demo",
-		Host:         "pve1",
-		Node:         "pve1",
-		VMID:         105,
+		Host:         "box1",
+		Instance:     "demo",
 		Status:       StatusBootstrapped,
 		TailscaleIP:  "100.64.0.7",
 		TailscaleDNS: "demo-1.tail-abc.ts.net",
@@ -132,7 +122,7 @@ func TestListToleratesCorruptMetadataAndSuffixedSSHHint(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(r.dir("broken"), MetadataFile), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: "lxc"}}
+	r.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
 	views, err := r.m.List(ctx)
 	if err != nil {
 		t.Fatalf("list failed on corrupt entry: %v", err)

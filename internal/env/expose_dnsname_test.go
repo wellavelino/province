@@ -34,7 +34,7 @@ func TestExposeAcceptsOnlyTheEnvsOwnTSNetName(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
 			bootstrapped(t, r)
-			r.hosts["pve1"].ExecOuts = map[string]string{statusCmd: tc.status}
+			r.incus["box1"].ExecOuts = map[string]string{statusCmd: tc.status}
 			res, err := r.m.Expose(ctx, "demo", 3000)
 			md := r.metadata(t, "demo")
 			if tc.ok {

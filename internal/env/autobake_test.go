@@ -375,15 +375,15 @@ func TestPruneImagesSameImageTwoStores(t *testing.T) {
 	r := newRig(t)
 	box := withAutoBake(t, r)
 	h, _ := r.m.Cfg.HostByName("box")
-	h.Name, h.Project = "box2", "p2"
+	h.Name, h.Project = "boxp2", "p2"
 	r.m.Cfg.Hosts = append(r.m.Cfg.Hosts, h)
-	box2 := &incustest.Fake{Name: "box2", Journal: r.j}
-	r.m.Incus = func(h config.Host) incus.Client { return map[string]*incustest.Fake{"box": box, "box2": box2}[h.Name] }
+	boxp2 := &incustest.Fake{Name: "boxp2", Journal: r.j}
+	r.incus["boxp2"] = boxp2
 	stale, other := "province/auto/web-0123456789ab", "province/auto/web-111111111111"
 	box.ImageList = []incus.Image{{Fingerprint: "fstale", Aliases: []string{stale}}}
-	box2.ImageList = []incus.Image{{Fingerprint: "fstale", Aliases: []string{stale}}, {Fingerprint: "fother", Aliases: []string{other}}}
-	box2.Fail = func(call string) error {
-		if call == "box2 DeleteImage fstale" {
+	boxp2.ImageList = []incus.Image{{Fingerprint: "fstale", Aliases: []string{stale}}, {Fingerprint: "fother", Aliases: []string{other}}}
+	boxp2.Fail = func(call string) error {
+		if call == "boxp2 DeleteImage fstale" {
 			return fmt.Errorf("incus image delete on remote box: %w", incus.ErrNotFound)
 		}
 		return nil
@@ -398,7 +398,7 @@ func TestPruneImagesSameImageTwoStores(t *testing.T) {
 			dels = append(dels, c)
 		}
 	}
-	if want := []string{"box DeleteImage fstale", "box2 DeleteImage fstale", "box2 DeleteImage fother"}; !slices.Equal(dels, want) || len(res.Stale) != 3 {
+	if want := []string{"box DeleteImage fstale", "boxp2 DeleteImage fstale", "boxp2 DeleteImage fother"}; !slices.Equal(dels, want) || len(res.Stale) != 3 {
 		t.Fatalf("deletes = %q, want %q; stale = %d", dels, want, len(res.Stale))
 	}
 }
@@ -413,7 +413,12 @@ func TestPruneImagesSharedRemote(t *testing.T) {
 	r.m.Cfg.Hosts = append(r.m.Cfg.Hosts,
 		config.Host{Name: "trusted", Backend: config.BackendIncus, Remote: "box", Image: config.DefaultIncusImage, StoragePool: "default"},
 		config.Host{Name: "other", Backend: config.BackendIncus, Remote: "box", Image: "images:debian/12", StoragePool: "default", Bake: config.BakeAuto})
-	r.m.Incus = func(config.Host) incus.Client { return box }
+	r.m.Incus = func(h config.Host) incus.Client {
+		if h.Remote == "box" {
+			return box
+		}
+		return r.incus[h.Name]
+	}
 	box.ImageList = []incus.Image{{Fingerprint: "fcur", Aliases: []string{cur}}}
 	list, err := r.m.Images(ctx)
 	if err != nil {

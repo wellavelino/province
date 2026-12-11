@@ -171,6 +171,19 @@ func formatSpan(lo, hi netip.Addr) string {
 // isolatedAllowed is the default egress allowlist with no extra host IPs.
 var isolatedAllowed = allowedDestinations(nil)
 
+type terraform struct {
+	RequiredProviders map[string]requiredProvider `json:"required_providers"`
+}
+
+type requiredProvider struct {
+	Source  lit `json:"source"`
+	Version lit `json:"version"`
+}
+
+type output struct {
+	Value expr `json:"value"`
+}
+
 type incusFile struct {
 	Terraform terraform           `json:"terraform"`
 	Provider  map[string]struct{} `json:"provider"`

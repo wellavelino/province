@@ -2,7 +2,6 @@ package env
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -14,7 +13,7 @@ import (
 
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
-	"github.com/wellavelino/province/internal/proxmox"
+	"github.com/wellavelino/province/internal/incus"
 )
 
 var ctx = context.Background()
@@ -52,14 +51,11 @@ func TestCreatePreflightFailuresStopBeforeTofu(t *testing.T) {
 		mut  func(r *rig)
 		want string
 	}{
-		"template":           {func(r *rig) { r.clients["pve1"].Templates = nil }, "pveam download"},
-		"bridge":             {func(r *rig) { r.clients["pve1"].BridgeLs = []string{"vmbr9"} }, "bridge vmbr0"},
-		"no bridges visible": {func(r *rig) { r.clients["pve1"].BridgeLs = nil }, "SDN.Audit"},
-		"storage":            {func(r *rig) { r.clients["pve1"].StorageLs = nil }, "storage local-lvm"},
-		"storage content":    {func(r *rig) { r.clients["pve1"].StorageLs[0].Content = []string{"images"} }, "rootdir"},
-		"api down":           {func(r *rig) { r.clients["pve1"].Err = errors.New("dial tcp: connection refused") }, "connection refused"},
-		"key file":           {func(r *rig) { r.m.Cfg.SSHPublicKeys = []string{"/nonexistent/id.pub"} }, "ssh public key"},
-		"private key":        {func(r *rig) { writeKeyFile(t, r, pubKey+"\n"+privKey) }, "line 2: this is a private key"},
+		"storage pool": {func(r *rig) { r.incus["box1"].Pools = nil }, "storage pool default"},
+		"network":      {func(r *rig) { r.m.Cfg.Hosts[0].Network = "incusbr9"; r.incus["box1"].Networks = []string{"incusbr0"} }, "network incusbr9"},
+		"api down":     {func(r *rig) { r.incus["box1"].Fail = func(string) error { return errors.New("connection refused") } }, "connection refused"},
+		"key file":     {func(r *rig) { r.m.Cfg.SSHPublicKeys = []string{"/nonexistent/id.pub"} }, "ssh public key"},
+		"private key":  {func(r *rig) { writeKeyFile(t, r, pubKey+"\n"+privKey) }, "line 2: this is a private key"},
 	}
 	for name, c := range cases {
 		r := newRig(t)
@@ -81,7 +77,7 @@ func TestCreatePlanOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := r.dir("demo")
-	if want := []string{"tofu Init " + dir, "tofu Plan " + dir}; !slices.Equal(r.j.Entries(), want) {
+	if want := []string{"box1 HasStoragePool default", "tofu Init " + dir, "tofu Plan " + dir}; !slices.Equal(r.j.Entries(), want) {
 		t.Fatalf("calls = %v", r.j.Entries())
 	}
 	if res.Status != StatusPlanned || res.Plan != "Plan: 1 to add" || !res.Changes {
@@ -97,13 +93,13 @@ func TestCreatePlanOnly(t *testing.T) {
 		t.Errorf(".gitignore = %q", gi)
 	}
 	md := r.metadata(t, "demo")
-	if md.Status != StatusPlanned || md.Host != "pve1" || md.CPU != 4 || md.VMID != 0 {
+	if md.Status != StatusPlanned || md.Host != "box1" || md.CPU != 4 || md.Instance != "" {
 		t.Fatalf("metadata = %+v", md)
 	}
 	// The planned sizes carry over to a later --apply without flags.
 	tf, _ := os.ReadFile(filepath.Join(dir, "main.tf.json"))
-	if !strings.Contains(string(tf), `"cores": 4`) {
-		t.Fatal("main.tf.json lacks the requested cores")
+	if !strings.Contains(string(tf), `"limits.cpu": "4"`) {
+		t.Fatal("main.tf.json lacks the requested cpu")
 	}
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo"}); err != nil {
 		t.Fatal(err)
@@ -117,8 +113,8 @@ func TestCreateApplyOrderAndStatuses(t *testing.T) {
 	r := newRig(t)
 	dir := r.dir("demo")
 	var atExec *Metadata
-	r.hosts["pve1"].Fail = func(call string) error {
-		if strings.HasPrefix(call, "pve1 Exec") {
+	r.incus["box1"].Fail = func(call string) error {
+		if strings.HasPrefix(call, "box1 Exec") {
 			atExec, _ = readMetadata(dir)
 		}
 		return nil
@@ -127,15 +123,15 @@ func TestCreateApplyOrderAndStatuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"tofu Init " + dir, "tofu Apply " + dir, "tofu Output " + dir, "pve1 Exec 105 bash -s"}
+	want := []string{"box1 HasStoragePool default", "tofu Init " + dir, "tofu Apply " + dir, "box1 Exec demo bash -s"}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if atExec == nil || atExec.Status != StatusApplied || atExec.VMID != 105 {
+	if atExec == nil || atExec.Status != StatusApplied || atExec.Instance != "demo" {
 		t.Fatalf("metadata during bootstrap = %+v", atExec)
 	}
 	md := r.metadata(t, "demo")
-	if md.Status != StatusBootstrapped || md.TailscaleIP != "100.64.0.7" || md.VMID != 105 {
+	if md.Status != StatusBootstrapped || md.TailscaleIP != "100.64.0.7" || md.Instance != "demo" {
 		t.Fatalf("metadata = %+v", md)
 	}
 	if res.SSH != "ssh dev@demo" || res.TailscaleIP != "100.64.0.7" || res.Status != StatusBootstrapped {
@@ -148,7 +144,7 @@ func TestCreateAuthKeyOnlyInBootstrapStdin(t *testing.T) {
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
-	stdins := r.hosts["pve1"].ExecStdins() // the bootstrap only: a fresh guest is not probed
+	stdins := r.incus["box1"].ExecStdins() // the bootstrap only: a fresh guest is not probed
 	if len(stdins) != 1 || !strings.Contains(stdins[0], "TS_AUTHKEY="+authKey+"\n") {
 		t.Fatalf("auth key not on bootstrap stdin")
 	}
@@ -162,7 +158,7 @@ func TestCreateAuthKeyOnlyInBootstrapStdin(t *testing.T) {
 			return err
 		}
 		b, _ := os.ReadFile(p)
-		if strings.Contains(string(b), authKey) || strings.Contains(string(b), apiToken) {
+		if strings.Contains(string(b), authKey) {
 			t.Errorf("secret written to %s", p)
 		}
 		return nil
@@ -181,8 +177,8 @@ func failedBootstrap(t *testing.T, r *rig) { createdAs(t, r, StatusBootstrapFail
 // createdAs seeds demo as a created guest recorded with status st.
 func createdAs(t *testing.T, r *rig, st Status) {
 	t.Helper()
-	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: st})
-	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
+	seed(t, r, Metadata{Name: "demo", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "demo", Status: st})
+	r.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
 }
 
 // A guest this run's tofu apply made from a planned env was never
@@ -192,12 +188,12 @@ func TestCreateFreshGuestSkipsJoinedProbe(t *testing.T) {
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range r.hosts["pve1"].Calls() {
+	for _, c := range r.incus["box1"].Calls() {
 		if strings.Contains(c, "tailscale ip -4") {
-			t.Fatalf("probed a fresh guest: %v", r.hosts["pve1"].Calls())
+			t.Fatalf("probed a fresh guest: %v", r.incus["box1"].Calls())
 		}
 	}
-	if stdins := r.hosts["pve1"].ExecStdins(); len(stdins) != 1 || !strings.Contains(stdins[0], "TS_AUTHKEY="+authKey+"\n") {
+	if stdins := r.incus["box1"].ExecStdins(); len(stdins) != 1 || !strings.Contains(stdins[0], "TS_AUTHKEY="+authKey+"\n") {
 		t.Fatal("auth key not sent to a fresh guest")
 	}
 }
@@ -211,13 +207,13 @@ func TestCreateRerunOnJoinedGuestSendsNoKey(t *testing.T) {
 	for _, st := range []Status{StatusApplied, StatusBootstrapFailed} {
 		r := newRig(t)
 		createdAs(t, r, st)
-		r.hosts["pve1"].ExecOuts = map[string]string{"sh -c tailscale ip -4 2>/dev/null || true": "100.64.0.7\n"}
+		r.incus["box1"].ExecOuts = map[string]string{"sh -c tailscale ip -4 2>/dev/null || true": "100.64.0.7\n"}
 		if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 			t.Fatalf("%s: %v", st, err)
 		}
-		stdins := r.hosts["pve1"].ExecStdins()
+		stdins := r.incus["box1"].ExecStdins()
 		// The probe gets no stdin; the bootstrap gets an empty key.
-		if len(stdins) != 2 || stdins[0] != "" || strings.Contains(stdins[1], authKey) || !strings.Contains(stdins[1], "\nTS_AUTHKEY=''\n") {
+		if len(stdins) != 1 || strings.Contains(stdins[0], authKey) || !strings.Contains(stdins[0], "\nTS_AUTHKEY=''\n") {
 			t.Fatalf("%s: bootstrap stdin for a joined guest carries the auth key or no empty TS_AUTHKEY", st)
 		}
 		if !strings.Contains(r.log.String(), "already on the tailnet; not sending the auth key") {
@@ -233,24 +229,24 @@ func TestCreateRerunOnJoinedGuestSendsNoKey(t *testing.T) {
 func TestCreateFailedProbeSendsKey(t *testing.T) {
 	r := newRig(t)
 	failedBootstrap(t, r)
-	r.hosts["pve1"].Fail = func(call string) error {
-		if call == "pve1 Exec 105 sh -c tailscale ip -4 2>/dev/null || true" {
-			return errors.New("pct exec 105: exit status 255")
+	r.incus["box1"].Fail = func(call string) error {
+		if call == "box1 Exec demo sh -c tailscale ip -4 2>/dev/null || true" {
+			return errors.New("incus exec box1:demo: exit status 255")
 		}
 		return nil
 	}
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
-	if stdins := r.hosts["pve1"].ExecStdins(); len(stdins) != 2 || stdins[0] != "" || !strings.Contains(stdins[1], "TS_AUTHKEY="+authKey+"\n") {
+	if stdins := r.incus["box1"].ExecStdins(); len(stdins) != 1 || !strings.Contains(stdins[0], "TS_AUTHKEY="+authKey+"\n") {
 		t.Fatal("auth key not sent after a failed probe")
 	}
 }
 
 func TestCreateBootstrapFailureKeepsStateAndRerunRecovers(t *testing.T) {
 	r := newRig(t)
-	r.hosts["pve1"].Fail = func(call string) error {
-		if strings.HasPrefix(call, "pve1 Exec") {
+	r.incus["box1"].Fail = func(call string) error {
+		if strings.HasPrefix(call, "box1 Exec") {
 			return errors.New("apt-get: network unreachable")
 		}
 		return nil
@@ -259,18 +255,19 @@ func TestCreateBootstrapFailureKeepsStateAndRerunRecovers(t *testing.T) {
 	if err == nil || errs.ExitCode(err) != 1 || !strings.Contains(err.Error(), "province env create demo --apply") {
 		t.Fatalf("err = %v", err)
 	}
-	if md := r.metadata(t, "demo"); md.Status != StatusBootstrapFailed || md.VMID != 105 {
+	if md := r.metadata(t, "demo"); md.Status != StatusBootstrapFailed || md.Instance != "demo" {
 		t.Fatalf("metadata = %+v", md)
 	}
 
 	// Re-run: apply again (no-op for tofu if nothing changed) and bootstrap again.
-	r.hosts["pve1"].Fail = nil
+	r.incus["box1"].Fail = nil
+	r.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
 	before := len(r.j.Entries())
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
 	dir := r.dir("demo")
-	want := []string{"tofu Init " + dir, "tofu Apply " + dir, "tofu Output " + dir, "pve1 Exec 105 sh -c tailscale ip -4 2>/dev/null || true", "pve1 Exec 105 bash -s"}
+	want := []string{"box1 Instances", "box1 HasStoragePool default", "tofu Init " + dir, "tofu Apply " + dir, "box1 Exec demo sh -c tailscale ip -4 2>/dev/null || true", "box1 Exec demo bash -s"}
 	if got := r.j.Entries()[before:]; !slices.Equal(got, want) {
 		t.Fatalf("re-run calls = %v", got)
 	}
@@ -281,7 +278,7 @@ func TestCreateBootstrapFailureKeepsStateAndRerunRecovers(t *testing.T) {
 
 func TestCreateMissingResultLineIsBootstrapFailure(t *testing.T) {
 	r := newRig(t)
-	r.hosts["pve1"].ExecOut = "done?\n"
+	r.incus["box1"].ExecOut = "done?\n"
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err == nil {
 		t.Fatal("no error")
 	}
@@ -305,56 +302,26 @@ func TestCreateExistingBootstrappedRefused(t *testing.T) {
 	}
 }
 
-// A moved env whose tofu state still tracks the old guest: tofu apply would
-// act on the wrong one, so create --apply refuses before any call.
-func TestCreateApplyRefusesTofuOutOfSync(t *testing.T) {
-	r := newRig(t)
-	r.hosts["pve1"].ExecOut = "done?\n" // bootstrap fails: a re-run would apply again
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err == nil {
-		t.Fatal("no error")
-	}
-	md := r.metadata(t, "demo")
-	fix := []string{"cd " + r.dir("demo"), "tofu import proxmox_virtual_environment_container.env pve2/900"}
-	md.Host, md.Node, md.VMID, md.TofuOutOfSync, md.TofuFix = "pve2", "pve2", 900, true, fix
-	if err := r.m.writeMetadata(r.dir("demo"), md); err != nil {
-		t.Fatal(err)
-	}
-	r.hosts["pve1"].ExecOut = "PROVINCE_TS_IP=100.64.0.7\n"
-	before, api, tofus := r.mutations(), r.apiCalls(), len(r.tofuHosts)
-	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true})
-	if errs.KindOf(err) != errs.Refused || errs.ExitCode(err) != 2 ||
-		!strings.Contains(err.Error(), "tofu state still points at the old guest") || !strings.Contains(err.Error(), "\n  "+fix[1]) {
-		t.Fatalf("err = %v", err)
-	}
-	if r.mutations() != before || r.apiCalls() != api || len(r.tofuHosts) != tofus {
-		t.Fatalf("calls after refusal: %v", r.j.Entries()[before:])
-	}
-	if got := r.metadata(t, "demo"); !got.TofuOutOfSync || got.VMID != 900 {
-		t.Fatalf("metadata changed: %+v", got)
-	}
-}
-
 func TestCreateOtherHostForExistingEnvRefused(t *testing.T) {
 	r := newRig(t)
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo"}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "pve2", Apply: true})
-	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "pve1") {
+	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "box2", Apply: true})
+	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "box1") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
-func TestCreateHostPreparationBeforeBootstrap(t *testing.T) {
+func TestCreatePayloadOptionsReachBootstrap(t *testing.T) {
 	cases := map[string]struct {
 		tun    string
 		docker bool
-		want   []string // host calls before Exec
 	}{
-		"plain":      {config.TunUserspace, false, nil},
-		"tun device": {config.TunDevice, false, []string{"pve1 Set lxc 105 --dev0 /dev/net/tun", "pve1 Reboot lxc 105"}},
-		"docker":     {config.TunUserspace, true, []string{"pve1 Set lxc 105 --features nesting=1,keyctl=1", "pve1 Reboot lxc 105"}},
-		"both":       {config.TunDevice, true, []string{"pve1 Set lxc 105 --features nesting=1,keyctl=1 --dev0 /dev/net/tun", "pve1 Reboot lxc 105"}},
+		"plain":      {config.TunUserspace, false},
+		"tun device": {config.TunDevice, false},
+		"docker":     {config.TunUserspace, true},
+		"both":       {config.TunDevice, true},
 	}
 	for name, c := range cases {
 		r := newRig(t)
@@ -362,11 +329,7 @@ func TestCreateHostPreparationBeforeBootstrap(t *testing.T) {
 		if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true, Docker: c.docker}); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		want := append(c.want, "pve1 Exec 105 bash -s")
-		if got := r.hosts["pve1"].Calls(); !slices.Equal(got, want) {
-			t.Errorf("%s: host calls = %v, want %v", name, got, want)
-		}
-		stdin := r.hosts["pve1"].ExecStdins()[0]
+		stdin := r.incus["box1"].ExecStdins()[0]
 		if !strings.Contains(stdin, "P_TUN="+c.tun+"\n") {
 			t.Errorf("%s: payload tun wrong", name)
 		}
@@ -391,33 +354,23 @@ func TestCreateApplyFailureKeepsPlannedStatus(t *testing.T) {
 	if md := r.metadata(t, "demo"); md.Status != StatusPlanned {
 		t.Fatalf("metadata = %+v", md)
 	}
-	if len(r.hosts["pve1"].Calls()) != 0 {
-		t.Fatal("bootstrap ran after a failed apply")
+	for _, c := range r.incus["box1"].Calls() {
+		if strings.Contains(c, "Exec") {
+			t.Fatal("bootstrap ran after a failed apply")
+		}
 	}
 }
 
-func TestCreateUsesTheChosenHostsTofuAndToken(t *testing.T) {
+func TestCreateUsesTheChosenHost(t *testing.T) {
 	r := newRig(t)
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "pve2"}); err != nil {
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "box2"}); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(r.tofuHosts, []string{"pve2"}) {
+	if !slices.Equal(r.tofuHosts, []string{"box2"}) {
 		t.Fatalf("tofu built for %v", r.tofuHosts)
 	}
-	// pve1 is only asked for its guest list (the cross-host VMID check).
-	if c := r.clients["pve1"].Calls(); !slices.Equal(c, []string{"ListGuests pve1"}) || len(r.clients["pve2"].Calls()) < 4 {
-		t.Fatalf("preflight asked the wrong host: pve1 %v, pve2 %v", c, r.clients["pve2"].Calls())
-	}
-}
-
-func TestCreateMissingHostTokenRefusesBeforeAnyCall(t *testing.T) {
-	r := newRig(t)
-	r.m.Client = func(h config.Host) (proxmox.Client, error) {
-		return nil, errs.Refusedf("PROVINCE_TOKEN_PVE1 (API token for host %s) is not set", h.Name)
-	}
-	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true})
-	if errs.KindOf(err) != errs.Refused || r.mutations() != 0 || len(r.tofuHosts) != 0 {
-		t.Fatalf("err = %v, calls = %v", err, r.j.Entries())
+	if len(r.incus["box1"].Calls()) != 0 || len(r.incus["box2"].Calls()) == 0 {
+		t.Fatalf("preflight asked the wrong host: box1 %v, box2 %v", r.incus["box1"].Calls(), r.incus["box2"].Calls())
 	}
 }
 
@@ -428,75 +381,8 @@ func TestCreateTailscaleSSHOffReachesPayload(t *testing.T) {
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
-	if stdin := r.hosts["pve1"].ExecStdins()[0]; !strings.Contains(stdin, "P_TS_SSH=0\n") {
+	if stdin := r.incus["box1"].ExecStdins()[0]; !strings.Contains(stdin, "P_TS_SSH=0\n") {
 		t.Fatal("payload does not turn Tailscale SSH off")
-	}
-}
-
-func TestCreatePicksVMIDFreeOnEveryHost(t *testing.T) {
-	r := newRig(t)
-	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 100, Type: "lxc"}, {VMID: 102, Type: "lxc"}}
-	r.clients["pve2"].Guests = []proxmox.Guest{{VMID: 101, Type: "qemu"}, {VMID: 103, Type: "lxc"}}
-	res, err := r.m.Create(ctx, CreateOpts{Name: "demo"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.VMID != 104 {
-		t.Fatalf("vmid = %d, want 104 (100-103 used on pve1 or pve2)", res.VMID)
-	}
-	tf, _ := os.ReadFile(filepath.Join(r.dir("demo"), "main.tf.json"))
-	if !strings.Contains(string(tf), `"vm_id": 104,`) {
-		t.Fatalf("main.tf.json lacks explicit vm_id:\n%s", tf)
-	}
-
-	r = newRig(t)
-	r.m.Cfg.VMIDStart = 500
-	r.clients["pve2"].Guests = []proxmox.Guest{{VMID: 500, Type: "qemu"}}
-	if res, err := r.m.Create(ctx, CreateOpts{Name: "demo"}); err != nil || res.VMID != 501 {
-		t.Fatalf("vmid_start: %+v, %v", res, err)
-	}
-}
-
-func TestCreateVMIDCheckSkipsHostsWithoutToken(t *testing.T) {
-	r := newRig(t)
-	r.clients["pve2"].Guests = []proxmox.Guest{{VMID: 100, Type: "qemu"}}
-	client := r.m.Client
-	r.m.Client = func(h config.Host) (proxmox.Client, error) {
-		if h.Name == "pve2" {
-			return nil, errs.Refusedf("PROVINCE_TOKEN_PVE2 (API token for host pve2) is not set")
-		}
-		return client(h)
-	}
-	res, err := r.m.Create(ctx, CreateOpts{Name: "demo"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.VMID != 100 || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "pve2") {
-		t.Fatalf("result = %+v", res)
-	}
-	if !strings.Contains(r.log.String(), "skipped in the VMID check") {
-		t.Fatal("warning not logged")
-	}
-}
-
-func TestCreateKeepsTheVMIDOfACreatedEnv(t *testing.T) {
-	r := newRig(t)
-	r.hosts["pve1"].Fail = func(c string) error {
-		if strings.Contains(c, "Exec") {
-			return errors.New("boom")
-		}
-		return nil
-	}
-	_, _ = r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}) // bootstrap_failed, vmid 105 from tofu
-	r.hosts["pve1"].Fail = nil
-	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Type: "lxc"}}
-	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true})
-	if err != nil || res.VMID != 105 {
-		t.Fatalf("re-run: %+v, %v", res, err)
-	}
-	tf, _ := os.ReadFile(filepath.Join(r.dir("demo"), "main.tf.json"))
-	if !strings.Contains(string(tf), `"vm_id": 105,`) {
-		t.Fatal("re-run changed the vm_id of an existing container")
 	}
 }
 
@@ -556,16 +442,16 @@ func TestCreateReportsPhaseTimings(t *testing.T) {
 	}
 
 	bashes := 0
-	r.hosts["pve1"].ExecOuts = map[string]string{statusCmd: statusFunnelOK}
-	r.hosts["pve1"].Fail = func(call string) error {
+	r.incus["box1"].ExecOuts = map[string]string{statusCmd: statusFunnelOK}
+	r.incus["box1"].Fail = func(call string) error {
 		switch call {
-		case "pve1 Exec 105 bash -s":
+		case "box1 Exec demo bash -s":
 			if bashes++; bashes == 1 {
 				advance(90 * time.Second) // bootstrap
 			} else {
 				advance(7 * time.Second) // recipe
 			}
-		case "pve1 Exec 105 " + funnelCmd:
+		case "box1 Exec demo " + funnelCmd:
 			advance(3 * time.Second)
 		}
 		return nil
@@ -583,16 +469,6 @@ func TestCreateReportsPhaseTimings(t *testing.T) {
 	}
 }
 
-// A Proxmox apply whose outputs lack the VMID is an error naming the dir.
-func TestCreateApplyWithoutVMIDOutput(t *testing.T) {
-	r := newRig(t)
-	r.tofu.Outputs = map[string]json.RawMessage{}
-	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true})
-	if err == nil || !strings.Contains(err.Error(), "tofu output in "+r.dir("demo")+" has no numeric vmid") {
-		t.Fatalf("err = %v", err)
-	}
-}
-
 // Create works in env o.Name's directory, whatever name the record in it
 // carries: every write and tofu call goes there.
 func TestCreateUsesTheNamedDirectory(t *testing.T) {
@@ -601,7 +477,7 @@ func TestCreateUsesTheNamedDirectory(t *testing.T) {
 	if err := mkdirAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.m.writeMetadata(dir, &Metadata{Name: "other", Host: "pve1", Node: "pve1", Status: StatusPlanned}); err != nil {
+	if err := r.m.writeMetadata(dir, &Metadata{Name: "other", Backend: "incus", Host: "box1", Status: StatusPlanned}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
@@ -628,26 +504,26 @@ func TestCreateSendsTheHostsAuthKey(t *testing.T) {
 	r.m.Cfg.Hosts[1].AuthKeyEnv = "TS_AUTHKEY_CI_RUNNER_7"
 	r.m.Cfg.Hosts[1].Tag = "tag:ci-runner-7"
 	r.m.Secrets.AuthKeys = map[string]string{"TS_AUTHKEY_CI_RUNNER_7": ciKey}
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "pve2", Apply: true}); err != nil {
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "box2", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo2", Host: "pve1", Apply: true}); err != nil {
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo2", Host: "box1", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
-	pve2, pve1 := r.hosts["pve2"].ExecStdins(), r.hosts["pve1"].ExecStdins()
-	if len(pve2) != 1 || !strings.Contains(pve2[0], "TS_AUTHKEY="+ciKey+"\n") || !strings.Contains(pve2[0], "P_TAG=tag:ci-runner-7\n") || strings.Contains(pve2[0], authKey) {
-		t.Fatalf("pve2 bootstrap did not get its own key and tag")
+	box2, box1 := r.incus["box2"].ExecStdins(), r.incus["box1"].ExecStdins()
+	if len(box2) != 1 || !strings.Contains(box2[0], "TS_AUTHKEY="+ciKey+"\n") || !strings.Contains(box2[0], "P_TAG=tag:ci-runner-7\n") || strings.Contains(box2[0], authKey) {
+		t.Fatalf("box2 bootstrap did not get its own key and tag")
 	}
-	if len(pve1) != 1 || !strings.Contains(pve1[0], "TS_AUTHKEY="+authKey+"\n") || strings.Contains(pve1[0], ciKey) {
-		t.Fatalf("pve1 bootstrap did not get the default key")
+	if len(box1) != 1 || !strings.Contains(box1[0], "TS_AUTHKEY="+authKey+"\n") || strings.Contains(box1[0], ciKey) {
+		t.Fatalf("box1 bootstrap did not get the default key")
 	}
 }
 
 func TestCreateApplyRefusalNamesTheHostsKeyVar(t *testing.T) {
 	r := newRig(t)
 	r.m.Cfg.Hosts[1].AuthKeyEnv = "TS_AUTHKEY_X" // not set; TS_AUTHKEY is
-	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "pve2", Apply: true})
-	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "TS_AUTHKEY_X is not set") || !strings.Contains(err.Error(), "pve2") {
+	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "box2", Apply: true})
+	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "TS_AUTHKEY_X is not set") || !strings.Contains(err.Error(), "box2") {
 		t.Fatalf("err = %v", err)
 	}
 	if r.mutations() != 0 {
@@ -657,7 +533,7 @@ func TestCreateApplyRefusalNamesTheHostsKeyVar(t *testing.T) {
 		t.Fatalf("a refused create left state: %v", err)
 	}
 	// A plan needs no key.
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "pve2"}); err != nil {
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "box2"}); err != nil {
 		t.Fatalf("plan: %v", err)
 	}
 }
