@@ -102,8 +102,9 @@ func TestInstallBaseGeneratesMissingHostKeys(t *testing.T) {
 	writeLines(t, filepath.Join(dir, "jobs"), "ssh.service")
 	calls := skipRun(t, dir, "install_base")
 	// ssh failed at boot without keys and hit its start limit: clear it.
-	if strings.Join(calls, "|") != "ssh-keygen -A|systemctl reset-failed ssh.service|systemctl enable --now ssh" {
-		t.Fatalf("calls = %q", calls)
+	want := "ssh-keygen -t ed25519 -f " + filepath.Join(dir, "ssh_host_ed25519_key") + " -N |systemctl reset-failed ssh.service|systemctl enable --now ssh"
+	if strings.Join(calls, "|") != want {
+		t.Fatalf("calls = %q, want %q", calls, want)
 	}
 }
 
@@ -244,16 +245,21 @@ func TestInstallDockerOffDoesNothing(t *testing.T) {
 	}
 }
 
-// tailscale.tun: device keeps main's behaviour: the flags file is left
-// as it is and tailscaled is always restarted, even when it is running.
-// Only userspace skips the restart.
-func TestInstallTailscaleDeviceAlwaysRestarts(t *testing.T) {
+// tailscale.tun: device skips restarting tailscaled when userspace-networking
+// is not configured and tailscaled is already active; if an older image had
+// userspace-networking set, it clears FLAGS and restarts.
+func TestInstallTailscaleDeviceSkipsRestartWhenAlreadyKernelTun(t *testing.T) {
 	dir := t.TempDir()
 	writeLines(t, filepath.Join(dir, "tailscaled"), `PORT="41641"`, `FLAGS=""`)
 	writeLines(t, filepath.Join(dir, "active"), "tailscaled")
+	if calls := skipRun(t, dir, "tailscale() { :; }; P_TUN=device; install_tailscale"); len(calls) != 0 {
+		t.Fatalf("already kernel tun active: calls = %q", calls)
+	}
+	// An image that previously had userspace-networking switches back to kernel tun.
+	writeLines(t, filepath.Join(dir, "tailscaled"), `PORT="41641"`, `FLAGS="--tun=userspace-networking"`)
 	calls := skipRun(t, dir, "tailscale() { :; }; P_TUN=device; install_tailscale")
 	if strings.Join(calls, "|") != "systemctl enable tailscaled|systemctl restart tailscaled" {
-		t.Fatalf("calls = %q", calls)
+		t.Fatalf("switching from userspace: calls = %q", calls)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "tailscaled")); string(b) != "PORT=\"41641\"\nFLAGS=\"\"\n" {
 		t.Fatalf("defaults = %q", b)

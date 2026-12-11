@@ -232,8 +232,11 @@ func TestIncusIsolatedCreate(t *testing.T) {
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box"}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"box HasStoragePool default", "box HasNetwork incusbr0", "box Server", "box Network incusbr0"}
-	if got := box.Calls(); !slices.Equal(got, want) {
+	want := []string{"box HasStoragePool default", "box Network incusbr0", "box Server"}
+	got := box.Calls()
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
 		t.Fatalf("calls = %q, want %q", got, want)
 	}
 	if md := r.metadata(t, "api"); !md.Isolated {
@@ -337,7 +340,11 @@ func TestIncusIsolatedProject(t *testing.T) {
 			if _, err := os.Stat(r.dir("api")); !os.IsNotExist(err) {
 				t.Errorf("%s: env directory left behind: %v", name, err)
 			}
-			if got, want := box.Calls(), []string{"box HasStoragePool default", "box HasNetwork incusbr0", "box Server"}; !slices.Equal(got, want) {
+			got := box.Calls()
+			want := []string{"box HasStoragePool default", "box Network incusbr0", "box Server"}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
 				t.Errorf("%s: calls = %q, want %q", name, got, want)
 			}
 			continue

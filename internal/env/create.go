@@ -189,11 +189,24 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		return res, nil
 	}
 
-	ip, err := m.applyAndBootstrap(ctx, tf, b, host, md, keys, o.Name, dir, res)
+	ip, devCh, err := m.applyAndBootstrap(ctx, tf, b, host, md, keys, o.Name, dir, res)
 	if err != nil {
 		return nil, err
 	}
 	perr := m.postBootstrap(ctx, b, host, md, recipe, o.Name, dir, ip, timings)
+	if devCh != nil {
+		dl := <-devCh
+		if dl.warn != "" {
+			m.logf("warning: %s", dl.warn)
+			res.Warnings = append(res.Warnings, dl.warn)
+		}
+		if dl.id != "" {
+			md.TailscaleDeviceID = dl.id
+			if werr := m.writeMetadata(dir, md); werr != nil {
+				perr = errors.Join(perr, werr)
+			}
+		}
+	}
 	res.Status, res.VMID, res.Instance, res.TailscaleIP, res.PublicURL, res.Changes = md.Status, md.VMID, md.Instance, ip, md.PublicURL, true
 	res.SSH = m.sshHintFor(md)
 	res.options(md)
@@ -264,6 +277,11 @@ func (m *Manager) resolve(o CreateOpts) (*Metadata, config.Host, *Recipe, error)
 	md.Docker = o.Docker || md.Docker
 	md.ExposePort = pick(o.Expose, md.ExposePort)
 	md.Tun = m.Cfg.Tailscale.Tun
+	if md.vm() {
+		// VMs have their own kernel and native /dev/net/tun; no host
+		// passthrough is needed and kernel TUN is faster than userspace.
+		md.Tun = config.TunDevice
+	}
 	if md.Status == StatusPlanned {
 		md.Tag = m.Cfg.TagFor(host)
 		md.FreePageReporting = host.FreePageReporting
@@ -332,10 +350,15 @@ func (m *Manager) writePlan(ctx context.Context, b backend, md *Metadata, host c
 	return tf, p, keys, nil
 }
 
+type deviceLookup struct {
+	id   string
+	warn string
+}
+
 // applyAndBootstrap runs tofu apply, records the guest it made, then
-// bootstraps it and records the tailnet address and device. It returns
-// the guest's tailnet IP; a device lookup warning goes on res.
-func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend, host config.Host, md *Metadata, keys []string, name, dir string, res *CreateResult) (string, error) {
+// bootstraps it and starts the tailnet device lookup concurrently so it
+// overlaps with postBootstrap (recipe/funnel).
+func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend, host config.Host, md *Metadata, keys []string, name, dir string, res *CreateResult) (string, <-chan deviceLookup, error) {
 	timings := res.Timings
 	// A planned env's guest comes from this apply (or one that failed
 	// before it was recorded): province never bootstrapped it, so it has
@@ -343,15 +366,15 @@ func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend
 	fresh := md.Status == StatusPlanned
 	m.logf("applying %s on %s", name, host.Name)
 	if err := m.timed(timings, "tofu_apply", func() error { return tf.Apply(ctx, dir) }); err != nil {
-		return "", fmt.Errorf("%w; fix the cause and re-run `province env create %s --apply`", err, name)
+		return "", nil, fmt.Errorf("%w; fix the cause and re-run `province env create %s --apply`", err, name)
 	}
 	outputs := func() (map[string]json.RawMessage, error) { return tf.Output(ctx, dir) }
 	if err := b.adopt(outputs, md); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	md.Status, md.TailscaleIP, md.TailscaleDNS, md.TailscaleDeviceID = StatusApplied, "", "", ""
 	if err := m.writeMetadata(dir, md); err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	ip, dns, err := m.bootstrap(ctx, host, md, keys, fresh, timings)
@@ -360,7 +383,7 @@ func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend
 		if werr := m.writeMetadata(dir, md); werr != nil {
 			err = errors.Join(err, werr)
 		}
-		return "", fmt.Errorf("bootstrap of %s (%s on %s) failed: %w; the %s and %s are kept: fix the cause and re-run `province env create %s --apply`",
+		return "", nil, fmt.Errorf("bootstrap of %s (%s on %s) failed: %w; the %s and %s are kept: fix the cause and re-run `province env create %s --apply`",
 			name, md.guestLabel(), host.Name, err, md.guestNoun(), dir, name)
 	}
 	md.Status, md.TailscaleIP, md.PublicURL = StatusBootstrapped, ip, ""
@@ -371,14 +394,22 @@ func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend
 		// The ttl counts from now, when the env is ready.
 		md.startClock(m.Now())
 	}
-	if w := m.recordDevice(ctx, md); w != "" {
-		m.logf("warning: %s", w)
-		res.Warnings = append(res.Warnings, w)
+	var devCh chan deviceLookup
+	if m.Tailnet != nil {
+		devCh = make(chan deviceLookup, 1)
+		devName, devIP, devTag := md.Name, md.TailscaleIP, m.tagOf(md)
+		go func() {
+			id, warn := m.lookupDevice(ctx, devName, devIP, devTag)
+			devCh <- deviceLookup{id: id, warn: warn}
+		}()
 	}
 	if err := m.writeMetadata(dir, md); err != nil {
-		return "", err
+		if devCh != nil {
+			<-devCh
+		}
+		return "", nil, err
 	}
-	return ip, nil
+	return ip, devCh, nil
 }
 
 // postBootstrap publishes the env's recorded port, if any, then applies
@@ -419,23 +450,20 @@ func (m *Manager) postBootstrap(ctx context.Context, b backend, host config.Host
 	return nil
 }
 
-// recordDevice looks the env's node up in the Tailscale API (name, tag and
-// the address bootstrap reported must agree) and records its ID, so destroy
-// deletes that device and no namesake. It returns a warning when it could
-// not; without TS_API_KEY it does nothing.
-func (m *Manager) recordDevice(ctx context.Context, md *Metadata) string {
+// lookupDevice looks the env's node up in the Tailscale API (name, tag and
+// the address bootstrap reported must agree) and returns its ID or a warning.
+func (m *Manager) lookupDevice(ctx context.Context, name, ip, tag string) (string, string) {
 	if m.Tailnet == nil {
-		return ""
+		return "", ""
 	}
-	id, err := m.Tailnet.FindDevice(ctx, md.Name, md.TailscaleIP, m.tagOf(md))
+	id, err := m.Tailnet.FindDevice(ctx, name, ip, tag)
 	switch {
 	case err != nil:
-		return fmt.Sprintf("tailnet device ID of %s not recorded: %v; destroy will delete its node only if the device named %s holds %s", md.Name, err, md.Name, md.TailscaleIP)
+		return "", fmt.Sprintf("tailnet device ID of %s not recorded: %v; destroy will delete its node only if the device named %s holds %s", name, err, name, ip)
 	case id == "":
-		return fmt.Sprintf("no tailnet device named %s with tag %s holds %s, so its ID is not recorded; destroy will delete its node only if one does then", md.Name, m.tagOf(md), md.TailscaleIP)
+		return "", fmt.Sprintf("no tailnet device named %s with tag %s holds %s, so its ID is not recorded; destroy will delete its node only if one does then", name, tag, ip)
 	}
-	md.TailscaleDeviceID = id
-	return ""
+	return id, ""
 }
 
 // createKind picks env o.Name's guest kind: --kind, else the recorded
@@ -463,9 +491,6 @@ func (m *Manager) createKind(o CreateOpts, md *Metadata, h config.Host) (string,
 	case KindVM:
 		if !h.IsIncus() {
 			return "", errs.Refusedf("--kind vm works on Incus hosts only; %s is a Proxmox host, where a VM needs a cloud-init template with qemu-guest-agent (planned): use --kind lxc there, or an Incus host", h.Name)
-		}
-		if m.Cfg.Tailscale.Tun == config.TunDevice {
-			return "", errs.Preflightf("tailscale.tun is device, which passes the host's /dev/net/tun into a container; env %s would be a VM, which has its own kernel and /dev/net/tun, so there is nothing to pass through: set tailscale.tun to userspace (the default) to create VMs", o.Name)
 		}
 	default:
 		return "", CheckKind(kind)
@@ -556,7 +581,7 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 	}
 	payload, err := bootstrap.Payload(bootstrap.Params{
 		User: m.Cfg.User, Keys: keys, Hostname: md.Name, Tag: m.tagOf(md),
-		Tun: md.Tun, Docker: md.Docker, TSSSH: m.Cfg.Tailscale.SSHEnabled(), Locales: m.Cfg.GuestLocales,
+		Tun: md.Tun, Docker: md.Docker, VM: md.vm(), TSSSH: m.Cfg.Tailscale.SSHEnabled(), Locales: m.Cfg.GuestLocales,
 		AuthKey: authKey, Joined: joined,
 	})
 	if err != nil {

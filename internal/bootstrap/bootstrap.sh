@@ -43,13 +43,21 @@ check_inputs() {
 }
 
 wait_network() {
+  # On a baked image with base packages, Tailscale (and Docker, if needed)
+  # already installed, skip probing deb.debian.org: tailscale up handles
+  # waiting for network connectivity itself.
+  if have_files "${BASE_FILES[@]}" && command -v tailscale >/dev/null 2>&1; then
+    if [ "${P_DOCKER:-0}" != 1 ] || command -v docker >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
   local tries=0
-  while [ "$tries" -lt 120 ]; do
+  while [ "$tries" -lt 600 ]; do
     if getent hosts deb.debian.org >/dev/null 2>&1; then
       return 0
     fi
     tries=$((tries + 1))
-    sleep 1
+    sleep 0.2
   done
   log "no DNS after 120 s (getent hosts deb.debian.org failed)"
   return 1
@@ -104,8 +112,8 @@ install_base() {
       # racing it with a second ssh-keygen.
       systemctl start "$SSH_KEYGEN_UNIT"
     else
-      log "generating SSH host keys"
-      ssh-keygen -A
+      log "generating SSH host key"
+      ssh-keygen -t ed25519 -f "$SSH_HOST_KEY" -N ""
       # Without keys, ssh failed at boot until systemd's start limit
       # stopped it; clear that so it can start now.
       systemctl reset-failed ssh.service 2>/dev/null || true
@@ -194,7 +202,9 @@ install_docker() {
     systemctl enable --now docker.socket docker.service
   fi
   usermod -aG docker "$P_USER"
-  check_docker
+  if [ "${P_VM:-0}" != 1 ]; then
+    check_docker
+  fi
 }
 
 # check_docker runs one container, so an env whose Docker cannot run any
@@ -245,6 +255,19 @@ install_tailscale() {
   elif [ ! -c "$TUN_DEV" ]; then
     log "tailscale.tun is device but /dev/net/tun is missing in the container"
     return 1
+  else
+    # Kernel /dev/net/tun: if userspace-networking is not configured (e.g. a
+    # fresh install or a baked VM image), never restart a starting tailscaled.
+    if ! grep -q 'userspace-networking' "$TAILSCALED_DEFAULTS" 2>/dev/null; then
+      if ! systemctl is-active --quiet tailscaled; then
+        if ! systemctl is-enabled --quiet tailscaled 2>/dev/null; then
+          systemctl enable tailscaled
+        fi
+        systemctl start tailscaled
+      fi
+      return 0
+    fi
+    sed -i 's|^FLAGS=.*|FLAGS=""|' "$TAILSCALED_DEFAULTS"
   fi
   systemctl enable tailscaled
   systemctl restart tailscaled

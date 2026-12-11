@@ -16,6 +16,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root
 export DEBIAN_FRONTEND=noninteractive
 MISE=/usr/local/bin/mise
+BAKED_TOOLS=/var/lib/province/baked-tools
 # shellcheck disable=SC2016 # expanded by the user's shell, not here
 SHIMS_LINE='export PATH="$HOME/.local/share/mise/shims:$PATH" # province: mise tools'
 
@@ -100,10 +101,12 @@ install_packages() {
 install_tools() {
   local -a tools=()
   local rc="$USER_HOME/.bashrc"
+  local want_stamp
   if [ -z "$P_TOOLS" ]; then
     return 0
   fi
   mapfile -t tools <<<"$P_TOOLS"
+  want_stamp=$(printf '%s\n%s' "$P_USER" "$P_TOOLS")
   if [ ! -x "$MISE" ]; then
     apt_install curl ca-certificates
     log "installing mise"
@@ -118,9 +121,18 @@ install_tools() {
     chown "$P_USER:$P_USER" "$rc.province"
     mv -f "$rc.province" "$rc"
   fi
+  # Skip mise network version resolution and reshim when this exact user +
+  # tool list was already baked into the image.
+  if [ "$P_HOSTNAME" != province-bake ] && [ -f "$BAKED_TOOLS" ] && [ "$(cat "$BAKED_TOOLS")" = "$want_stamp" ]; then
+    return 0
+  fi
   log "installing tools: ${tools[*]}"
   as_user env MISE_YES=1 "$MISE" use --global "${tools[@]}"
   as_user "$MISE" reshim
+  if [ "$P_HOSTNAME" = province-bake ]; then
+    mkdir -p "$(dirname "$BAKED_TOOLS")"
+    printf '%s\n' "$want_stamp" >"$BAKED_TOOLS"
+  fi
 }
 
 install_dotfiles() {

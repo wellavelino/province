@@ -5,10 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wellavelino/province/internal/errs"
 )
+
+// gcConcurrency bounds how many expired envs GC destroys concurrently.
+const gcConcurrency = 4
 
 // lifetime records create's --ttl and --protect on md. The expiry is set
 // when --apply first runs (a planned env has no guest to collect), or
@@ -173,44 +178,59 @@ func (m *Manager) GC(ctx context.Context, yes bool) (*GCResult, error) {
 		}
 		return res, nil
 	}
-	for i := range res.Envs {
-		e := &res.Envs[i]
-		if e.Outcome == GCSkipped {
-			continue
-		}
-		m.logf("destroying expired env %s (expired %s)", e.Name, e.ExpiresAt.Format(time.RFC3339))
-		// The record may have changed since it was selected: an
-		// `env create --apply --ttl` renewed it, or `env protect` ran.
-		var skip string
-		d, err := m.destroy(ctx, e.Name, func(md *Metadata) error {
-			switch {
-			case !md.expired(m.Now()):
-				skip = "not expired"
-			case md.Protected:
-				skip = "protected"
-			default:
-				return nil
-			}
-			return errGCSkip
-		})
-		if errors.Is(err, errBusy) {
-			e.Outcome, e.Reason = GCSkipped, "busy"
-			m.logf("info: env gc: %s is busy (another province command holds it); skipped", e.Name)
-			continue
-		}
-		if errors.Is(err, errGCSkip) {
-			e.Outcome, e.Reason = GCSkipped, skip
-			m.logf("info: env gc: %s is %s now; skipped", e.Name, skip)
-			continue
-		}
-		if err != nil {
-			e.Outcome, e.Error, e.Code, e.GuestOutput, e.GuestGone = GCFailed, err.Error(), errs.KindOf(err), errs.GuestOutput(err), errs.IsGuestGone(err)
-			res.Failed++
-			m.logf("warning: env gc: %s: %v", e.Name, err)
-			continue
-		}
-		e.Outcome, e.Warnings, e.GuestOutput = GCDestroyed, d.Warnings, d.GuestOutput
+	workers := m.GCConcurrency
+	if workers <= 0 {
+		workers = gcConcurrency
 	}
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+	var failed atomic.Int64
+	for i := range res.Envs {
+		if res.Envs[i].Outcome == GCSkipped {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			e := &res.Envs[i]
+			m.logf("destroying expired env %s (expired %s)", e.Name, e.ExpiresAt.Format(time.RFC3339))
+			// The record may have changed since it was selected: an
+			// `env create --apply --ttl` renewed it, or `env protect` ran.
+			var skip string
+			d, err := m.destroy(ctx, e.Name, func(md *Metadata) error {
+				switch {
+				case !md.expired(m.Now()):
+					skip = "not expired"
+				case md.Protected:
+					skip = "protected"
+				default:
+					return nil
+				}
+				return errGCSkip
+			})
+			if errors.Is(err, errBusy) {
+				e.Outcome, e.Reason = GCSkipped, "busy"
+				m.logf("info: env gc: %s is busy (another province command holds it); skipped", e.Name)
+				return
+			}
+			if errors.Is(err, errGCSkip) {
+				e.Outcome, e.Reason = GCSkipped, skip
+				m.logf("info: env gc: %s is %s now; skipped", e.Name, skip)
+				return
+			}
+			if err != nil {
+				e.Outcome, e.Error, e.Code, e.GuestOutput, e.GuestGone = GCFailed, err.Error(), errs.KindOf(err), errs.GuestOutput(err), errs.IsGuestGone(err)
+				failed.Add(1)
+				m.logf("warning: env gc: %s: %v", e.Name, err)
+				return
+			}
+			e.Outcome, e.Warnings, e.GuestOutput = GCDestroyed, d.Warnings, d.GuestOutput
+		}(i)
+	}
+	wg.Wait()
+	res.Failed = int(failed.Load())
 	if len(corrupt) > 0 {
 		res.Envs = append(res.Envs, corrupt...)
 		res.Failed += len(corrupt)
