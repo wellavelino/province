@@ -14,7 +14,7 @@ import (
 const (
 	LiveUnknown    = "unknown"     // the host could not be asked
 	LiveNotCreated = "not_created" // planned only, no guest yet
-	LiveMissing    = "missing"     // the recorded vmid is not on the host
+	LiveMissing    = "missing"     // the recorded instance is not on the host
 )
 
 // View is an environment's record plus what its host reports now.

@@ -28,6 +28,8 @@ type Fake struct {
 	// returns, by name (a missing name is an error).
 	ServerInfo  incus.Server
 	NetworkInfo map[string]incus.Network
+	// HostAddrs is what HostAddresses returns.
+	HostAddrs []string
 	// ImageList is what Images returns; Publish adds to it.
 	ImageList []incus.Image
 	// Created records each CreateInstance spec; CreatedACLs records each CreateACL spec.
@@ -169,6 +171,13 @@ func (f *Fake) Server(context.Context) (incus.Server, error) {
 }
 
 // Network implements incus.Client.
+func (f *Fake) HostAddresses(context.Context) ([]string, error) {
+	if err := f.record("HostAddresses"); err != nil {
+		return nil, err
+	}
+	return f.HostAddrs, nil
+}
+
 func (f *Fake) Network(_ context.Context, name string) (incus.Network, error) {
 	if err := f.record("Network", name); err != nil {
 		return incus.Network{}, err

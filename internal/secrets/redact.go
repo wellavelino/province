@@ -36,20 +36,13 @@ func (r *Redactor) Add(values ...string) {
 	sort.Slice(r.values, func(i, j int) bool { return len(r.values[i]) > len(r.values[j]) })
 }
 
-// AddToken registers an API token and its bare secret part.
-func (r *Redactor) AddToken(token string) {
-	token = strings.TrimSpace(token)
-	r.Add(token, TokenSecret(token))
-}
-
 // FromEnvValues builds a Redactor over every secret variable's raw value,
-// valid or not, plus the bare secret of the API token.
+// valid or not.
 func FromEnvValues(getenv func(string) string) *Redactor {
 	var vals []string
 	for _, n := range Names {
 		vals = append(vals, getenv(n))
 	}
-	vals = append(vals, TokenSecret(strings.TrimSpace(getenv(EnvAPIToken))))
 	return NewRedactor(vals...)
 }
 

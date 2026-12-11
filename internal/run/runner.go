@@ -49,7 +49,7 @@ type ExitError struct {
 
 // ErrorLines caps the stderr lines an ExitError puts in its message. The
 // full output reaches the operator only where it is streamed (the CLI's
-// --verbose) or dumped on failure (quiet tofu commands).
+// --verbose) or dumped on failure (quiet commands).
 const ErrorLines = 15
 
 func (e *ExitError) Error() string {

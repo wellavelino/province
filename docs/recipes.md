@@ -2,7 +2,7 @@
 
 A recipe says what an environment should have inside: apt packages, language tools at pinned versions, your dotfiles. You write a short list in the site config; province turns it into a script, runs it in the guest after the bootstrap, and can run it again later with `env provision`. You don't write shell unless you want to.
 
-Recipes work the same on Proxmox and Incus hosts: province only needs to run a script in the guest, which both backends can do.
+Recipes work the same on containers and VMs: province only needs to run a script in the guest through `incus exec`.
 
 ## A first recipe
 

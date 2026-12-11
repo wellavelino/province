@@ -14,7 +14,7 @@ Each environment is an Incus container or VM on your tailnet: your user, your SS
 
 **Create. Connect. Destroy.**
 
-*(Proxmox VE host management and `guest move`/`prune` have moved to a separate tool, `proxmox-transport`.)*
+*(Proxmox VE host management and `guest move`/`prune` have moved to a separate tool, `proxmox-transport`. Upgrading from v0.1.x with envs on Proxmox hosts? Destroy them with v0.1.x first: this version refuses their records, and refuses a site config with Proxmox settings, naming each one.)*
 
 ## Contents
 
@@ -111,8 +111,6 @@ Or build it with Go 1.27.5 or later (see `go.mod`). Get Go from [go.dev/dl](http
 go install github.com/wellavelino/province/cmd/province@latest
 ```
 
-Then install [OpenTofu](https://opentofu.org/docs/intro/install/) so `tofu` is on your `PATH`.
-
 ## Quick start: Incus on this machine
 
 The shortest path: Incus on the machine that runs province, through its built-in `local` remote. Install province (see [Install](#install)) and [Incus](https://linuxcontainers.org/incus/docs/main/installing/). On Ubuntu and Debian, prefer the [Zabbly](https://github.com/zabbly/incus) packages (the 6.0 LTS): Ubuntu 24.04's own `incus` is 6.0.0, which runs containers but lacks network ACLs on bridges, which [isolated](docs/incus.md#isolated-envs) hosts need. For VMs (`--kind vm`) on Ubuntu's own `incus` package, also install QEMU (`sudo apt install qemu-system`), then restart Incus (`sudo systemctl restart incus`), which looks for QEMU only when it starts. Then run:
@@ -127,7 +125,6 @@ If your auth key is for another tag, pass it: `province init --tag tag:<name>`.
 
 `province init` checks what an env needs and installs nothing; each check prints `ok`, or `missing` (`advised` for a recommended one) with the command that fixes it:
 
-- [OpenTofu](https://opentofu.org/docs/intro/install/): `tofu` on `PATH`, and it runs;
 - [Incus](https://linuxcontainers.org/incus/docs/main/installing/): the `incus` client, its daemon answering you (your user in the `incus-admin` group; a group you just joined needs a new login, or `sg incus-admin -c 'province init'`), a storage pool and a bridge network (`incus admin init --minimal` creates both);
 - an SSH public key (`~/.ssh/id_ed25519.pub`, `id_ecdsa.pub` or `id_rsa.pub`);
 - `TS_AUTHKEY` set; `TS_API_KEY` is recommended. Only whether they are set is printed, never their values.
@@ -148,7 +145,7 @@ hosts:
 Then run the commands it printed:
 
 ```
-province env create demo           # shows the tofu plan; changes nothing
+province env create demo           # shows the plan; changes nothing
 province env create demo --apply   # creates and bootstraps the container (a minute or more)
 ssh dev@demo                       # from a machine on the tailnet
 province env destroy demo --yes
@@ -156,39 +153,28 @@ province env destroy demo --yes
 
 If you wrote the config elsewhere with `--config`, and `PROVINCE_CONFIG` does not name that file, the printed commands carry `--config` and its full path; set `PROVINCE_CONFIG` to the file to leave it out. Keep the file in a private repo if you like; it is yours to edit (see [Site config reference](#site-config-reference)).
 
-The plan run prints tofu's plan and where the env's state goes (shortened here):
+The plan run checks the host and prints what `--apply` would create. It is read-only: it creates nothing on Incus and writes nothing to `state_dir`:
 
 ```
-OpenTofu will perform the following actions:
-
-  # incus_instance.env will be created
-  + resource "incus_instance" "env" {
-      + image   = "images:debian/13"
-      + name    = "demo"
-      + remote  = "local"
-      + running = true
-      + type    = "container"
-      …
-    }
-
-Plan: 1 to add, 0 to change, 0 to destroy.
-Planned demo on local as instance demo (state in /home/you/province/demo). Re-run with --apply to create it.
+Create container demo on local (remote local)
+  image:   images:debian/13
+  size:    2 vCPU, 2048 MiB RAM, 16 GiB disk (pool default)
+  network: incusbr0
+Planned demo on local as instance demo (dry run; nothing written). Re-run with --apply and the same flags to create it.
 ```
 
 With `--apply`, progress goes to stderr, one `province:` line per step (and a `province-bootstrap:` line per step in the guest), and the result to stdout:
 
 ```
-province: tofu init… done (1.2s)
-province: applying demo on local
-province: tofu apply… done (7.2s)
+province: provisioning demo on local
 province: bootstrapping demo (instance demo on remote local); on a stock image this installs packages and takes a minute or more
 province-bootstrap: creating user dev
-province: timings: tofu_init …, tofu_apply …, prepare …, bootstrap …, total …
+province: timings: provision …, prepare …, bootstrap …, total …
 Created demo on local (instance demo), tailnet IP 100.64.0.10
 ssh dev@demo
 ```
 
-Add `--json` to any command for one JSON document on stdout instead. Tofu's own output and the guest's bootstrap and recipe output are not shown unless something fails, apart from one `province-bootstrap:` or `province-recipe:` line per guest step; add `-v` (`--verbose`) to stream all of it. To add a recipe, Docker, VMs or a second host, read on.
+Add `--json` to any command for one JSON document on stdout instead. The guest's bootstrap and recipe output is not shown unless something fails, apart from one `province-bootstrap:` or `province-recipe:` line per guest step; add `-v` (`--verbose`) to stream all of it. To add a recipe, Docker, VMs or a second host, read on.
 
 ## Getting started
 
@@ -196,7 +182,7 @@ This is the full path, for an Incus server on another machine. For Incus on this
 
 ### 1. Install
 
-Install province and OpenTofu: see [Install](#install).
+Install province: see [Install](#install).
 
 ### 2. Prepare Tailscale
 
@@ -239,7 +225,7 @@ export PROVINCE_CONFIG=~/infra/province.yaml
 ### 5. Create your first environment
 
 ```
-province env create demo            # shows the tofu plan and the recipe; changes nothing
+province env create demo            # shows the plan and the recipe; changes nothing
 province env create demo --apply    # creates, bootstraps and applies the recipe (a few minutes; faster on Incus)
 ssh dev@demo
 ```

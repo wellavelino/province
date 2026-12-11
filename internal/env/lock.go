@@ -12,7 +12,7 @@ import (
 
 // locksDir is the directory in state_dir that holds one lock file per env
 // name, <name>.lock. Every command that changes an env (create, destroy,
-// gc, protect, expose, unexpose, provision, rehome) holds a flock on it, so
+// gc, protect, expose, unexpose, provision) holds a flock on it, so
 // two of them never act on one env at once. The kernel drops a lock when its
 // process exits, so a crash leaves no stale lock. Lock files are never
 // removed: they sit outside the env's state dir, so destroy can remove that
