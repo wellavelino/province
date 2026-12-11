@@ -19,7 +19,7 @@ func withRecipes(r *rig) {
 	}
 }
 
-func TestCreatePlanShowsRecipeAndRecordsIt(t *testing.T) {
+func TestCreatePlanShowsRecipeAndApplyRunsIt(t *testing.T) {
 	r := newRig(t)
 	withRecipes(r)
 	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", Recipe: "go"})
@@ -30,13 +30,15 @@ func TestCreatePlanShowsRecipeAndRecordsIt(t *testing.T) {
 		!slices.Equal(res.Recipe.Tools, []string{"go@1.24"}) || res.Recipe.Dotfiles == "" {
 		t.Fatalf("recipe = %+v", res.Recipe)
 	}
-	if md := r.metadata(t, "demo"); md.Recipe != "go" {
-		t.Fatalf("recorded recipe = %q", md.Recipe)
+	if exists(r, "demo") {
+		t.Fatal("dry-run plan created state dir")
 	}
-	// A later --apply without --recipe keeps it.
-	res, err = r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true})
+	res, err = r.m.Create(ctx, CreateOpts{Name: "demo", Recipe: "go", Apply: true})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if md := r.metadata(t, "demo"); md.Recipe != "go" {
+		t.Fatalf("recorded recipe = %q", md.Recipe)
 	}
 	want := []string{"box1 Exec demo bash -s", "box1 Exec demo bash -s"} // bootstrap, then recipe (a fresh guest is not probed)
 	var execs []string
@@ -62,7 +64,7 @@ func TestCreateDefaultsRecipeAndNone(t *testing.T) {
 	if err != nil || res.Recipe == nil || res.Recipe.Name != "base" {
 		t.Fatalf("default: %+v %v", res, err)
 	}
-	res, err = r.m.Create(ctx, CreateOpts{Name: "bare", Recipe: config.RecipeNone})
+	res, err = r.m.Create(ctx, CreateOpts{Name: "bare", Recipe: config.RecipeNone, Apply: true})
 	if err != nil || res.Recipe != nil {
 		t.Fatalf("none: %+v %v", res, err)
 	}

@@ -123,7 +123,7 @@ func (a *app) envCreateCmd() *cobra.Command {
 				if s := createOptions(res); s != "" {
 					fmt.Fprintf(w, "Options for --apply: %s\n", s)
 				}
-				fmt.Fprintf(w, "Planned %s on %s as %s (state in %s). Re-run with --apply to create it.\n", res.Name, res.Host, env.GuestRef(res.Name), res.Dir)
+				fmt.Fprintf(w, "Planned %s on %s as %s (dry run; nothing written). Re-run with --apply and the same flags to create it.\n", res.Name, res.Host, env.GuestRef(res.Name))
 			})
 		}),
 	}

@@ -2,11 +2,9 @@ package env
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -14,8 +12,6 @@ import (
 	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/incus/incustest"
 	"github.com/wellavelino/province/internal/secrets"
-	"github.com/wellavelino/province/internal/tofu"
-	"github.com/wellavelino/province/internal/tofu/tofutest"
 )
 
 const (
@@ -26,13 +22,10 @@ const (
 var fixedNow = time.Date(2026, 11, 8, 10, 15, 0, 0, time.UTC)
 
 type rig struct {
-	m         *Manager
-	tofu      *tofutest.Fake
-	mu        sync.Mutex
-	tofuHosts []string // host each Tofu() call was made for
-	incus     map[string]*incustest.Fake
-	j         *incustest.Journal
-	log       *bytes.Buffer
+	m     *Manager
+	incus map[string]*incustest.Fake
+	j     *incustest.Journal
+	log   *bytes.Buffer
 }
 
 func newRig(t *testing.T) *rig {
@@ -56,12 +49,10 @@ func newRig(t *testing.T) *rig {
 	}
 	j := &incustest.Journal{}
 	r := &rig{
-		tofu:  &tofutest.Fake{PlanText: "Plan: 1 to add", Changes: true, Outputs: map[string]json.RawMessage{"name": json.RawMessage(`"demo"`)}},
 		incus: map[string]*incustest.Fake{},
 		j:     j,
 		log:   &bytes.Buffer{},
 	}
-	r.tofu.OnCall = func(c string) { j.Add("tofu " + c) }
 	for _, h := range cfg.Hosts {
 		r.incus[h.Name] = &incustest.Fake{
 			Name:       h.Name,
@@ -76,15 +67,9 @@ func newRig(t *testing.T) *rig {
 	r.m = &Manager{
 		Cfg:     cfg,
 		Secrets: secrets.Secrets{AuthKey: authKey, Tailnet: "-"},
-		Tofu: func(h config.Host) (tofu.Tofu, error) {
-			r.mu.Lock()
-			r.tofuHosts = append(r.tofuHosts, h.Name)
-			r.mu.Unlock()
-			return r.tofu, nil
-		},
-		Incus: func(h config.Host) incus.Client { return r.incus[h.Name] },
-		Now:   func() time.Time { return fixedNow },
-		Log:   r.log,
+		Incus:   func(h config.Host) incus.Client { return r.incus[h.Name] },
+		Now:     func() time.Time { return fixedNow },
+		Log:     r.log,
 	}
 	return r
 }

@@ -229,14 +229,16 @@ func TestCreateExposeIsRecordedAndAppliedAfterBootstrap(t *testing.T) {
 	if exists(r, "demo") || r.mutations() != 0 || r.apiCalls() != 0 {
 		t.Fatalf("refused plan left state or made calls: dir %v, %d mutations, %d api calls", exists(r, "demo"), r.mutations(), r.apiCalls())
 	}
-	// Plan only: recorded, nothing runs in a guest.
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Expose: 3000, Yes: true}); err != nil {
+	// Plan only: read-only, shows expose port, nothing written or run in a guest.
+	plan, err := r.m.Create(ctx, CreateOpts{Name: "demo", Expose: 3000, Yes: true})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if md := r.metadata(t, "demo"); md.ExposePort != 3000 || md.PublicURL != "" {
-		t.Fatalf("planned metadata = %+v", md)
+	if plan.ExposePort != 3000 || plan.PublicURL != "" || exists(r, "demo") {
+		t.Fatalf("plan = %+v, exists = %v", plan, exists(r, "demo"))
 	}
-	// Apply of the recorded port asks for --yes again, before any change.
+	// Legacy recorded port asks for --yes again on --apply, before any change.
+	seed(t, r, Metadata{Name: "demo", Backend: "incus", Host: "box1", Status: StatusPlanned, ExposePort: 3000})
 	before := r.mutations()
 	_, err = r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true})
 	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "--yes") || !strings.Contains(err.Error(), "3000") {
@@ -245,8 +247,7 @@ func TestCreateExposeIsRecordedAndAppliedAfterBootstrap(t *testing.T) {
 	if md := r.metadata(t, "demo"); md.Status != StatusPlanned || r.mutations() != before {
 		t.Fatalf("refused apply changed things: status %s, mutations %d -> %d", md.Status, before, r.mutations())
 	}
-	// Apply without repeating --expose keeps the recorded port and
-	// publishes it right after the bootstrap.
+	// Apply with --yes publishes the port right after the bootstrap.
 	r.incus["box1"].ExecOuts = map[string]string{statusCmd: statusFunnelOK}
 	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true, Yes: true})
 	if err != nil {

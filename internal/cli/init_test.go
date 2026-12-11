@@ -18,9 +18,9 @@ const (
 	netsJSON   = `[{"name":"docker0","type":"bridge","managed":false},{"name":"eth0","type":"physical","managed":false},{"name":"incusbr0","type":"bridge","managed":true}]`
 )
 
-// initWorld is a machine where every check of province init passes: tofu
-// and incus on PATH, the daemon answering, a pool and a managed bridge, an
-// ed25519 key and both Tailscale keys.
+// initWorld is a machine where every check of province init passes: incus
+// on PATH, the daemon answering, a pool and a managed bridge, an ed25519
+// key and both Tailscale keys.
 type initWorld struct {
 	t      *testing.T
 	home   string
@@ -40,7 +40,6 @@ func newInitWorld(t *testing.T) *initWorld {
 		t.Fatal(err)
 	}
 	r := &runtest.Fake{T: t}
-	r.On([]string{"/usr/bin/tofu", "version", "-json"}, runtest.Response{Stdout: `{"terraform_version":"1.13.9","platform":"linux_amd64"}`})
 	r.On([]string{"incus", "query", "local:/1.0"}, runtest.Response{Stdout: serverJSON})
 	r.On([]string{"incus", "query", "local:/1.0/storage-pools?recursion=1"}, runtest.Response{Stdout: poolsJSON})
 	r.On([]string{"incus", "query", "local:/1.0/networks?recursion=1"}, runtest.Response{Stdout: netsJSON})
@@ -49,7 +48,7 @@ func newInitWorld(t *testing.T) *initWorld {
 		t:      t,
 		home:   home,
 		env:    map[string]string{"HOME": home, "USER": "you", "TS_AUTHKEY": authKey, "TS_API_KEY": apiKey},
-		path:   map[string]string{"tofu": "/usr/bin/tofu", "incus": "/usr/bin/incus", "tailscale": "/usr/bin/tailscale"},
+		path:   map[string]string{"incus": "/usr/bin/incus", "tailscale": "/usr/bin/tailscale"},
 		runner: r,
 	}
 }
@@ -273,28 +272,10 @@ func requiredFails(t *testing.T, w *initWorld, name, fix string) initDoc {
 	return d
 }
 
-func TestInitTofuMissing(t *testing.T) {
-	w := newInitWorld(t)
-	delete(w.path, "tofu")
-	requiredFails(t, w, "tofu", "opentofu.org")
-}
-
-func TestInitTofuBroken(t *testing.T) {
-	w := newInitWorld(t)
-	w.runner = &runtest.Fake{T: t}
-	w.runner.On([]string{"/usr/bin/tofu"}, runtest.Response{Code: 1, Stderr: "boom"})
-	scriptTailscale(w.runner)
-	w.runner.On([]string{"incus", "query", "local:/1.0"}, runtest.Response{Stdout: `{}`})
-	w.runner.On([]string{"incus", "query", "local:/1.0/storage-pools?recursion=1"}, runtest.Response{Stdout: poolsJSON})
-	w.runner.On([]string{"incus", "query", "local:/1.0/networks?recursion=1"}, runtest.Response{Stdout: netsJSON})
-	requiredFails(t, w, "tofu", "opentofu.org")
-}
-
 func TestInitIncusMissingSkipsItsOtherChecks(t *testing.T) {
 	w := newInitWorld(t)
 	delete(w.path, "incus")
 	w.runner = &runtest.Fake{T: t} // fails the test on any incus command
-	w.runner.On([]string{"/usr/bin/tofu", "version", "-json"}, runtest.Response{Stdout: `{"terraform_version":"1.13.9"}`})
 	scriptTailscale(w.runner)
 	d := requiredFails(t, w, "incus", "linuxcontainers.org/incus")
 	for _, n := range []string{"incus_daemon", "incus_storage_pool", "incus_bridge", "incus_version", "incus_vm"} {
@@ -311,7 +292,6 @@ func incusDown(t *testing.T, w *initWorld, sessionGroups, dbGroups string) {
 
 func incusDownWith(t *testing.T, w *initWorld, sessionGroups, dbGroups, stderr string) {
 	w.runner = &runtest.Fake{T: t}
-	w.runner.On([]string{"/usr/bin/tofu", "version", "-json"}, runtest.Response{Stdout: `{"terraform_version":"1.13.9"}`})
 	scriptTailscale(w.runner)
 	w.runner.On([]string{"incus", "query"}, runtest.Response{Code: 1, Stderr: stderr})
 	w.runner.On([]string{"id", "-un"}, runtest.Response{Stdout: "you\n"})
@@ -340,7 +320,6 @@ func TestInitIncusDaemonDown(t *testing.T) {
 func TestInitIncusNotInitialised(t *testing.T) {
 	w := newInitWorld(t)
 	w.runner = &runtest.Fake{T: t}
-	w.runner.On([]string{"/usr/bin/tofu", "version", "-json"}, runtest.Response{Stdout: `{"terraform_version":"1.13.9"}`})
 	scriptTailscale(w.runner)
 	w.runner.On([]string{"incus", "query", "local:/1.0"}, runtest.Response{Stdout: `{}`})
 	w.runner.On([]string{"incus", "query", "local:/1.0/storage-pools?recursion=1"}, runtest.Response{Stdout: `[]`})
@@ -355,7 +334,6 @@ func TestInitIncusNotInitialised(t *testing.T) {
 func TestInitPicksAnotherPoolAndBridge(t *testing.T) {
 	w := newInitWorld(t)
 	w.runner = &runtest.Fake{T: t}
-	w.runner.On([]string{"/usr/bin/tofu", "version", "-json"}, runtest.Response{Stdout: `{"terraform_version":"1.13.9"}`})
 	scriptTailscale(w.runner)
 	w.runner.On([]string{"incus", "query", "local:/1.0"}, runtest.Response{Stdout: `{}`})
 	w.runner.On([]string{"incus", "query", "local:/1.0/storage-pools?recursion=1"}, runtest.Response{Stdout: `[{"name":"tank"}]`})
@@ -419,17 +397,17 @@ func TestInitNeverPrintsKeyValues(t *testing.T) {
 
 func TestInitTextOutput(t *testing.T) {
 	w := newInitWorld(t)
-	delete(w.path, "tofu")
+	delete(w.path, "incus")
 	o := runCLI(t, w.deps(), "init", "--config", w.cfgPath())
 	if o.code != 2 {
 		t.Fatalf("code = %d", o.code)
 	}
-	for _, want := range []string{"missing", "tofu", "fix: ", "ok", "TS_AUTHKEY", "not written"} {
+	for _, want := range []string{"missing", "incus", "fix: ", "ok", "TS_AUTHKEY", "not written"} {
 		if !strings.Contains(o.stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, o.stdout)
 		}
 	}
-	if !strings.Contains(o.stderr, "province: ") || !strings.Contains(o.stderr, "tofu") {
+	if !strings.Contains(o.stderr, "province: ") || !strings.Contains(o.stderr, "incus") {
 		t.Errorf("stderr = %q", o.stderr)
 	}
 
@@ -557,7 +535,6 @@ func advised(t *testing.T, w *initWorld, name string) (ok bool, detail, fix, std
 
 func scriptServer(w *initWorld, server string) {
 	w.runner = &runtest.Fake{T: w.t}
-	w.runner.On([]string{"/usr/bin/tofu", "version", "-json"}, runtest.Response{Stdout: `{"terraform_version":"1.13.9"}`})
 	w.runner.On([]string{"incus", "query", "local:/1.0"}, runtest.Response{Stdout: server})
 	w.runner.On([]string{"incus", "query", "local:/1.0/storage-pools?recursion=1"}, runtest.Response{Stdout: poolsJSON})
 	w.runner.On([]string{"incus", "query", "local:/1.0/networks?recursion=1"}, runtest.Response{Stdout: netsJSON})
@@ -618,7 +595,6 @@ func TestInitAdvisesTailscale(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newInitWorld(t)
 			w.runner = &runtest.Fake{T: t}
-			w.runner.On([]string{"/usr/bin/tofu", "version", "-json"}, runtest.Response{Stdout: `{"terraform_version":"1.13.9"}`})
 			w.runner.On([]string{"incus", "query", "local:/1.0"}, runtest.Response{Stdout: serverJSON})
 			w.runner.On([]string{"incus", "query", "local:/1.0/storage-pools?recursion=1"}, runtest.Response{Stdout: poolsJSON})
 			w.runner.On([]string{"incus", "query", "local:/1.0/networks?recursion=1"}, runtest.Response{Stdout: netsJSON})

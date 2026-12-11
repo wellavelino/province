@@ -26,31 +26,35 @@ func TestUntrustedCreateDefaults(t *testing.T) {
 	box := withIncus(t, r)
 	untrust(r, box)
 	// No --kind, no --ttl: a VM with the host's cap. Docker is allowed: a
-	// VM needs no container security keys for it.
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Docker: true}); err != nil {
+	// VM needs no container security keys for it. Dry-run writes nothing.
+	plan, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Docker: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Kind != KindVM || plan.TTL != "24h0m0s" || !plan.Docker || exists(r, "api") {
+		t.Fatalf("plan = %+v, exists %v", plan, exists(r, "api"))
+	}
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Docker: true, Apply: true}); err != nil {
 		t.Fatal(err)
 	}
 	md := r.metadata(t, "api")
 	if md.Kind != KindVM || !md.Isolated || !md.Untrusted || md.TTL != "24h0m0s" || md.Tag != "tag:agent" || !md.Docker {
 		t.Fatalf("metadata = %+v", md)
 	}
-	tf, _ := os.ReadFile(filepath.Join(r.dir("api"), "main.tf.json"))
-	if s := string(tf); !strings.Contains(s, `"virtual-machine"`) || !strings.Contains(s, "security.acls") || strings.Contains(s, "security.nesting") {
-		t.Fatalf("main.tf.json = %s", s)
-	}
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Apply: true}); err != nil {
-		t.Fatal(err)
-	}
-	if md := r.metadata(t, "api"); !md.ExpiresAt.Equal(fixedNow.Add(24 * time.Hour)) {
+	if !md.ExpiresAt.Equal(fixedNow.Add(24 * time.Hour)) {
 		t.Fatalf("expires_at = %s", md.ExpiresAt)
+	}
+	if len(box.Created) != 1 || !box.Created[0].VM || !box.Created[0].Isolated || !box.Created[0].Docker {
+		t.Fatalf("created = %+v", box.Created)
 	}
 
 	// A shorter --ttl is kept.
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "short", Host: "box", TTL: 2 * time.Hour}); err != nil {
+	shortPlan, err := r.m.Create(ctx, CreateOpts{Name: "short", Host: "box", TTL: 2 * time.Hour})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if md := r.metadata(t, "short"); md.TTL != "2h0m0s" {
-		t.Fatalf("ttl = %s", md.TTL)
+	if shortPlan.TTL != "2h0m0s" || exists(r, "short") {
+		t.Fatalf("short plan = %+v", shortPlan)
 	}
 }
 
@@ -94,8 +98,8 @@ func TestUntrustedCreateRefusals(t *testing.T) {
 			if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "untrusted host box") {
 				t.Fatalf("err = %v (kind %s)", err, errs.KindOf(err))
 			}
-			if r.mutations() != 0 || len(box.Calls()) != 0 || len(r.tofuHosts) != 0 {
-				t.Fatalf("acted: %v, incus %v, tofu %v", r.j.Entries(), box.Calls(), r.tofuHosts)
+			if r.mutations() != 0 || len(box.Calls()) != 0 {
+				t.Fatalf("acted: %v, incus %v", r.j.Entries(), box.Calls())
 			}
 			after, _ := os.ReadFile(filepath.Join(r.dir("api"), MetadataFile))
 			if string(after) != string(before) {
@@ -159,7 +163,7 @@ func TestUntrustedProtectRefused(t *testing.T) {
 	}
 }
 
-// free_page_reporting on the host reaches the VM's config.
+// free_page_reporting on the host reaches the VM's instance spec.
 func TestFreePageReportingReachesTheVM(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		r := newRig(t)
@@ -167,35 +171,33 @@ func TestFreePageReportingReachesTheVM(t *testing.T) {
 		box := withIncus(t, r)
 		untrust(r, box)
 		r.m.Cfg.Hosts[2].FreePageReporting = on
-		if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box"}); err != nil {
+		if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Apply: true}); err != nil {
 			t.Fatal(err)
 		}
-		tf, _ := os.ReadFile(filepath.Join(r.dir("api"), "main.tf.json"))
-		if got := strings.Contains(string(tf), `free-page-reporting = \"on\"`); got != on {
-			t.Fatalf("free_page_reporting %v: main.tf.json = %s", on, tf)
+		if len(box.Created) != 1 || box.Created[0].FreePageReporting != on {
+			t.Fatalf("free_page_reporting %v: created = %+v", on, box.Created)
 		}
 	}
 }
 
-// free_page_reporting is recorded while the env is planned and kept once
-// applied: turning it on later must not plan a raw.qemu.conf change on a
-// running VM.
+// free_page_reporting is recorded when applied and kept on retries:
+// turning it on later must not change a running VM.
 func TestFreePageReportingIsKeptOnceApplied(t *testing.T) {
 	r := newRig(t)
 	clock(r)
 	box := withIncus(t, r)
 	untrust(r, box)
 	// A VM applied before the host setting was turned on, whose bootstrap
-	// failed: the retry re-applies its tofu config.
-	seed(t, r, Metadata{Name: "api", Host: "box", Backend: "incus", Kind: KindVM, Status: StatusBootstrapFailed,
+	// failed: the retry keeps FreePageReporting=false.
+	seed(t, r, Metadata{Name: "api", Host: "box", Backend: "incus", Kind: KindVM, Instance: "api", Status: StatusBootstrapFailed,
 		Tag: "tag:agent", TTL: "24h0m0s", ExpiresAt: fixedNow.Add(time.Hour)})
+	box.List = []incus.Instance{{Name: "api", Type: incus.TypeVM, Status: "running", Env: "api"}}
 	r.m.Cfg.Hosts[2].FreePageReporting = true
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
-	tf, _ := os.ReadFile(filepath.Join(r.dir("api"), "main.tf.json"))
-	if strings.Contains(string(tf), "raw.qemu.conf") || r.metadata(t, "api").FreePageReporting {
-		t.Fatalf("an applied VM picked up the new host setting:\n%s", tf)
+	if len(box.Created) != 0 || r.metadata(t, "api").FreePageReporting {
+		t.Fatalf("an applied VM picked up the new host setting: created=%+v md=%+v", box.Created, r.metadata(t, "api"))
 	}
 }
 
