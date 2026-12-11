@@ -21,7 +21,7 @@ func busy(t *testing.T, what string, err error, name string) {
 func TestLockedEnvRefusesDestroyProtectAndApply(t *testing.T) {
 	r := newRig(t)
 	bootstrapped(t, r)
-	seed(t, r, Metadata{Name: "planned", Host: "pve1", Node: "pve1", Status: StatusPlanned})
+	seed(t, r, Metadata{Name: "planned", Host: "box1", Status: StatusPlanned})
 	unlock, err := r.m.lock("demo", false)
 	if err != nil {
 		t.Fatal(err)
@@ -41,10 +41,6 @@ func TestLockedEnvRefusesDestroyProtectAndApply(t *testing.T) {
 	busy(t, "unexpose", err, "demo")
 	_, err = r.m.Provision(ctx, "demo", "base")
 	busy(t, "provision", err, "demo")
-	to, _ := r.m.Cfg.HostByName("pve2")
-	if rr := r.m.Rehome(ctx, "demo", to, 200, ""); !rr.TofuOutOfSync || !strings.Contains(rr.Error, "env demo is busy") {
-		t.Fatalf("rehome while busy: %+v", rr)
-	}
 	_, err = r.m.Create(ctx, CreateOpts{Name: "planned", Apply: true})
 	busy(t, "create --apply", err, "planned")
 	if r.mutations() != 0 || r.apiCalls() != 0 || len(r.tofuHosts) != 0 {
@@ -66,7 +62,7 @@ func TestLockedEnvRefusesDestroyProtectAndApply(t *testing.T) {
 
 func TestPlanOfABusyEnvIsRefused(t *testing.T) {
 	r := newRig(t)
-	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", Status: StatusPlanned})
+	seed(t, r, Metadata{Name: "demo", Host: "box1", Status: StatusPlanned})
 	unlock, err := r.m.lock("demo", false)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +102,7 @@ func TestGCSkipsBusyEnv(t *testing.T) {
 		t.Fatalf("failed %d, a kept %v, b kept %v", res.Failed, exists(r, "a"), exists(r, "b"))
 	}
 	for _, e := range r.j.Entries() {
-		if strings.Contains(e, r.dir("a")) || strings.Contains(e, " 105 ") {
+		if strings.Contains(e, r.dir("a")) || strings.Contains(e, " a ") {
 			t.Fatalf("busy env a was acted on: %s", e)
 		}
 	}
@@ -138,13 +134,13 @@ func TestDestroyRemovesTheStateDirAndAWaiterFindsNoEnv(t *testing.T) {
 
 func TestRefusedApplyOfANewEnvLeavesNoDir(t *testing.T) {
 	r := newRig(t)
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "web", Host: "pve1", Kind: KindVM, Apply: true}); errs.KindOf(err) != errs.Refused {
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "web", Host: "nope", Apply: true}); errs.KindOf(err) != errs.Refused {
 		t.Fatalf("err = %v", err)
 	}
 	if exists(r, "web") {
 		t.Fatal("refused --apply left a state dir")
 	}
-	r.clients["pve1"].Templates = nil
+	r.incus["box1"].Pools = nil
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); errs.KindOf(err) != errs.Preflight {
 		t.Fatalf("err = %v", err)
 	}
@@ -155,7 +151,7 @@ func TestRefusedApplyOfANewEnvLeavesNoDir(t *testing.T) {
 
 func TestEnvDestroyedUnderAHeldLockIsNotFound(t *testing.T) {
 	r := newRig(t)
-	seed(t, r, Metadata{Name: "demo", Host: "pve1", Status: StatusPlanned})
+	seed(t, r, Metadata{Name: "demo", Host: "box1", Status: StatusPlanned})
 	unlock, err := r.m.lock("demo", false)
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +164,7 @@ func TestEnvDestroyedUnderAHeldLockIsNotFound(t *testing.T) {
 		t.Fatalf("lock of a destroyed env: %v", err)
 	}
 	// Planned again: the same lock file, free.
-	seed(t, r, Metadata{Name: "demo", Host: "pve1", Status: StatusPlanned})
+	seed(t, r, Metadata{Name: "demo", Host: "box1", Status: StatusPlanned})
 	again, err := r.m.lock("demo", false)
 	if err != nil {
 		t.Fatalf("lock of the re-planned env: %v", err)
@@ -214,7 +210,7 @@ func TestLockOfUnknownEnvCreatesNothing(t *testing.T) {
 
 func TestLockFailureIsPreflight(t *testing.T) {
 	r := newRig(t)
-	seed(t, r, Metadata{Name: "demo", Host: "pve1", Status: StatusPlanned})
+	seed(t, r, Metadata{Name: "demo", Host: "box1", Status: StatusPlanned})
 	// .locks is a file, so no lock can be taken: exit 2, nothing changed.
 	if err := os.WriteFile(filepath.Join(r.m.Cfg.StateDir, locksDir), nil, 0o600); err != nil {
 		t.Fatal(err)

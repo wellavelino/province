@@ -11,11 +11,8 @@ import (
 	"time"
 
 	"github.com/wellavelino/province/internal/config"
-	"github.com/wellavelino/province/internal/hostops"
-	"github.com/wellavelino/province/internal/hostops/hostopstest"
 	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/incus/incustest"
-	"github.com/wellavelino/province/internal/proxmox"
 	"github.com/wellavelino/province/internal/run"
 )
 
@@ -53,38 +50,23 @@ func (h *hangs) clock(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// hangingHost is a Proxmox host whose guests in hang never return from
-// `tailscale logout`.
-type hangingHost struct {
-	*hostopstest.Fake
-	h    *hangs
-	hang map[int]bool
-	// after, if set, runs once a hanging exec's context has ended, before
-	// it returns.
-	after func()
-}
-
-func (g hangingHost) Exec(ctx context.Context, vmid int, stdin io.Reader, stdout io.Writer, argv ...string) error {
-	if g.hang[vmid] {
-		g.h.hang(ctx, argv)
-		if g.after != nil {
-			g.after()
-		}
-	}
-	return g.Fake.Exec(ctx, vmid, stdin, stdout, argv...)
-}
-
 // hangingIncus is an Incus host whose instances in hang never return from
 // `tailscale logout`.
 type hangingIncus struct {
 	*incustest.Fake
 	h    *hangs
 	hang map[string]bool
+	// after, if set, runs once a hanging exec's context has ended, before
+	// it returns.
+	after func()
 }
 
 func (c hangingIncus) Exec(ctx context.Context, name string, stdin io.Reader, stdout io.Writer, argv ...string) error {
 	if c.hang[name] {
 		c.h.hang(ctx, argv)
+		if c.after != nil {
+			c.after()
+		}
 		if err := ctx.Err(); err != nil {
 			return err // the real CLI returns ctx's error once it killed incus
 		}
@@ -110,8 +92,8 @@ func TestDestroyTimesOutAHangingLogoutAndCarriesOn(t *testing.T) {
 	bootstrapped(t, r)
 	h := newHangs()
 	r.m.Sleep = h.clock
-	r.m.Host = func(c config.Host) hostops.Host {
-		return hangingHost{Fake: r.hosts[c.Name], h: h, hang: map[int]bool{105: true}}
+	r.m.Incus = func(c config.Host) incus.Client {
+		return hangingIncus{Fake: r.incus[c.Name], h: h, hang: map[string]bool{"demo": true}}
 	}
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
 	var res *DestroyResult
@@ -121,7 +103,7 @@ func TestDestroyTimesOutAHangingLogoutAndCarriesOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := r.dir("demo")
-	want := []string{"pve1 Exec 105 tailscale logout [cancelled]", "tailnet delete demo", "tofu Init " + dir, "tofu Destroy " + dir}
+	want := []string{"box1 Instances", "tailnet delete demo", "box1 ForceStop demo", "tofu Init " + dir, "tofu Destroy " + dir}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
 	}
@@ -148,7 +130,7 @@ func TestDestroyLogoutInTimeLeavesNoWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Warnings) != 0 || !slices.Contains(r.j.Entries(), "pve1 Exec 105 tailscale logout") {
+	if len(res.Warnings) != 0 || !slices.Contains(r.j.Entries(), "box1 Exec demo tailscale logout") {
 		t.Fatalf("res = %+v, calls %v", res, r.j.Entries())
 	}
 }
@@ -162,8 +144,8 @@ func TestDestroyCancelledIsNotATimeout(t *testing.T) {
 	r.m.Sleep = h.clock // the limit runs out once the logout hangs
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	r.m.Host = func(c config.Host) hostops.Host {
-		return hangingHost{Fake: r.hosts[c.Name], h: h, hang: map[int]bool{105: true}, after: cancel}
+	r.m.Incus = func(c config.Host) incus.Client {
+		return hangingIncus{Fake: r.incus[c.Name], h: h, hang: map[string]bool{"demo": true}, after: cancel}
 	}
 	var res *DestroyResult
 	var err error
@@ -247,20 +229,21 @@ func TestIncusDestroySkipsLogoutWhenDeviceIDAndAPIKeyKnown(t *testing.T) {
 // must not keep gc from the second.
 func TestGCCarriesOnPastAHangingGuest(t *testing.T) {
 	r := newRig(t)
+	r.m.GCConcurrency = 1
 	clock(r)
 	past := fixedNow.Add(-time.Minute)
 	seed(t, r,
-		Metadata{Name: "a", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapped, ExpiresAt: past, TailscaleIP: "100.64.0.7"},
-		Metadata{Name: "b", Host: "pve1", Node: "pve1", VMID: 106, Status: StatusBootstrapped, ExpiresAt: past, TailscaleIP: "100.64.0.8"},
+		Metadata{Name: "a", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "a", Status: StatusBootstrapped, ExpiresAt: past, TailscaleIP: "100.64.0.7"},
+		Metadata{Name: "b", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "b", Status: StatusBootstrapped, ExpiresAt: past, TailscaleIP: "100.64.0.8"},
 	)
-	r.clients["pve1"].Guests = []proxmox.Guest{
-		{VMID: 105, Name: "a", Status: "running", Type: proxmox.TypeLXC},
-		{VMID: 106, Name: "b", Status: "running", Type: proxmox.TypeLXC},
+	r.incus["box1"].List = []incus.Instance{
+		{Name: "a", Status: "running", Type: incus.TypeContainer, Env: "a"},
+		{Name: "b", Status: "running", Type: incus.TypeContainer, Env: "b"},
 	}
 	h := newHangs()
 	r.m.Sleep = h.clock
-	r.m.Host = func(c config.Host) hostops.Host {
-		return hangingHost{Fake: r.hosts[c.Name], h: h, hang: map[int]bool{105: true}}
+	r.m.Incus = func(c config.Host) incus.Client {
+		return hangingIncus{Fake: r.incus[c.Name], h: h, hang: map[string]bool{"a": true}}
 	}
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
 	var res *GCResult
@@ -279,7 +262,7 @@ func TestGCCarriesOnPastAHangingGuest(t *testing.T) {
 	if b.Name != "b" || b.Outcome != GCDestroyed || len(b.Warnings) != 0 {
 		t.Fatalf("b = %+v", b)
 	}
-	for _, c := range []string{"pve1 Exec 105 tailscale logout [cancelled]", "pve1 Exec 106 tailscale logout", "tofu Destroy " + r.dir("a"), "tofu Destroy " + r.dir("b")} {
+	for _, c := range []string{"box1 Exec b tailscale logout", "tofu Destroy " + r.dir("a"), "tofu Destroy " + r.dir("b")} {
 		if !slices.Contains(r.j.Entries(), c) {
 			t.Fatalf("no %q in:\n%s", c, strings.Join(r.j.Entries(), "\n"))
 		}
@@ -292,15 +275,15 @@ func TestGCCarriesOnPastAHangingGuest(t *testing.T) {
 // chattyHang prints to stderr, then hangs in `tailscale logout` until the
 // limit cancels it, failing as run.Local does.
 type chattyHang struct {
-	hangingHost
+	hangingIncus
 }
 
-func (g chattyHang) Exec(ctx context.Context, vmid int, stdin io.Reader, stdout io.Writer, argv ...string) error {
+func (g chattyHang) Exec(ctx context.Context, name string, stdin io.Reader, stdout io.Writer, argv ...string) error {
 	if strings.Join(argv, " ") != "tailscale logout" {
-		return g.Fake.Exec(ctx, vmid, stdin, stdout, argv...)
+		return g.Fake.Exec(ctx, name, stdin, stdout, argv...)
 	}
 	g.h.hang(ctx, argv)
-	return fmt.Errorf("pct exec %d on pve1: %w", vmid, run.MarkGuest(&run.CanceledError{Cmd: "ssh", Err: ctx.Err(), Stderr: "diag: control plane unreachable\n"}))
+	return fmt.Errorf("incus exec box1:%s: %w", name, run.MarkGuest(&run.CanceledError{Cmd: "incus", Err: ctx.Err(), Stderr: "diag: control plane unreachable\n"}))
 }
 
 // Quiet mode streams nothing, so a logout that printed and then timed out
@@ -310,8 +293,8 @@ func TestDestroyTimedOutLogoutKeepsGuestOutput(t *testing.T) {
 	bootstrapped(t, r)
 	h := newHangs()
 	r.m.Sleep = h.clock
-	r.m.Host = func(c config.Host) hostops.Host {
-		return chattyHang{hangingHost{Fake: r.hosts[c.Name], h: h}}
+	r.m.Incus = func(c config.Host) incus.Client {
+		return chattyHang{hangingIncus{Fake: r.incus[c.Name], h: h}}
 	}
 	r.m.Tailnet = &fakeTailnet{j: r.j, deleted: true}
 	var res *DestroyResult

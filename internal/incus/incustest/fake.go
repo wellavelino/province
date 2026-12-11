@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/wellavelino/province/internal/hostops/hostopstest"
 	"github.com/wellavelino/province/internal/incus"
 )
 
@@ -17,7 +16,7 @@ import (
 // set, in Journal. Fail decides per call whether it errors.
 type Fake struct {
 	Name     string
-	Journal  *hostopstest.Journal
+	Journal  *Journal
 	Fail     func(call string) error
 	List     []incus.Instance
 	Pools    []string

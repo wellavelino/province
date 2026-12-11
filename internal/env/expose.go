@@ -34,7 +34,6 @@ func exposeArgv(port int) []string {
 type ExposeResult struct {
 	Name      string `json:"name"`
 	Host      string `json:"host"`
-	VMID      int    `json:"vmid,omitempty"`
 	Instance  string `json:"instance,omitempty"`
 	Port      int    `json:"expose_port,omitempty"`
 	PublicURL string `json:"public_url,omitempty"`
@@ -79,7 +78,7 @@ func (m *Manager) Expose(ctx context.Context, name string, port int) (*ExposeRes
 	if err := m.writeMetadata(m.dir(name), md); err != nil {
 		return nil, err
 	}
-	return &ExposeResult{Name: name, Host: md.Host, VMID: md.VMID, Instance: md.Instance, Port: port, PublicURL: url, Exposed: true}, nil
+	return &ExposeResult{Name: name, Host: md.Host, Instance: md.Instance, Port: port, PublicURL: url, Exposed: true}, nil
 }
 
 // Unexpose turns Funnel off in env name and clears the record. The caller
@@ -102,7 +101,7 @@ func (m *Manager) Unexpose(ctx context.Context, name string) (*ExposeResult, err
 	if err := m.writeMetadata(m.dir(name), md); err != nil {
 		return nil, err
 	}
-	return &ExposeResult{Name: name, Host: md.Host, VMID: md.VMID, Instance: md.Instance}, nil
+	return &ExposeResult{Name: name, Host: md.Host, Instance: md.Instance}, nil
 }
 
 // runningEnv loads a bootstrapped env whose container is running: Funnel
@@ -140,14 +139,6 @@ func (m *Manager) runningGuest(ctx context.Context, md *Metadata, verb string) (
 	g, err := b.guest(md)
 	if err != nil {
 		return nil, err
-	}
-	if st == "running" && !h.IsIncus() {
-		// The API listed it running; exec on Proxmox also needs the host's
-		// SSH. Check it before any change, as `pct status` did: Incus's
-		// listing already came through the same client.
-		if err := g.Exec(ctx, nil, nil, "true"); err != nil {
-			return nil, &errs.Error{Kind: errs.Preflight, Err: fmt.Errorf("env %s (%s on %s) is running, but province cannot run commands in it: %w", name, md.guestLabel(), md.Host, err)}
-		}
 	}
 	if st != "running" {
 		return nil, errs.Refusedf("env %s (%s on %s) is %s; start it first (%s), then re-run env %s",

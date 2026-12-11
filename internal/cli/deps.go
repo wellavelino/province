@@ -10,12 +10,9 @@ import (
 
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/env"
-	"github.com/wellavelino/province/internal/hostops"
 	"github.com/wellavelino/province/internal/incus"
-	"github.com/wellavelino/province/internal/proxmox"
 	"github.com/wellavelino/province/internal/run"
 	"github.com/wellavelino/province/internal/secrets"
-	"github.com/wellavelino/province/internal/sshx"
 	"github.com/wellavelino/province/internal/tailscale"
 	"github.com/wellavelino/province/internal/tofu"
 )
@@ -26,10 +23,8 @@ type Deps struct {
 	Getenv     func(string) string
 	Unsetenv   func(string) // removes a secret variable once read; may be nil
 	Now        func() time.Time
-	Runner     run.Runner // the dump -> receive pipe of guest move
-	NewTofu    func(token string, o tofu.Options) (tofu.Tofu, error)
-	NewClient  func(h config.Host, token string) proxmox.Client
-	NewHost    func(h config.Host, log io.Writer) hostops.Host
+	Runner     run.Runner
+	NewTofu    func(o tofu.Options) (tofu.Tofu, error)
 	NewIncus   func(h config.Host, log io.Writer) incus.Client
 	NewTailnet func(apiKey, tailnet string) env.Tailnet
 	LookPath   func(string) (string, error) // province init's PATH checks
@@ -75,14 +70,8 @@ func DefaultDeps() Deps {
 		Unsetenv: unsetenv,
 		Now:      time.Now,
 		Runner:   local,
-		NewTofu: func(token string, o tofu.Options) (tofu.Tofu, error) {
-			return tofu.New(local, exec.LookPath, os.Environ(), token, o)
-		},
-		NewClient: func(h config.Host, token string) proxmox.Client {
-			return proxmox.New(h.Endpoint, h.Insecure, token)
-		},
-		NewHost: func(h config.Host, log io.Writer) hostops.Host {
-			return &hostops.SSHHost{Runner: local, Target: sshx.Target{Dest: h.SSH, Sudo: h.Sudo}, Log: log}
+		NewTofu: func(o tofu.Options) (tofu.Tofu, error) {
+			return tofu.New(local, exec.LookPath, os.Environ(), "", o)
 		},
 		NewIncus: func(h config.Host, log io.Writer) incus.Client {
 			return &incus.CLI{Runner: local, Remote: h.Remote, Project: h.Project, Log: log}

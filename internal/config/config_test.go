@@ -36,15 +36,15 @@ func TestLoadFullSite(t *testing.T) {
 	if c.Defaults.CPU != 4 || c.Defaults.RAM != 4096 || c.Defaults.Disk != 32 {
 		t.Errorf("defaults = %+v", c.Defaults)
 	}
-	h, err := c.HostByName("pve2")
+	h, err := c.HostByName("box2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !h.Sudo || h.Insecure || h.SSH != "admin@pve2.example" || h.DumpDir != "/mnt/dump" || h.TokenEnv != "PROVINCE_TOKEN_PVE2" {
-		t.Errorf("pve2 = %+v", h)
+	if h.Remote != "box2" || h.Project != "dev" || h.StoragePool != "fast" || h.Image != "images:debian/13" {
+		t.Errorf("box2 = %+v", h)
 	}
 	d, err := c.DefaultHost()
-	if err != nil || d.Name != "pve1" || !d.Insecure || d.TokenEnv != "PROXMOX_VE_API_TOKEN" {
+	if err != nil || d.Name != "box1" || d.Remote != "box1" || d.Network != "incusbr0" {
 		t.Errorf("DefaultHost = %+v, %v", d, err)
 	}
 }
@@ -70,20 +70,17 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if !c.Tailscale.SSHEnabled() {
 		t.Error("tailscale.ssh must default to true")
 	}
-	if c.VMIDStart != 100 {
-		t.Errorf("vmid_start default = %d", c.VMIDStart)
-	}
 	if len(c.GuestLocales) != 1 || c.GuestLocales[0] != "en_US.UTF-8" {
 		t.Errorf("guest_locales default = %q", c.GuestLocales)
 	}
-	if c.Hosts[0].DumpDir != "/var/lib/vz/dump" {
-		t.Errorf("dump_dir = %q", c.Hosts[0].DumpDir)
+	if c.Hosts[0].Backend != BackendIncus || c.Hosts[0].StoragePool != DefaultIncusPool || c.Hosts[0].Image != DefaultIncusImage {
+		t.Errorf("host defaults = %+v", c.Hosts[0])
 	}
 	if c.Defaults.CPU != 2 || c.Defaults.RAM != 2048 || c.Defaults.Disk != 16 {
 		t.Errorf("defaults = %+v", c.Defaults)
 	}
 	// A single host is the default host even without defaults.host.
-	if h, err := c.DefaultHost(); err != nil || h.Name != "pve1" {
+	if h, err := c.DefaultHost(); err != nil || h.Name != "local" {
 		t.Errorf("DefaultHost = %+v, %v", h, err)
 	}
 }
@@ -94,20 +91,18 @@ func TestLoadRejects(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]struct{ body, want string }{
-		"unknown key":    {string(base) + "colour: blue\n", "colour"},
-		"typo in host":   {strings.Replace(string(base), "ssh: pve1", "sshh: pve1", 1), "sshh"},
-		"no hosts":       {strings.Split(string(base), "hosts:")[0], "hosts"},
-		"no state_dir":   {strings.Replace(string(base), "state_dir: /srv/province\n", "", 1), "state_dir"},
-		"bad tun":        {strings.Replace(string(base), `tag: "tag:dev"`, `tag: "tag:dev", tun: tap`, 1), "tun"},
-		"http endpoint":  {strings.Replace(string(base), "https://", "http://", 1), "endpoint"},
-		"bad token_env":  {strings.Replace(string(base), "ssh: pve1 }", "ssh: pve1, token_env: \"PVE-1 TOKEN\" }", 1), "token_env"},
-		"low vmid_start": {"vmid_start: 99\n" + string(base), "vmid_start"},
-		"bad locale":     {"guest_locales: [\"en_US.UTF-8; rm -rf /\"]\n" + string(base), "guest_locales"},
-		"latin1 locale":  {"guest_locales: [de_DE.ISO-8859-1]\n" + string(base), "guest_locales"},
-		"token_env $":    {strings.Replace(string(base), "ssh: pve1 }", "ssh: pve1, token_env: \"$X\" }", 1), "token_env"},
-		"empty file":     {"", "state_dir"},
-		"bad user":       {"user: \"dev; rm\"\n" + string(base), "user"},
-		"root user":      {"user: root\n" + string(base), "user"},
+		"unknown key":     {string(base) + "colour: blue\n", "colour"},
+		"typo in host":    {strings.Replace(string(base), "remote: local", "remmote: local", 1), "remmote"},
+		"no hosts":        {strings.Split(string(base), "hosts:")[0], "hosts"},
+		"no state_dir":    {strings.Replace(string(base), "state_dir: /srv/province\n", "", 1), "state_dir"},
+		"bad tun":         {strings.Replace(string(base), `tag: "tag:dev"`, `tag: "tag:dev", tun: tap`, 1), "tun"},
+		"proxmox backend": {strings.Replace(string(base), "remote: local", "backend: proxmox", 1), "proxmox-transport"},
+		"no remote":       {strings.Replace(string(base), ", remote: local", "", 1), "remote is required"},
+		"bad locale":      {"guest_locales: [\"en_US.UTF-8; rm -rf /\"]\n" + string(base), "guest_locales"},
+		"latin1 locale":   {"guest_locales: [de_DE.ISO-8859-1]\n" + string(base), "guest_locales"},
+		"empty file":      {"", "state_dir"},
+		"bad user":        {"user: \"dev; rm\"\n" + string(base), "user"},
+		"root user":       {"user: root\n" + string(base), "user"},
 	}
 	for name, c := range cases {
 		_, err := Load(writeYAML(t, c.body))
@@ -207,22 +202,12 @@ func TestIsolatedHost(t *testing.T) {
 	}
 	cases := map[string]struct{ body, want string }{
 		"incus without network": {strings.Replace(incusSite, "remote: box }", "remote: box, isolated: true }", 1), "isolated needs network"},
-		"proxmox":               {strings.Replace(mustRead(t, "testdata/site.yaml"), "ssh: pve1,", "ssh: pve1, isolated: true,", 1), "isolated is not supported on proxmox hosts"},
 	}
 	for name, c := range cases {
 		if _, err := Load(writeYAML(t, c.body)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want mention of %q", name, err, c.want)
 		}
 	}
-}
-
-func mustRead(t *testing.T, path string) string {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
 }
 
 func TestUntrustedHost(t *testing.T) {
@@ -251,7 +236,6 @@ func TestUntrustedHost(t *testing.T) {
 	}
 	cases := map[string]struct{ body, want string }{
 		"not isolated":    {strings.Replace(incusSite, "remote: box }", "remote: box, untrusted: true }", 1), "untrusted needs isolated: true"},
-		"proxmox":         {strings.Replace(mustRead(t, "testdata/site.yaml"), "ssh: pve1,", "ssh: pve1, untrusted: true,", 1), "untrusted is not supported on proxmox hosts"},
 		"bad tag":         {untrusted(`, tag: agent`), "tag must look like tag:<name>"},
 		"max_ttl trusted": {strings.Replace(incusSite, "remote: box }", "remote: box, max_ttl: 2h }", 1), "max_ttl is for untrusted hosts"},
 		"max_ttl bad":     {untrusted(`, max_ttl: soon`), "max_ttl"},
@@ -294,10 +278,6 @@ func TestAuthKeyEnv(t *testing.T) {
 	}
 	if h := c.Hosts[1]; h.AuthKeyVar() != "TS_AUTHKEY" || h.AuthKeyVar() != DefaultAuthKeyEnv {
 		t.Errorf("host 1: key %s", h.AuthKeyVar())
-	}
-	// A Proxmox host takes it too.
-	if _, err := Load(writeYAML(t, strings.Replace(mustRead(t, "testdata/site.yaml"), "ssh: pve1,", "ssh: pve1, auth_key_env: TS_AUTHKEY_PVE,", 1))); err != nil {
-		t.Errorf("proxmox auth_key_env: %v", err)
 	}
 
 	// The suffix may hold _ anywhere, as documented.
@@ -357,9 +337,5 @@ func TestFreePageReportingHost(t *testing.T) {
 	}
 	if c, err := Load(writeYAML(t, incusSite)); err != nil || c.Hosts[0].FreePageReporting {
 		t.Fatalf("free_page_reporting is not the default: %+v, %v", c, err)
-	}
-	proxmox := strings.Replace(mustRead(t, "testdata/site.yaml"), "ssh: pve1,", "ssh: pve1, free_page_reporting: true,", 1)
-	if _, err := Load(writeYAML(t, proxmox)); err == nil || !strings.Contains(err.Error(), "free_page_reporting is an incus setting") {
-		t.Fatalf("proxmox: err = %v", err)
 	}
 }

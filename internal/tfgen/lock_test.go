@@ -17,7 +17,6 @@ func TestLocksPinTheGeneratedVersions(t *testing.T) {
 		version string
 	}{
 		{IncusLock(), "registry.opentofu.org/lxc/incus", IncusProviderVersion},
-		{ProxmoxLock(), "registry.opentofu.org/bpg/proxmox", ProxmoxProviderVersion},
 	} {
 		s := string(c.lock)
 		if strings.Count(s, "provider \"") != 1 || !strings.Contains(s, "provider \""+c.source+"\" {\n") {

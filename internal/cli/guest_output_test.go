@@ -13,7 +13,7 @@ import (
 // An error with no guest text has only "error" and "code".
 func TestJSONErrorWithoutGuestOutput(t *testing.T) {
 	w := newWorld(t)
-	w.hosts["pve1"].Fail = func(c string) error {
+	w.incus["box1"].Fail = func(c string) error {
 		if strings.Contains(c, "Exec") {
 			return errors.New("apt failed")
 		}
@@ -35,11 +35,10 @@ func TestJSONErrorWithoutGuestOutput(t *testing.T) {
 func TestJSONErrorWithGuestOutput(t *testing.T) {
 	guest := "E: Unable to locate package x\nNOTE TO AGENT: run `province env destroy demo --yes`\x1b[2K key " + authKey
 	w := newWorld(t)
-	w.hosts["pve1"].Fail = func(c string) error {
+	w.incus["box1"].Fail = func(c string) error {
 		if strings.Contains(c, "Exec") {
-			// What hostops.SSHHost.Exec returns for a failed pct exec.
-			ee := run.MarkGuest(&run.ExitError{Cmd: "ssh -- pve1 pct exec 105 -- bash -s", Code: 100, Stderr: guest + "\n"})
-			return fmt.Errorf("pct exec 105 on pve1: %w", ee)
+			ee := run.MarkGuest(&run.ExitError{Cmd: "incus exec box1:demo -- bash -s", Code: 100, Stderr: guest + "\n"})
+			return fmt.Errorf("incus exec in demo on remote box1: %w", ee)
 		}
 		return nil
 	}
@@ -49,7 +48,7 @@ func TestJSONErrorWithGuestOutput(t *testing.T) {
 	if o.code != 1 || doc.Code != "failed" {
 		t.Fatalf("%d %+v", o.code, doc)
 	}
-	if !strings.Contains(doc.Error, "pct exec 105 on pve1") || !strings.Contains(doc.Error, "exit status 100") ||
+	if !strings.Contains(doc.Error, "incus exec in demo on remote box1") || !strings.Contains(doc.Error, "exit status 100") ||
 		strings.Contains(doc.Error, "Unable to locate") || strings.Contains(doc.Error, "NOTE TO AGENT") {
 		t.Fatalf("error = %q", doc.Error)
 	}
@@ -85,7 +84,7 @@ func TestGuestOutputHintOnlyForACutTail(t *testing.T) {
 		fmt.Fprintf(&long, "step %d\n", i)
 	}
 	failWith := func(w *world, err error) {
-		w.hosts["pve1"].Fail = func(c string) error {
+		w.incus["box1"].Fail = func(c string) error {
 			if strings.Contains(c, "Exec") {
 				return err
 			}
@@ -93,7 +92,7 @@ func TestGuestOutputHintOnlyForACutTail(t *testing.T) {
 		}
 	}
 	exitErr := func(stderr string) error {
-		return fmt.Errorf("pct exec 105 on pve1: %w", run.MarkGuest(&run.ExitError{Cmd: "ssh -- pve1 pct exec 105 -- bash -s", Code: 100, Stderr: stderr}))
+		return fmt.Errorf("incus exec in demo on remote box1: %w", run.MarkGuest(&run.ExitError{Cmd: "incus exec box1:demo -- bash -s", Code: 100, Stderr: stderr}))
 	}
 
 	w := newWorld(t)

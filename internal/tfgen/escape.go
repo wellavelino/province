@@ -28,15 +28,3 @@ var escaper = strings.NewReplacer("${", "$${", "%{", "%%{")
 // and "%{" becomes "%%{", so tofu reads neither as an interpolation or a
 // directive.
 func Escape(s string) string { return escaper.Replace(s) }
-
-// lits converts config-derived strings to literals.
-func lits(ss []string) []lit {
-	if ss == nil {
-		return nil
-	}
-	out := make([]lit, len(ss))
-	for i, s := range ss {
-		out[i] = lit(s)
-	}
-	return out
-}

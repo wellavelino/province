@@ -21,8 +21,4 @@ func TestBakeHost(t *testing.T) {
 	if _, err := Load(writeYAML(t, strings.Replace(incusSite, "remote: box }", "remote: box, bake: always }", 1))); err == nil || !strings.Contains(err.Error(), `bake must be auto or unset, got "always"`) {
 		t.Fatalf("bake: always: err = %v", err)
 	}
-	proxmox := strings.Replace(mustRead(t, "testdata/site.yaml"), "ssh: pve1,", "ssh: pve1, bake: auto,", 1)
-	if _, err := Load(writeYAML(t, proxmox)); err == nil || !strings.Contains(err.Error(), "bake is an incus setting") {
-		t.Fatalf("proxmox: err = %v", err)
-	}
 }

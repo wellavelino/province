@@ -14,10 +14,7 @@ import (
 	"time"
 
 	"github.com/wellavelino/province/internal/config"
-	"github.com/wellavelino/province/internal/errs"
-	"github.com/wellavelino/province/internal/hostops"
 	"github.com/wellavelino/province/internal/incus"
-	"github.com/wellavelino/province/internal/proxmox"
 	"github.com/wellavelino/province/internal/secrets"
 	"github.com/wellavelino/province/internal/tofu"
 )
@@ -45,13 +42,10 @@ const (
 type Metadata struct {
 	Name string `json:"name"`
 	Kind string `json:"kind"` // lxc or vm; see KindLXC, KindVM
-	// Backend of the env's host: proxmox (also when empty, as in records
-	// written before backends existed) or incus.
+	// Backend of the env's host (incus).
 	Backend     string `json:"backend,omitempty"`
 	Host        string `json:"host"`
-	Node        string `json:"node"`
-	VMID        int    `json:"vmid,omitempty"`     // Proxmox guests
-	Instance    string `json:"instance,omitempty"` // Incus guests, once created
+	Instance    string `json:"instance,omitempty"` // Incus guest name, once created
 	Status      Status `json:"status"`
 	CPU         int    `json:"cpu"`
 	RAM         int    `json:"ram"`
@@ -65,7 +59,6 @@ type Metadata struct {
 	// TailscaleDeviceID is the env's node in the Tailscale API, looked up
 	// from the operator side after bootstrap; destroy deletes it by ID.
 	TailscaleDeviceID string `json:"tailscale_device_id,omitempty"`
-	Storage           string `json:"storage,omitempty"` // set when a move put the disk elsewhere
 	// ExposePort is published to the internet through Tailscale Funnel
 	// (https://<PublicURL> → localhost:<ExposePort> in the guest).
 	ExposePort int    `json:"expose_port,omitempty"`
@@ -90,10 +83,6 @@ type Metadata struct {
 	// while the env was planned; kept once applied, so turning the host
 	// setting on or off never changes a running VM's QEMU config.
 	FreePageReporting bool `json:"free_page_reporting,omitempty"`
-	// TofuOutOfSync: a move re-homed the guest but the tofu state could not
-	// be pointed at it; TofuFix are the steps that finish it by hand.
-	TofuOutOfSync bool     `json:"tofu_out_of_sync,omitempty"`
-	TofuFix       []string `json:"tofu_fix,omitempty"`
 	// TTL (a Go duration) is how long the env lives once it is ready
 	// (bootstrapped); ExpiresAt is when `env gc --yes` may destroy it.
 	TTL       string    `json:"ttl,omitempty"`
@@ -166,12 +155,8 @@ func (m *Manager) sleep(ctx context.Context, d time.Duration) error {
 type Manager struct {
 	Cfg     *config.Config
 	Secrets secrets.Secrets
-	// Tofu returns tofu set up with the host's API token (create, destroy).
+	// Tofu returns tofu configured for host (create, destroy).
 	Tofu func(config.Host) (tofu.Tofu, error)
-	// Client returns the API client of a host; it fails when the host's
-	// token is not set.
-	Client func(config.Host) (proxmox.Client, error)
-	Host   func(config.Host) hostops.Host
 	// Incus returns the client of an Incus host.
 	Incus   func(config.Host) incus.Client
 	Tailnet Tailnet // nil when TS_API_KEY is not set
@@ -188,10 +173,10 @@ type Manager struct {
 	logMu         sync.Mutex
 }
 
-// backend returns the env's backend, proxmox for old records.
+// backend returns the env's backend (incus when empty).
 func (md *Metadata) backend() string {
 	if md.Backend == "" {
-		return config.BackendProxmox
+		return config.BackendIncus
 	}
 	return md.Backend
 }
@@ -216,43 +201,21 @@ func (md *Metadata) guestNoun() string {
 }
 
 // created reports whether the env's guest was created (tofu apply ran).
-func (md *Metadata) created() bool { return md.VMID != 0 || md.Instance != "" }
+func (md *Metadata) created() bool { return md.Instance != "" }
 
-// refuseOutOfSync refuses op (destroy, tofu apply) on an env whose tofu
-// state still points at the guest it was moved from, with the steps that
-// finish the move; nil when the state is in sync.
-func (md *Metadata) refuseOutOfSync(op string) error {
-	if !md.TofuOutOfSync {
-		return nil
-	}
-	return errs.Refusedf("env %s was moved but its tofu state still points at the old guest, so %s could hit the wrong one; finish the move first:\n  %s",
-		md.Name, op, strings.Join(md.TofuFix, "\n  "))
-}
-
-// GuestRef names a guest without its host, for messages: "instance api"
-// when instance is set, else "vmid 105".
-func GuestRef(vmid int, instance string) string {
-	if instance != "" {
-		return "instance " + instance
-	}
-	return fmt.Sprintf("vmid %d", vmid)
+// GuestRef names a guest without its host, for messages: "instance api".
+func GuestRef(instance string) string {
+	return "instance " + instance
 }
 
 // guestLabel is GuestRef for env md, also before an Incus guest exists.
 func (md *Metadata) guestLabel() string {
-	if md.backend() == config.BackendIncus {
-		return GuestRef(0, md.Name)
-	}
-	return GuestRef(md.VMID, "")
+	return GuestRef(md.Name)
 }
 
-// guestRef names the env's guest for messages: "vmid 105" or
-// "instance api on remote box".
+// guestRef names the env's guest for messages: "instance api on remote box".
 func (md *Metadata) guestRef(h config.Host) string {
-	if md.backend() == config.BackendIncus {
-		return fmt.Sprintf("instance %s on remote %s", md.Name, h.Remote)
-	}
-	return fmt.Sprintf("vmid %d", md.VMID)
+	return fmt.Sprintf("instance %s on remote %s", md.Name, h.Remote)
 }
 
 func (m *Manager) dir(name string) string { return filepath.Join(m.Cfg.StateDir, name) }

@@ -5,12 +5,11 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/wellavelino/province/internal/hostops"
 	"github.com/wellavelino/province/internal/incus"
 )
 
-// guest is an env's container or VM on either backend: what province runs
-// in it after it exists. Its status comes from verify.
+// guest is an env's container or VM: what province runs in it after it exists.
+// Its status comes from verify.
 type guest interface {
 	// Exec runs argv in the guest as root.
 	Exec(ctx context.Context, stdin io.Reader, stdout io.Writer, argv ...string) error
@@ -18,20 +17,7 @@ type guest interface {
 	StartHint() string
 }
 
-// pveGuest is a Proxmox LXC container, reached over SSH (pct).
-type pveGuest struct {
-	host hostops.Host
-	name string // host name
-	vmid int
-}
-
-func (g pveGuest) Exec(ctx context.Context, stdin io.Reader, stdout io.Writer, argv ...string) error {
-	return g.host.Exec(ctx, g.vmid, stdin, stdout, argv...)
-}
-
-func (g pveGuest) StartHint() string { return fmt.Sprintf("`pct start %d` on %s", g.vmid, g.name) }
-
-// incusGuest is an Incus container or VM, reached through the incus CLI.
+// incusGuest is an Incus container or VM, reached through the incus client.
 type incusGuest struct {
 	c      incus.Client
 	remote string

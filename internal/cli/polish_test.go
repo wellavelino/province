@@ -11,7 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
-	"github.com/wellavelino/province/internal/proxmox"
+	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/run"
 )
 
@@ -67,7 +67,7 @@ func writeRecord(t *testing.T, w *world, name, md string) {
 func TestShowAlignedWithKind(t *testing.T) {
 	w := newWorld(t)
 	common := `"status":"planned","recipe":"go","isolated":true,"untrusted":true,"tag":"tag:x","expose_port":3000,"ttl":"2h","protected":true,"cpu":2,"ram":2048,"disk":8,"created_at":"2026-11-08T10:15:00Z","updated_at":"2026-11-08T10:15:00Z"`
-	writeRecord(t, w, "old", `{"name":"old","host":"gone","node":"gone","vmid":105,`+common+`}`)
+	writeRecord(t, w, "old", `{"name":"old","host":"gone","backend":"incus","instance":"old",`+common+`}`)
 	writeRecord(t, w, "vm1", `{"name":"vm1","kind":"vm","host":"box","backend":"incus",`+common+`}`)
 	for name, kind := range map[string]string{"old": "lxc", "vm1": "vm"} {
 		o := w.run("env", "show", name)
@@ -120,7 +120,7 @@ func TestUnknownEnvRefused(t *testing.T) {
 // F16: JSON output keeps <, > and & as they are.
 func TestJSONNotHTMLEscaped(t *testing.T) {
 	w := newWorld(t)
-	writeRecord(t, w, "demo", `{"name":"demo","kind":"lxc","host":"pve1","node":"pve1","status":"planned","recipe":"a<b>&c","created_at":"2026-11-08T10:15:00Z","updated_at":"2026-11-08T10:15:00Z"}`)
+	writeRecord(t, w, "demo", `{"name":"demo","kind":"lxc","host":"box1","backend":"incus","status":"planned","recipe":"a<b>&c","created_at":"2026-11-08T10:15:00Z","updated_at":"2026-11-08T10:15:00Z"}`)
 	o := w.run("--json", "env", "show", "demo")
 	if o.code != 0 || !strings.Contains(o.stdout, `"recipe": "a<b>&c"`) || strings.Contains(o.stdout, `\u003c`) {
 		t.Fatalf("show: %+v", o)
@@ -143,7 +143,7 @@ func TestWarningsOnceOnStderr(t *testing.T) {
 			if o := w.runAt(t0, "env", "create", "demo", "--apply", "--ttl", "1h"); o.code != 0 {
 				t.Fatalf("create: %+v", o)
 			}
-			w.hosts["pve1"].State = "running"
+			w.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
 			args := []string{"env", "destroy", "demo", "--yes"}
 			if cmd == "gc" {
 				args = []string{"env", "gc", "--yes"}
@@ -225,12 +225,11 @@ func TestProvisionFailureJSON(t *testing.T) {
 	if o := w.run("env", "create", "demo", "--apply"); o.code != 0 {
 		t.Fatalf("create: %+v", o)
 	}
-	w.hosts["pve1"].State = "running"
-	w.api["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: "lxc"}}
+	w.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
 	stderr := "province-recipe: run[1]: echo x > /etc/f && false\nprovince-recipe: failed at run[1] (exit 1)\n"
-	w.hosts["pve1"].Fail = func(c string) error {
+	w.incus["box1"].Fail = func(c string) error {
 		if strings.HasSuffix(c, "bash -s") {
-			return fmt.Errorf("pct exec 105 on pve1: %w", run.MarkGuest(&run.ExitError{Cmd: "pct exec 105 -- bash -s", Code: 1, Stderr: stderr}))
+			return fmt.Errorf("incus exec box1:demo: %w", run.MarkGuest(&run.ExitError{Cmd: "incus exec box1:demo -- bash -s", Code: 1, Stderr: stderr}))
 		}
 		return nil
 	}
@@ -240,35 +239,5 @@ func TestProvisionFailureJSON(t *testing.T) {
 	if o.code != 1 || doc.Code != "failed" || !strings.HasPrefix(doc.Error, "recipe rp failed at run[1] (exit 1); fix it, then run `province env provision demo --recipe rp`: ") ||
 		!strings.Contains(doc.GuestOutput, "echo x > /etc/f && false") || strings.Contains(doc.Error, "echo") {
 		t.Fatalf("provision: %d %+v", o.code, doc)
-	}
-}
-
-// F11 for guest move: a preflight warning and a dump left behind are each
-// printed once, on stderr; --json keeps both in warnings.
-func TestGuestMoveWarningsOnce(t *testing.T) {
-	for _, json := range []bool{false, true} {
-		w := newWorld(t)
-		w.api["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: "lxc"}}
-		w.api["pve1"].Configs[105] = map[string]string{"rootfs": "local-lvm:vm-105-disk-0,size=8G", "net0": "name=eth0,bridge=vmbr0", "lxc.cgroup2.devices.allow": "c 10:200 rwm"}
-		w.hosts["pve1"].State = "running"
-		w.hosts["pve2"].Fail = func(c string) error {
-			if strings.Contains(c, " Remove ") {
-				return fmt.Errorf("rm: permission denied")
-			}
-			return nil
-		}
-		args := []string{"guest", "move", "105", "--from", "pve1", "--to", "pve2", "--yes"}
-		if json {
-			args = append(args, "--json")
-		}
-		o := w.run(args...)
-		if o.code != 0 {
-			t.Fatalf("json=%v: %+v", json, o)
-		}
-		for _, warn := range []string{"lxc.cgroup2.devices.allow: c 10:200 rwm is tied to pve1", "not removed: rm: permission denied"} {
-			if strings.Count(o.stderr, warn) != 1 || strings.Count(o.stdout, warn) != map[bool]int{false: 0, true: 1}[json] {
-				t.Errorf("json=%v: %q: stdout %q stderr %q", json, warn, o.stdout, o.stderr)
-			}
-		}
 	}
 }

@@ -97,25 +97,6 @@ func (m *Manager) List(ctx context.Context) ([]View, error) {
 	return views, nil
 }
 
-// recordedVMIDs returns every VMID an env in state_dir records.
-func (m *Manager) recordedVMIDs() (map[int]bool, error) {
-	entries, err := m.allMetadataEntries()
-	if err != nil {
-		return nil, err
-	}
-	ids := map[int]bool{}
-	for _, e := range entries {
-		if e.err != nil {
-			m.logf("warning: skipping corrupt env %s: %v", e.dir, e.err)
-			continue
-		}
-		if e.md.VMID != 0 {
-			ids[e.md.VMID] = true
-		}
-	}
-	return ids, nil
-}
-
 // metadataEntry is one state directory with a province.json: either its parsed
 // record or the error reading it.
 type metadataEntry struct {

@@ -11,7 +11,6 @@ import (
 var (
 	nameRE   = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	userRE   = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
-	envRE    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	localeRE = regexp.MustCompile(`^[a-z]{2,3}(_[A-Z]{2})?\.UTF-8$`)
 	// Debian package names, optionally pinned: name or name=version.
 	packageRE = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]+(=[A-Za-z0-9.+:~-]+)?$`)
@@ -48,9 +47,6 @@ func (c *Config) Validate() error {
 			add("user %q must be a plain Linux user name (not root)", c.User)
 		}
 	}
-	if c.VMIDStart < 100 || c.VMIDStart > 999999000 {
-		add("vmid_start must be between 100 and 999999000, got %d", c.VMIDStart)
-	}
 	for _, l := range c.GuestLocales {
 		if !localeRE.MatchString(l) {
 			add("guest_locales: %q is not a UTF-8 locale like en_US.UTF-8", l)
@@ -66,9 +62,6 @@ func (c *Config) Validate() error {
 		add("tailscale.tun must be %s or %s, got %q", TunUserspace, TunDevice, c.Tailscale.Tun)
 	}
 	c.validateUntrusted(add)
-	if len(c.ProxmoxHosts()) > 0 && (c.Defaults.Storage == "" || c.Defaults.Bridge == "" || c.Defaults.Template == "") {
-		add("defaults.storage, defaults.bridge and defaults.template are required for Proxmox hosts")
-	}
 	if c.Defaults.CPU < 1 || c.Defaults.RAM < 64 || c.Defaults.Disk < 1 {
 		add("defaults.cpu, defaults.ram and defaults.disk must be positive")
 	}
@@ -85,12 +78,12 @@ func (c *Config) Validate() error {
 		}
 		seen[h.Name] = true
 		switch h.Backend {
-		case BackendProxmox:
-			validateProxmoxHost(h, where, add)
 		case BackendIncus:
 			validateIncusHost(h, where, add)
+		case "proxmox":
+			add("%s: proxmox support moved to proxmox-transport; province manages Incus hosts only", where)
 		default:
-			add("%s: backend must be %s or %s, got %q", where, BackendProxmox, BackendIncus, h.Backend)
+			add("%s: backend must be %s, got %q", where, BackendIncus, h.Backend)
 		}
 	}
 	if c.Defaults.Host != "" && !seen[c.Defaults.Host] {
@@ -101,36 +94,6 @@ func (c *Config) Validate() error {
 		return errors.New(strings.Join(problems, "; "))
 	}
 	return nil
-}
-
-func validateProxmoxHost(h Host, where string, add func(string, ...any)) {
-	if h.Node == "" || h.SSH == "" {
-		add("%s: node and ssh are required", where)
-	}
-	if u, err := url.Parse(h.Endpoint); err != nil || u.Scheme != "https" || u.Host == "" {
-		add("%s: endpoint must be an https URL, got %q", where, h.Endpoint)
-	}
-	if !envRE.MatchString(h.TokenEnv) {
-		add("%s: token_env %q is not an environment variable name", where, h.TokenEnv)
-	}
-	if !strings.HasPrefix(h.DumpDir, "/") {
-		add("%s: dump_dir must be an absolute path", where)
-	}
-	if h.Remote != "" || h.Project != "" || h.StoragePool != "" || h.Network != "" || h.Image != "" {
-		add("%s: remote, project, storage_pool, network and image are incus settings; this host's backend is proxmox", where)
-	}
-	if h.FreePageReporting {
-		add("%s: free_page_reporting is an incus setting; this host's backend is proxmox", where)
-	}
-	if h.Bake != "" {
-		add("%s: bake is an incus setting; this host's backend is proxmox, where envs come from defaults.template", where)
-	}
-	if h.Isolated {
-		add("%s: isolated is not supported on proxmox hosts yet (only on incus hosts)", where)
-	}
-	if h.Untrusted {
-		add("%s: untrusted is not supported on proxmox hosts yet (only on incus hosts, which can create isolated VMs)", where)
-	}
 }
 
 func validateIncusHost(h Host, where string, add func(string, ...any)) {
@@ -153,9 +116,6 @@ func validateIncusHost(h Host, where string, add func(string, ...any)) {
 	}
 	if strings.ContainsAny(h.Image, " \t\n") {
 		add("%s: image %q must not contain spaces", where, h.Image)
-	}
-	if h.Node != "" || h.Endpoint != "" || h.SSH != "" || h.Insecure || h.Sudo || h.DumpDir != "" || h.TokenEnv != "" {
-		add("%s: node, endpoint, ssh, insecure, sudo, dump_dir and token_env are proxmox settings; this host's backend is incus", where)
 	}
 }
 

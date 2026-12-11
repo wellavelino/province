@@ -70,7 +70,7 @@ func wantsJSON(args []string) bool {
 func (a *app) rootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "province",
-		Short:         "Create, list, destroy and move environments on Proxmox VE or Incus",
+		Short:         "Create, list and destroy throwaway environments on Incus",
 		Version:       version(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -98,7 +98,7 @@ func (a *app) rootCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&a.configPath, "config", "", "site config file (default $PROVINCE_CONFIG, else $XDG_CONFIG_HOME/province/province.yaml or ~/.config/province/province.yaml if it exists)")
 	root.PersistentFlags().BoolVarP(&a.verbose, "verbose", "v", false, "stream tofu's and the guests' output to stderr (default: one line per tofu command, its output only on failure)")
 
-	root.AddCommand(a.envCmd(), a.guestCmd(), a.recipeCmd(), a.imageCmd(), a.initCmd())
+	root.AddCommand(a.envCmd(), a.recipeCmd(), a.imageCmd(), a.initCmd())
 	return root
 }
 
