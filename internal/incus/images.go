@@ -13,10 +13,25 @@ import (
 
 // Image is one image on the host's remote, in its project.
 type Image struct {
-	Fingerprint string
-	Aliases     []string
-	Size        int64 // bytes
-	CreatedAt   time.Time
+	Fingerprint       string
+	Aliases           []string
+	Type              string // "container" or "virtual-machine"
+	Cached            bool
+	UpdateSourceAlias string
+	Size              int64 // bytes
+	CreatedAt         time.Time
+}
+
+// BuilderOpts configures the temporary instance launched to bake an image.
+type BuilderOpts struct {
+	Image   string
+	Name    string
+	VM      bool
+	CPU     int    // default 2
+	RAMMiB  int    // default 2048
+	DiskGiB int    // root disk size in GiB (0 omits the size override)
+	Pool    string // storage pool (required)
+	Network string // eth0 network (optional)
 }
 
 // ImageStore is what an image bake asks of one Incus host, besides Exec
@@ -24,15 +39,15 @@ type Image struct {
 type ImageStore interface {
 	// Images lists the images of the host's project with their aliases.
 	Images(ctx context.Context) ([]Image, error)
-	// LaunchVM starts VM name from image, with a root disk of diskGiB in
-	// pool, a NIC on network when set, and the builder's CPU and memory
-	// limits. Neither comes from the project's default profile.
-	LaunchVM(ctx context.Context, image, name string, diskGiB int, pool, network string) error
+	// LaunchBuilder starts a builder VM or container from o.Image with
+	// explicit CPU, RAM, root disk pool/size and optional network.
+	LaunchBuilder(ctx context.Context, o BuilderOpts) error
 	// Stop stops instance name.
 	Stop(ctx context.Context, name string) error
 	// Publish publishes stopped instance name as an image called alias.
-	// It fails if the alias exists.
-	Publish(ctx context.Context, name, alias string) error
+	// With reuse, an existing alias is atomically moved to the new image;
+	// without reuse, an existing alias is an error.
+	Publish(ctx context.Context, name, alias string, reuse bool) error
 	// DeleteInstance deletes instance name, running or not.
 	DeleteInstance(ctx context.Context, name string) error
 	// DeleteImage deletes the image with fingerprint, aliases included;
@@ -48,10 +63,15 @@ var _ ImageStore = (*CLI)(nil)
 // Images implements ImageStore.
 func (c *CLI) Images(ctx context.Context) ([]Image, error) {
 	var raw []struct {
-		Fingerprint string `json:"fingerprint"`
-		Size        int64  `json:"size"`
-		CreatedAt   string `json:"created_at"`
-		Aliases     []struct {
+		Fingerprint  string `json:"fingerprint"`
+		Type         string `json:"type"`
+		Cached       bool   `json:"cached"`
+		Size         int64  `json:"size"`
+		CreatedAt    string `json:"created_at"`
+		UpdateSource *struct {
+			Alias string `json:"alias"`
+		} `json:"update_source"`
+		Aliases []struct {
 			Name string `json:"name"`
 		} `json:"aliases"`
 	}
@@ -60,7 +80,15 @@ func (c *CLI) Images(ctx context.Context) ([]Image, error) {
 	}
 	out := make([]Image, 0, len(raw))
 	for _, r := range raw {
-		img := Image{Fingerprint: r.Fingerprint, Size: r.Size}
+		img := Image{
+			Fingerprint: r.Fingerprint,
+			Type:        r.Type,
+			Cached:      r.Cached,
+			Size:        r.Size,
+		}
+		if r.UpdateSource != nil {
+			img.UpdateSourceAlias = r.UpdateSource.Alias
+		}
 		img.CreatedAt, _ = time.Parse(time.RFC3339Nano, r.CreatedAt)
 		for _, a := range r.Aliases {
 			img.Aliases = append(img.Aliases, a.Name)
@@ -77,12 +105,29 @@ func (c *CLI) run(ctx context.Context, what string, args ...string) error {
 	return nil
 }
 
-// LaunchVM implements ImageStore.
-func (c *CLI) LaunchVM(ctx context.Context, image, name string, diskGiB int, pool, network string) error {
-	args := []string{"launch", image, c.Remote + ":" + name, "--vm",
-		"-c", "limits.cpu=2", "-c", "limits.memory=2GiB", "--storage", pool, "-d", "root,size=" + strconv.Itoa(diskGiB) + "GiB"}
-	if network != "" {
-		args = append(args, "--network", network)
+// LaunchBuilder implements ImageStore.
+func (c *CLI) LaunchBuilder(ctx context.Context, o BuilderOpts) error {
+	cpu := o.CPU
+	if cpu <= 0 {
+		cpu = 2
+	}
+	ram := o.RAMMiB
+	if ram <= 0 {
+		ram = 2048
+	}
+	args := []string{"launch", o.Image, c.Remote + ":" + o.Name}
+	if o.VM {
+		args = append(args, "--vm")
+	}
+	args = append(args, "-c", "limits.cpu="+strconv.Itoa(cpu), "-c", "limits.memory="+strconv.Itoa(ram)+"MiB")
+	if o.Pool != "" {
+		args = append(args, "--storage", o.Pool)
+	}
+	if o.DiskGiB > 0 {
+		args = append(args, "-d", "root,size="+strconv.Itoa(o.DiskGiB)+"GiB")
+	}
+	if o.Network != "" {
+		args = append(args, "--network", o.Network)
 	}
 	return c.run(ctx, "launch", append(args, "-q")...)
 }
@@ -95,8 +140,13 @@ func (c *CLI) Stop(ctx context.Context, name string) error {
 // Publish implements ImageStore. Uncompressed: every create from the
 // image unpacks it, and that took 4.9 s compressed against 3.2 s not
 // (VM, dir pool); publishing is faster too, and the image barely larger.
-func (c *CLI) Publish(ctx context.Context, name, alias string) error {
-	return c.run(ctx, "publish", "publish", c.Remote+":"+name, c.Remote+":", "--alias", alias, "--compression", "none", "-q")
+func (c *CLI) Publish(ctx context.Context, name, alias string, reuse bool) error {
+	args := []string{"publish", c.Remote + ":" + name, c.Remote + ":", "--alias", alias}
+	if reuse {
+		args = append(args, "--reuse")
+	}
+	args = append(args, "--compression", "none", "-q")
+	return c.run(ctx, "publish", args...)
 }
 
 // DeleteInstance implements ImageStore.
