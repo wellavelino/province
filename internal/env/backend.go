@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wellavelino/province/internal/config"
@@ -325,46 +326,97 @@ func (b incusBackend) check() error {
 
 // plan checks that the remote answers and has the pool and the network,
 // for a VM that the server has QEMU, and, for an isolated host, that it
-// can enforce the env's network ACL.
+// can enforce the env's network ACL. Independent read-only queries run
+// concurrently, and isolated hosts skip the redundant HasNetwork call.
 func (b incusBackend) plan(ctx context.Context, md *Metadata) (planned, error) {
 	c, err := b.client()
 	if err != nil {
 		return planned{}, err
 	}
 	h := b.h
-	ok, err := c.HasStoragePool(ctx, h.StoragePool)
-	if err != nil {
-		return planned{}, errs.Preflightf("incus remote %s (host %s) did not answer: %v; check `incus remote list` and `incus info %s:`", h.Remote, h.Name, err, h.Remote)
+	if h.Isolated {
+		if n := tfgen.IncusACLName(md.Name); len(n) > 63 {
+			return planned{}, errs.Preflightf("host %s is isolated, and env %s's network ACL name %s would be over the 63 characters Incus allows: use an env name of at most 54 characters", h.Name, md.Name, n)
+		}
 	}
-	if !ok {
+
+	var (
+		poolOK    bool
+		poolErr   error
+		netOK     bool
+		netErr    error
+		netInfo   incus.Network
+		srv       incus.Server
+		srvErr    error
+		hostAddrs []string
+		wg        sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		poolOK, poolErr = c.HasStoragePool(ctx, h.StoragePool)
+	}()
+	if h.Isolated {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			netInfo, netErr = c.Network(ctx, h.Network)
+		}()
+		if ha, ok := c.(hostAddresser); ok {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if addrs, err := ha.HostAddresses(ctx); err == nil {
+					hostAddrs = addrs
+				}
+			}()
+		}
+	} else if h.Network != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			netOK, netErr = c.HasNetwork(ctx, h.Network)
+		}()
+	}
+	if md.vm() || h.Isolated {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			srv, srvErr = c.Server(ctx)
+		}()
+	}
+	wg.Wait()
+
+	if poolErr != nil {
+		return planned{}, errs.Preflightf("incus remote %s (host %s) did not answer: %v; check `incus remote list` and `incus info %s:`", h.Remote, h.Name, poolErr, h.Remote)
+	}
+	if !poolOK {
 		return planned{}, errs.Preflightf("storage pool %s not found on incus remote %s (see `incus storage list %s:`)", h.StoragePool, h.Remote, h.Remote)
 	}
-	if h.Network != "" {
-		ok, err := c.HasNetwork(ctx, h.Network)
-		if err != nil {
-			return planned{}, &errs.Error{Kind: errs.Preflight, Err: err}
+	if !h.Isolated && h.Network != "" {
+		if netErr != nil {
+			return planned{}, &errs.Error{Kind: errs.Preflight, Err: netErr}
 		}
-		if !ok {
+		if !netOK {
 			return planned{}, errs.Preflightf("network %s not found on incus remote %s (see `incus network list %s:`)", h.Network, h.Remote, h.Remote)
 		}
 	}
 	if !md.vm() && !h.Isolated {
 		return planned{}, nil
 	}
-	s, err := c.Server(ctx)
-	if err != nil {
-		return planned{}, &errs.Error{Kind: errs.Preflight, Err: err}
+	if srvErr != nil {
+		return planned{}, &errs.Error{Kind: errs.Preflight, Err: srvErr}
 	}
-	if md.vm() && !s.VMs() {
+	if md.vm() && !srv.VMs() {
 		return planned{}, errs.Preflightf("host %s cannot run VMs: incus remote %s reports instance drivers %q, without qemu. "+
 			"Install QEMU on the server (Ubuntu/Debian: sudo apt install qemu-system) and check that it has /dev/kvm, "+
 			"then restart Incus, which looks for QEMU only when it starts (sudo systemctl restart incus); "+
-			"`incus info %s:` then lists qemu under driver", h.Name, h.Remote, s.Driver, h.Remote)
+			"`incus info %s:` then lists qemu under driver", h.Name, h.Remote, srv.Driver, h.Remote)
 	}
 	if !h.Isolated {
 		return planned{}, nil
 	}
-	gws, hostAddrs, err := b.planIsolated(ctx, c, md, s)
+	gws, err := b.checkIsolated(srv, netInfo, netErr)
 	if err != nil {
 		return planned{}, err
 	}
@@ -377,30 +429,24 @@ type hostAddresser interface {
 	HostAddresses(ctx context.Context) ([]string, error)
 }
 
-// planIsolated checks that the server can enforce an ACL on the env's NIC
-// (in the host's project too: Incus before 6.0.6 and 6.22 cannot) and
-// returns the bridge's addresses (for DNS/DHCP) and any host public IPs to
-// exclude from egress.
-func (b incusBackend) planIsolated(ctx context.Context, c incus.Client, md *Metadata, s incus.Server) ([]string, []string, error) {
+// checkIsolated validates server ACL support and extracts gateway addresses
+// from the already-fetched network document.
+func (b incusBackend) checkIsolated(s incus.Server, n incus.Network, netErr error) ([]string, error) {
 	h := b.h
-	if n := tfgen.IncusACLName(md.Name); len(n) > 63 {
-		return nil, nil, errs.Preflightf("host %s is isolated, and env %s's network ACL name %s would be over the 63 characters Incus allows: use an env name of at most 54 characters", h.Name, md.Name, n)
-	}
 	if !slices.Contains(s.Extensions, incus.ExtBridgeACLDevices) {
-		return nil, nil, errs.Preflightf("host %s is isolated, but incus remote %s lacks API extension %s (network ACLs on a bridge NIC): upgrade Incus to 6.0.4 or later", h.Name, h.Remote, incus.ExtBridgeACLDevices)
+		return nil, errs.Preflightf("host %s is isolated, but incus remote %s lacks API extension %s (network ACLs on a bridge NIC): upgrade Incus to 6.0.4 or later", h.Name, h.Remote, incus.ExtBridgeACLDevices)
 	}
 	if s.Firewall != "nftables" {
-		return nil, nil, errs.Preflightf("host %s is isolated, but incus remote %s uses the %q firewall driver; network ACLs on a bridge NIC need nftables (install nftables on the server and restart Incus; `incus info %s:` shows the driver)", h.Name, h.Remote, s.Firewall, h.Remote)
+		return nil, errs.Preflightf("host %s is isolated, but incus remote %s uses the %q firewall driver; network ACLs on a bridge NIC need nftables (install nftables on the server and restart Incus; `incus info %s:` shows the driver)", h.Name, h.Remote, s.Firewall, h.Remote)
 	}
 	if h.Project != "" && h.Project != "default" && !s.NICACLsUseNetworkProject() {
-		return nil, nil, errs.Preflightf("host %s is isolated and uses project %s, but incus remote %s runs Incus %q, which looks a NIC's network ACL up in the instance's project, so the env would fail to start with \"Network ACL not found\" (lxc/incus#2918): upgrade Incus to 6.0.6 or later (6.22 or later outside the 6.0 LTS), or remove project: from host %s so its envs go in the default project", h.Name, h.Project, h.Remote, s.Version, h.Name)
+		return nil, errs.Preflightf("host %s is isolated and uses project %s, but incus remote %s runs Incus %q, which looks a NIC's network ACL up in the instance's project, so the env would fail to start with \"Network ACL not found\" (lxc/incus#2918): upgrade Incus to 6.0.6 or later (6.22 or later outside the 6.0 LTS), or remove project: from host %s so its envs go in the default project", h.Name, h.Project, h.Remote, s.Version, h.Name)
 	}
-	n, err := c.Network(ctx, h.Network)
-	if err != nil {
-		return nil, nil, &errs.Error{Kind: errs.Preflight, Err: err}
+	if netErr != nil {
+		return nil, &errs.Error{Kind: errs.Preflight, Err: netErr}
 	}
 	if n.Type != "bridge" || !n.Managed {
-		return nil, nil, errs.Preflightf("host %s is isolated, but network %s on incus remote %s is a %s network (managed: %v); isolation needs a managed bridge network such as incusbr0", h.Name, h.Network, h.Remote, n.Type, n.Managed)
+		return nil, errs.Preflightf("host %s is isolated, but network %s on incus remote %s is a %s network (managed: %v); isolation needs a managed bridge network such as incusbr0", h.Name, h.Network, h.Remote, n.Type, n.Managed)
 	}
 	var gws []string
 	for _, k := range []string{"ipv4.address", "ipv6.address"} {
@@ -410,20 +456,14 @@ func (b incusBackend) planIsolated(ctx context.Context, c incus.Client, md *Meta
 		}
 		p, err := netip.ParsePrefix(v)
 		if err != nil {
-			return nil, nil, errs.Preflightf("network %s on incus remote %s has %s %q, not an address with a prefix length", h.Network, h.Remote, k, v)
+			return nil, errs.Preflightf("network %s on incus remote %s has %s %q, not an address with a prefix length", h.Network, h.Remote, k, v)
 		}
 		gws = append(gws, p.Addr().String())
 	}
 	if len(gws) == 0 {
-		return nil, nil, errs.Preflightf("host %s is isolated, but network %s on incus remote %s has no ipv4.address or ipv6.address: the env would have no DHCP or DNS server it may reach", h.Name, h.Network, h.Remote)
+		return nil, errs.Preflightf("host %s is isolated, but network %s on incus remote %s has no ipv4.address or ipv6.address: the env would have no DHCP or DNS server it may reach", h.Name, h.Network, h.Remote)
 	}
-	var hostAddrs []string
-	if ha, ok := c.(hostAddresser); ok {
-		if addrs, err := ha.HostAddresses(ctx); err == nil {
-			hostAddrs = addrs
-		}
-	}
-	return gws, hostAddrs, nil
+	return gws, nil
 }
 
 // mainTF carries nesting and /dev/net/tun itself, so prepare has nothing

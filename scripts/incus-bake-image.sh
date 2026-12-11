@@ -152,7 +152,7 @@ install_payload() {
   echo "# province bake: install"
   printf '%s\n' "${boot%"$mainline"}"
   echo "# province bake steps"
-  echo 'P_TUN=userspace'
+  echo 'P_TUN=device'
   printf 'P_LOCALES=%q\n' "$(tr ' ' '\n' <<<"$locales" | sed '/^$/d')"
   # The steps run in a function with stdin closed: a step that read stdin
   # would otherwise eat the rest of this payload.
@@ -236,12 +236,13 @@ Before=ssh.service sshd@.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/ssh-keygen -A
+ExecStart=/usr/bin/ssh-keygen -t ed25519 -f /etc/ssh/ssh_host_ed25519_key -N ""
 
 [Install]
 WantedBy=ssh.service ssh.socket
 UNIT
 systemctl enable province-ssh-hostkeys.service
+systemctl disable --now systemd-networkd-wait-online.service apt-daily.timer apt-daily-upgrade.timer man-db.timer e2scrub_all.timer >/dev/null 2>&1 || true
 : >/etc/machine-id
 rm -f /var/lib/dbus/machine-id
 journalctl --rotate >/dev/null 2>&1 || true

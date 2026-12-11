@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ var fixedNow = time.Date(2026, 11, 8, 10, 15, 0, 0, time.UTC)
 type rig struct {
 	m         *Manager
 	tofu      *tofutest.Fake
+	mu        sync.Mutex
 	tofuHosts []string // host each Tofu() call was made for
 	clients   map[string]*proxmoxtest.Fake
 	hosts     map[string]*hostopstest.Fake
@@ -78,7 +80,9 @@ func newRig(t *testing.T) *rig {
 		Cfg:     cfg,
 		Secrets: secrets.Secrets{AuthKey: authKey, Tailnet: "-"},
 		Tofu: func(h config.Host) (tofu.Tofu, error) {
+			r.mu.Lock()
 			r.tofuHosts = append(r.tofuHosts, h.Name)
+			r.mu.Unlock()
 			return r.tofu, nil
 		},
 		Client: func(h config.Host) (proxmox.Client, error) { return r.clients[h.Name], nil },
