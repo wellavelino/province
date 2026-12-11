@@ -52,7 +52,6 @@ set -euo pipefail
 base_cfg="" web_cfg="" checkout="" runs=5 out="" ttl=1h
 bake=0 remote="" recipe="" hook="" input="" disk=8 project=""
 base_alias=province/measure-base web_alias=province/measure-web
-here=$(cd "$(dirname "$0")" && pwd)
 province=${PROVINCE:-province}
 ssh_opts=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new)
 
@@ -131,10 +130,10 @@ trap 'exit 130' INT TERM
 
 if [ "$bake" = 1 ]; then
   echo "measure-bake: baking $remote:$base_alias" >&2
-  bash "$here/incus-bake-image.sh" --remote "$remote" ${p[@]+"${p[@]}"} --alias "$base_alias" --packages "rsync git"
+  "$province" --config "$base_cfg" image bake --alias "$base_alias" --force
   echo "measure-bake: baking $remote:$web_alias" >&2
-  bash "$here/incus-bake-image.sh" --remote "$remote" ${p[@]+"${p[@]}"} --alias "$web_alias" --recipe "$recipe" \
-    --config "$web_cfg" --disk "$disk" --script "$hook" --input "$input"
+  "$province" --config "$web_cfg" image bake --alias "$web_alias" --recipe "$recipe" \
+    --disk "$disk" --script "$hook" --input "$input" --force
 fi
 
 # measure runs one env: create, copy, install, destroy, and one TSV line.

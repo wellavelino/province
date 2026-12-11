@@ -3,6 +3,8 @@ package bake
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -46,13 +48,16 @@ func TestHashStableAndChangeDetection(t *testing.T) {
 		t.Error("tool order, dotfiles or run commands changed the hash")
 	}
 	changes := map[string]func(*Spec){
-		"package added":  func(s *Spec) { s.Content.Packages = append(s.Content.Packages, "rsync") },
-		"package pinned": func(s *Spec) { s.Content.Packages = []string{"git=1:2.47-1", "jq"} },
-		"tool version":   func(s *Spec) { s.Content.Tools = map[string]string{"node": "22.13.0", "pnpm": "9.15.0"} },
-		"base":           func(s *Spec) { s.Base = "images:debian/12" },
-		"user":           func(s *Spec) { s.User = "ops" },
-		"locales":        func(s *Spec) { s.Locales = []string{"en_US.UTF-8", "pt_BR.UTF-8"} },
-		"docker":         func(s *Spec) { s.Docker = true },
+		"package added":    func(s *Spec) { s.Content.Packages = append(s.Content.Packages, "rsync") },
+		"package pinned":   func(s *Spec) { s.Content.Packages = []string{"git=1:2.47-1", "jq"} },
+		"tool version":     func(s *Spec) { s.Content.Tools = map[string]string{"node": "22.13.0", "pnpm": "9.15.0"} },
+		"base":             func(s *Spec) { s.Base = "images:debian/12" },
+		"base fingerprint": func(s *Spec) { s.BaseFingerprint = "abc123" },
+		"kind lxc":         func(s *Spec) { s.Kind = "lxc" },
+		"disk":             func(s *Spec) { s.DiskGiB = 10 },
+		"user":             func(s *Spec) { s.User = "ops" },
+		"locales":          func(s *Spec) { s.Locales = []string{"en_US.UTF-8", "pt_BR.UTF-8"} },
+		"docker":           func(s *Spec) { s.Docker = true },
 	}
 	for name, change := range changes {
 		s := spec()
@@ -376,5 +381,99 @@ func TestBootCPUsPhase(t *testing.T) {
 	// the boot was as slow as with every vCPU online.
 	if strings.Contains(s, "multi-user.target") {
 		t.Errorf("boot-cpus is wanted by multi-user.target:\n%s", s)
+	}
+}
+
+func TestContainerBakeSkipsBootCPUsAndLaunchesContainer(t *testing.T) {
+	f := &incustest.Fake{Name: "box"}
+	s := spec()
+	s.Kind = "lxc"
+	s.Remote = "box"
+	s.DiskGiB = 8
+	ph, err := s.Phases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range ph {
+		names = append(names, p.Name)
+	}
+	if !slices.Equal(names, []string{"install", "recipe", "seal"}) {
+		t.Fatalf("lxc phases = %q, want install recipe seal", names)
+	}
+	if !strings.Contains(string(ph[0].Script), "P_TUN=userspace\n") {
+		t.Fatalf("lxc install does not default P_TUN=userspace")
+	}
+	if err := builder(f).Build(context.Background(), s, "province/auto/web-0123456789ab"); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.Calls()
+	if calls[0] != "box LaunchContainer images:debian/13 province-bake-test 8 fast lan" {
+		t.Fatalf("launch = %q", calls[0])
+	}
+}
+
+func TestBuildWithScriptAndInputs(t *testing.T) {
+	tmp := t.TempDir()
+	hook := filepath.Join(tmp, "warm.sh")
+	lock := filepath.Join(tmp, "go.sum")
+	if err := os.WriteFile(hook, []byte("echo warming\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, []byte("mod v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f := &incustest.Fake{Name: "box"}
+	s := Spec{Base: "images:debian/13", Remote: "box", User: "dev", Locales: []string{"en_US.UTF-8"}, ScriptPath: hook, Inputs: []string{lock}}
+	if err := builder(f).Build(context.Background(), s, "province/custom"); err != nil {
+		t.Fatal(err)
+	}
+	// No recipe phase when Recipe and packages/tools are empty; install, copy hook + input, script, boot-cpus, seal.
+	stdins := f.ExecStdins()
+	if len(stdins) != 6 || !strings.HasPrefix(stdins[0], "# province bake: install") ||
+		stdins[1] != "echo warming\n" || stdins[2] != "mod v1\n" ||
+		!strings.HasPrefix(stdins[3], "# province bake: script") ||
+		!strings.HasPrefix(stdins[4], "# province bake: boot-cpus") ||
+		!strings.HasPrefix(stdins[5], "# province bake: seal") {
+		t.Fatalf("stdins (%d) = %q", len(stdins), stdins)
+	}
+
+	// Refusals before launching anything.
+	f2 := &incustest.Fake{Name: "box"}
+	bad := Spec{Base: "images:debian/13", Remote: "box", Inputs: []string{lock}}
+	if err := builder(f2).Build(context.Background(), bad, "province/custom"); err == nil || len(f2.Calls()) != 0 {
+		t.Fatalf("input without script: err=%v calls=%v", err, f2.Calls())
+	}
+	dup := Spec{Base: "images:debian/13", Remote: "box", ScriptPath: hook, Inputs: []string{lock, lock}}
+	if err := builder(f2).Build(context.Background(), dup, "province/custom"); err == nil || len(f2.Calls()) != 0 {
+		t.Fatalf("dup input: err=%v calls=%v", err, f2.Calls())
+	}
+}
+
+func TestResolveBaseFingerprint(t *testing.T) {
+	t1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	imgs := []incus.Image{
+		{Fingerprint: "local-vm", Type: incus.TypeVM, Aliases: []string{"province/debian-13"}},
+		{Fingerprint: "local-ct", Type: incus.TypeContainer, Aliases: []string{"province/debian-13"}},
+		{Fingerprint: "cached-old", Type: incus.TypeVM, Cached: true, UpdateSourceAlias: "debian/13", CreatedAt: t1},
+		{Fingerprint: "cached-new", Type: incus.TypeVM, Cached: true, UpdateSourceAlias: "debian/13", CreatedAt: t2},
+		{Fingerprint: "cached-ct", Type: incus.TypeContainer, Cached: true, UpdateSourceAlias: "debian/13", CreatedAt: t2},
+	}
+	if got := ResolveBaseFingerprint(imgs, "province/debian-13", true); got != "local-vm" {
+		t.Errorf("local vm = %q", got)
+	}
+	if got := ResolveBaseFingerprint(imgs, "province/debian-13", false); got != "local-ct" {
+		t.Errorf("local ct = %q", got)
+	}
+	if got := ResolveBaseFingerprint(imgs, "images:debian/13", true); got != "cached-new" {
+		t.Errorf("cached vm = %q", got)
+	}
+	if got := ResolveBaseFingerprint(imgs, "images:debian/13", false); got != "cached-ct" {
+		t.Errorf("cached ct = %q", got)
+	}
+	if got := ResolveBaseFingerprint(imgs, "images:ubuntu/24.04", true); got != "" {
+		t.Errorf("missing = %q", got)
 	}
 }

@@ -20,7 +20,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,18 +51,51 @@ const (
 	// hashed themselves. 2: published uncompressed. 3: boots on one
 	// vCPU and env create checks every vCPU is online. 4: kernel tun on
 	// VMs, ed25519-only host keygen, GRUB timeout 0, boot timers disabled.
-	version = "province-auto-bake/4"
+	// 5: container auto-bake, configurable disk size, base image fingerprint.
+	version = "province-auto-bake/5"
 )
 
-// Spec is what goes into one auto-baked image.
+// Spec is what goes into one baked image.
 type Spec struct {
-	Base    string        // the host's image:, as configured
-	Remote  string        // the host's remote, for a Base without one
-	Recipe  string        // the recipe's name (in the alias, not the hash)
-	User    string        // the site's user, who owns the tools
-	Content config.Recipe // the recipe, includes merged
-	Locales []string      // guest_locales
-	Docker  bool          // Docker installed, disabled
+	Base            string        // the host's image:, as configured
+	BaseFingerprint string        // resolved fingerprint of Base when known (for freshness)
+	Remote          string        // the host's remote, for a Base without one
+	Kind            string        // "" or "vm" (default) | "lxc"
+	Recipe          string        // the recipe's name (in the alias, not the hash)
+	User            string        // the site's user, who owns the tools
+	Content         config.Recipe // the recipe, includes merged
+	Locales         []string      // guest_locales
+	Docker          bool          // Docker installed, disabled
+	DiskGiB         int           // builder root disk size in GiB (0 -> DiskGiB)
+	Tun             string        // container tailscale tun mode (VMs always use device)
+	ScriptPath      string        // optional host hook script path (for manual bake)
+	Inputs          []string      // optional host input files pushed to /run/province-bake
+}
+
+// IsVM reports whether s builds a VM image (true) or container image (false).
+func (s Spec) IsVM() bool { return s.Kind != "lxc" }
+
+// EffectiveDiskGiB returns the root disk size in GiB used for the builder.
+func (s Spec) EffectiveDiskGiB() int {
+	if s.DiskGiB > 0 {
+		return s.DiskGiB
+	}
+	return DiskGiB
+}
+
+// EffectiveTun returns the tailscale.tun mode baked into the image.
+func (s Spec) EffectiveTun() string {
+	if s.IsVM() {
+		return config.TunDevice
+	}
+	if s.Tun != "" {
+		return s.Tun
+	}
+	return config.TunUserspace
+}
+
+func (s Spec) hasRecipePhase() bool {
+	return s.Recipe != "" || len(s.Content.Packages) > 0 || len(s.Content.Tools) > 0
 }
 
 // Phase is one `bash -s` the builder runs.
@@ -77,8 +113,9 @@ const mainline = `main "$@" </dev/null`
 var bootCPUs []byte
 
 // Phases renders what the builder runs, in order: install (bootstrap's
-// install functions, no key, no user, no join), recipe (its packages and
-// tools only, for a bare user), boot-cpus and seal.
+// install functions, no key, no user, no join), recipe (when a recipe or
+// packages/tools are set), script (when ScriptPath is set), boot-cpus
+// (VMs only), and seal.
 func (s Spec) Phases() ([]Phase, error) {
 	boot := strings.TrimRight(string(bootstrap.Script()), "\n")
 	if !strings.HasSuffix(boot, "\n"+mainline) {
@@ -88,7 +125,7 @@ func (s Spec) Phases() ([]Phase, error) {
 	in.WriteString("# province bake: install\n")
 	in.WriteString(strings.TrimSuffix(boot, mainline) + "\n")
 	in.WriteString("# province bake steps\n")
-	in.WriteString("P_TUN=device\n")
+	fmt.Fprintf(&in, "P_TUN=%s\n", sshx.Quote(s.EffectiveTun()))
 	fmt.Fprintf(&in, "P_LOCALES=%s\n", sshx.Quote(strings.Join(s.Locales, "\n")))
 	in.WriteString("bake() {\nwait_network\ninstall_base\nsetup_locales\ninstall_tailscale\n")
 	if s.Docker {
@@ -96,17 +133,33 @@ func (s Spec) Phases() ([]Phase, error) {
 	}
 	in.WriteString("}\nbake </dev/null\n")
 
-	vars, err := bootstrap.RecipeAssignments(bootstrap.BakeParams(s.User, s.Content))
-	if err != nil {
-		return nil, err
+	phases := []Phase{{Name: "install", Script: in.Bytes()}}
+	if s.hasRecipePhase() {
+		vars, err := bootstrap.RecipeAssignments(bootstrap.BakeParams(s.User, s.Content))
+		if err != nil {
+			return nil, err
+		}
+		var rc bytes.Buffer
+		rc.WriteString("# province bake: recipe\n")
+		rc.Write(vars)
+		rc.WriteString(`id -u "$P_USER" >/dev/null 2>&1 || /usr/sbin/useradd -m -s /bin/bash "$P_USER" </dev/null || exit 1` + "\n")
+		rc.Write(bootstrap.RecipeScript())
+		phases = append(phases, Phase{Name: "recipe", Script: rc.Bytes()})
 	}
-	var rc bytes.Buffer
-	rc.WriteString("# province bake: recipe\n")
-	rc.Write(vars)
-	rc.WriteString(`id -u "$P_USER" >/dev/null 2>&1 || /usr/sbin/useradd -m -s /bin/bash "$P_USER" </dev/null || exit 1` + "\n")
-	rc.Write(bootstrap.RecipeScript())
-
-	return []Phase{{"install", in.Bytes()}, {"recipe", rc.Bytes()}, {"boot-cpus", bytes.Clone(bootCPUs)}, {"seal", []byte(sealPayload)}}, nil
+	if s.ScriptPath != "" {
+		var sc bytes.Buffer
+		sc.WriteString("# province bake: script\nset -euo pipefail\ncd " + hookdir + "\n")
+		if s.User != "" {
+			fmt.Fprintf(&sc, "export P_USER=%s\n", sshx.Quote(s.User))
+		}
+		sc.WriteString("bash " + hookdir + "/script </dev/null\n")
+		phases = append(phases, Phase{Name: "script", Script: sc.Bytes()})
+	}
+	if s.IsVM() {
+		phases = append(phases, Phase{Name: "boot-cpus", Script: bytes.Clone(bootCPUs)})
+	}
+	phases = append(phases, Phase{Name: "seal", Script: []byte(sealPayload)})
+	return phases, nil
 }
 
 // sealPayload is the script's seal phase: clones get their own machine-id,
@@ -155,10 +208,11 @@ df -h / >&2
 seal </dev/null
 `
 
-// Hash is the image's identity: a sha256 over the base image, the disk
-// size and every byte the builder runs, so a change to the recipe's
-// packages or tools, the user, the locales, Docker or the bake's own
-// scripts makes a new image, and nothing else does.
+// Hash is the image's identity: a sha256 over the kind, base image (and
+// its fingerprint when known), the disk size and every byte the builder
+// runs, so a change to the recipe's packages or tools, the base image,
+// the user, the locales, Docker or the bake's own scripts makes a new
+// image, and nothing else does.
 func (s Spec) Hash() (string, error) {
 	ph, err := s.Phases()
 	if err != nil {
@@ -166,14 +220,55 @@ func (s Spec) Hash() (string, error) {
 	}
 	h := sha256.New()
 	field := func(b []byte) { fmt.Fprintf(h, "%d:", len(b)); h.Write(b) }
+	kind := "vm"
+	if !s.IsVM() {
+		kind = "lxc"
+	}
 	field([]byte(version))
+	field([]byte(kind))
 	field([]byte(s.Base))
-	field([]byte(strconv.Itoa(DiskGiB)))
+	field([]byte(s.BaseFingerprint))
+	field([]byte(strconv.Itoa(s.EffectiveDiskGiB())))
 	for _, p := range ph {
 		field([]byte(p.Name))
 		field(p.Script)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ResolveBaseFingerprint returns the fingerprint of base in images when it
+// is known locally: a local alias match (no ":" in base) or Incus's newest
+// cached image matching remote:alias and the target type (VM vs container).
+// Returns "" when the base image is not cached locally yet.
+func ResolveBaseFingerprint(images []incus.Image, base string, vm bool) string {
+	wantType := incus.TypeContainer
+	if vm {
+		wantType = incus.TypeVM
+	}
+	typeMatches := func(t string) bool { return t == "" || t == wantType }
+	if !strings.Contains(base, ":") {
+		for _, img := range images {
+			if typeMatches(img.Type) && slices.Contains(img.Aliases, base) {
+				return img.Fingerprint
+			}
+		}
+		return ""
+	}
+	_, alias, _ := strings.Cut(base, ":")
+	var best *incus.Image
+	for i := range images {
+		img := &images[i]
+		if !img.Cached || img.UpdateSourceAlias != alias || !typeMatches(img.Type) {
+			continue
+		}
+		if best == nil || img.CreatedAt.After(best.CreatedAt) {
+			best = img
+		}
+	}
+	if best != nil {
+		return best.Fingerprint
+	}
+	return ""
 }
 
 // Alias is the image's alias: Prefix, the recipe's name and the start of
@@ -261,18 +356,70 @@ type Builder struct {
 	Now          func() time.Time
 	Sleep        func(ctx context.Context, d time.Duration) error
 	AgentTimeout time.Duration // default DefaultAgentTimeout
-	// Name is the builder VM's name; empty picks province-bake-<random>.
+	// Name is the builder instance's name; empty picks province-bake-<random>.
 	Name string
 	// Pool and Network are the host's storage_pool and network: the
 	// builder's root disk and NIC, as an env's guest gets them. Not in
 	// the image's hash: they do not change what the image holds.
 	Pool, Network string
+	// CPU and RAMMiB size the builder instance (defaults: 2 vCPU, 2048 MiB).
+	CPU, RAMMiB int
+	// Reuse allows Publish to atomically replace an existing alias.
+	Reuse bool
 }
 
-// Build launches a builder VM from s.Base, runs s's phases in it, then
-// publishes it as alias and deletes it. A failed phase publishes nothing.
-// The builder is deleted whatever happens, even after ctx ended.
+type hookFile struct {
+	src  string
+	dest string // filename inside hookdir
+}
+
+func validateHookFiles(scriptPath string, inputs []string) ([]hookFile, error) {
+	if scriptPath == "" {
+		if len(inputs) > 0 {
+			return nil, errors.New("bake: --input requires --script")
+		}
+		return nil, nil
+	}
+	check := func(p, label string) error {
+		fi, err := os.Stat(p)
+		if err != nil {
+			return fmt.Errorf("bake: %s %s: %w", label, p, err)
+		}
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("bake: %s %s is not a regular file", label, p)
+		}
+		return nil
+	}
+	if err := check(scriptPath, "--script"); err != nil {
+		return nil, err
+	}
+	files := []hookFile{{src: scriptPath, dest: "script"}}
+	seen := map[string]bool{"script": true}
+	for _, in := range inputs {
+		if err := check(in, "--input"); err != nil {
+			return nil, err
+		}
+		base := filepath.Base(in)
+		if base == "." || base == ".." || base == "/" {
+			return nil, fmt.Errorf("bake: invalid --input filename %q", in)
+		}
+		if seen[base] {
+			return nil, fmt.Errorf("bake: duplicate hook filename %q (cannot reuse \"script\" or repeat an input basename)", base)
+		}
+		seen[base] = true
+		files = append(files, hookFile{src: in, dest: base})
+	}
+	return files, nil
+}
+
+// Build launches a builder VM or container from s.Base, runs s's phases in
+// it, then publishes it as alias and deletes it. A failed phase publishes
+// nothing. The builder is deleted whatever happens, even after ctx ended.
 func (b Builder) Build(ctx context.Context, s Spec, alias string) (err error) {
+	hooks, err := validateHookFiles(s.ScriptPath, s.Inputs)
+	if err != nil {
+		return err
+	}
 	phases, err := s.Phases()
 	if err != nil {
 		return err
@@ -284,7 +431,11 @@ func (b Builder) Build(ctx context.Context, s Spec, alias string) (err error) {
 		name = "province-bake-" + hex.EncodeToString(r)
 	}
 	base := LaunchRef(s.Remote, s.Base)
-	b.Logf("bake: launching builder VM %s from %s", name, base)
+	noun := "VM"
+	if !s.IsVM() {
+		noun = "container"
+	}
+	b.Logf("bake: launching builder %s %s from %s", noun, name, base)
 	launched := false
 	defer func() {
 		// The command's context may be gone; the builder must not stay.
@@ -295,7 +446,17 @@ func (b Builder) Build(ctx context.Context, s Spec, alias string) (err error) {
 			err = errors.Join(err, fmt.Errorf("delete builder %s (delete it with `incus delete --force %s:%s`): %w", name, s.Remote, name, derr))
 		}
 	}()
-	if err := b.C.LaunchVM(ctx, base, name, DiskGiB, b.Pool, b.Network); err != nil {
+	opts := incus.BuilderOpts{
+		Image:   base,
+		Name:    name,
+		VM:      s.IsVM(),
+		CPU:     b.CPU,
+		RAMMiB:  b.RAMMiB,
+		DiskGiB: s.EffectiveDiskGiB(),
+		Pool:    b.Pool,
+		Network: b.Network,
+	}
+	if err := b.C.LaunchBuilder(ctx, opts); err != nil {
 		return fmt.Errorf("bake: launch builder: %w", err)
 	}
 	launched = true
@@ -303,6 +464,11 @@ func (b Builder) Build(ctx context.Context, s Spec, alias string) (err error) {
 		return err
 	}
 	for _, p := range phases {
+		if p.Name == "script" {
+			if err := b.copyHookFiles(ctx, name, hooks); err != nil {
+				return err
+			}
+		}
 		b.Logf("bake: %s", p.Name)
 		if err := b.C.Exec(ctx, name, bytes.NewReader(p.Script), nil, "bash", "-s"); err != nil {
 			return fmt.Errorf("bake: %s phase failed in builder %s: %w", p.Name, name, err)
@@ -312,8 +478,22 @@ func (b Builder) Build(ctx context.Context, s Spec, alias string) (err error) {
 		return fmt.Errorf("bake: stop builder: %w", err)
 	}
 	b.Logf("bake: publishing %s", alias)
-	if err := b.C.Publish(ctx, name, alias); err != nil {
+	if err := b.C.Publish(ctx, name, alias, b.Reuse); err != nil {
 		return fmt.Errorf("bake: publish %s: %w", alias, err)
+	}
+	return nil
+}
+
+func (b Builder) copyHookFiles(ctx context.Context, name string, hooks []hookFile) error {
+	for _, h := range hooks {
+		data, err := os.ReadFile(h.src)
+		if err != nil {
+			return fmt.Errorf("bake: read hook file %s: %w", h.src, err)
+		}
+		cmd := "umask 077 && mkdir -p " + hookdir + " && chmod 700 " + hookdir + " && cat > " + hookdir + "/" + sshx.Quote(h.dest)
+		if err := b.C.Exec(ctx, name, bytes.NewReader(data), nil, "sh", "-c", cmd); err != nil {
+			return fmt.Errorf("bake: copy %s into builder %s: %w", h.dest, name, err)
+		}
 	}
 	return nil
 }

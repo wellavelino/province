@@ -20,22 +20,31 @@ func (f *Fake) Images(context.Context) ([]incus.Image, error) {
 	return slices.Clone(f.ImageList), nil
 }
 
-// LaunchVM implements incus.ImageStore.
-func (f *Fake) LaunchVM(_ context.Context, image, name string, diskGiB int, pool, network string) error {
-	return f.record("LaunchVM", image, name, strconv.Itoa(diskGiB), pool, network)
+// LaunchBuilder implements incus.ImageStore.
+func (f *Fake) LaunchBuilder(_ context.Context, o incus.BuilderOpts) error {
+	op := "LaunchContainer"
+	if o.VM {
+		op = "LaunchVM"
+	}
+	return f.record(op, o.Image, o.Name, strconv.Itoa(o.DiskGiB), o.Pool, o.Network)
 }
 
 // Stop implements incus.ImageStore.
 func (f *Fake) Stop(_ context.Context, name string) error { return f.record("Stop", name) }
 
 // Publish implements incus.ImageStore; a success adds the image to
-// ImageList.
-func (f *Fake) Publish(_ context.Context, name, alias string) error {
+// ImageList (replacing an existing alias when reuse is true).
+func (f *Fake) Publish(_ context.Context, name, alias string, reuse bool) error {
 	if err := f.record("Publish", name, alias); err != nil {
 		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if reuse {
+		for i := range f.ImageList {
+			f.ImageList[i].Aliases = slices.DeleteFunc(f.ImageList[i].Aliases, func(a string) bool { return a == alias })
+		}
+	}
 	f.ImageList = append(f.ImageList, incus.Image{Fingerprint: "fp-" + alias, Aliases: []string{alias}})
 	return nil
 }
