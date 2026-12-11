@@ -99,8 +99,8 @@ func TestGCFailureIsExit1WithOneDocument(t *testing.T) {
 	w := newWorld(t)
 	t0 := time.Date(2026, 11, 8, 10, 15, 0, 0, time.UTC)
 	w.runAt(t0, "env", "create", "demo", "--apply", "--ttl", "1s")
-	w.tofu.Fail = func(c string) error {
-		if strings.HasPrefix(c, "Destroy ") {
+	w.incus["box1"].Fail = func(c string) error {
+		if c == "box1 DeleteInstance demo" {
 			return errors.New("state lock held")
 		}
 		return nil

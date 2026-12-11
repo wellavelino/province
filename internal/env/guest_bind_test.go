@@ -40,7 +40,7 @@ func TestIncusEnvIsBoundByItsMarker(t *testing.T) {
 		t.Fatalf("destroy: err = %v", err)
 	}
 	for _, e := range r.j.Entries()[before:] {
-		if strings.Contains(e, "Exec") || strings.HasPrefix(e, "tofu Destroy") {
+		if strings.Contains(e, "Exec") || strings.Contains(e, "DeleteInstance") {
 			t.Fatalf("acted on another instance: %v", r.j.Entries()[before:])
 		}
 	}
@@ -61,7 +61,7 @@ func TestEnvGuestWithMatchingMarkerIsUsed(t *testing.T) {
 	if _, err := r.m.Destroy(ctx, "demo"); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(r.j.Entries(), func(e string) bool { return strings.HasPrefix(e, "tofu Destroy") }) {
-		t.Fatalf("no tofu destroy: %v", r.j.Entries())
+	if !slices.Contains(r.j.Entries(), "box1 DeleteInstance demo") {
+		t.Fatalf("no DeleteInstance: %v", r.j.Entries())
 	}
 }

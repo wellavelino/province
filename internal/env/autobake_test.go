@@ -3,8 +3,6 @@ package env
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -64,15 +62,6 @@ func callsMatching(calls []string, sub string) int {
 	return n
 }
 
-func mainTF(t *testing.T, r *rig, name string) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(r.dir(name), "main.tf.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
 // The first create of a recipe bakes its image, then creates from it; the
 // next one finds the image and skips the bake.
 func TestAutoBakeFirstCreateBakesThenReuses(t *testing.T) {
@@ -98,12 +87,12 @@ func TestAutoBakeFirstCreateBakesThenReuses(t *testing.T) {
 	calls := r.j.Entries()
 	launch := slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, "box LaunchVM images:debian/13 province-bake-") })
 	publish := slices.Index(calls, "box Publish "+strings.Fields(calls[max(launch, 0)])[3]+" "+alias)
-	apply := slices.Index(calls, "tofu Apply "+r.dir("api"))
-	if launch < 0 || publish < launch || apply < publish {
-		t.Fatalf("want launch < publish < tofu apply:\n%s", strings.Join(calls, "\n"))
+	create := slices.Index(calls, "box CreateInstance api")
+	if launch < 0 || publish < launch || create < publish {
+		t.Fatalf("want launch < publish < CreateInstance:\n%s", strings.Join(calls, "\n"))
 	}
-	if !strings.Contains(mainTF(t, r, "api"), `"image": "`+alias+`"`) {
-		t.Fatalf("main.tf.json does not use %s", alias)
+	if len(box.Created) != 1 || box.Created[0].Image != alias {
+		t.Fatalf("created = %+v, want image %s", box.Created, alias)
 	}
 	if md := r.metadata(t, "api"); md.Image != alias {
 		t.Fatalf("recorded image = %q", md.Image)
@@ -191,7 +180,7 @@ func TestAutoBakeSkips(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
-			withAutoBake(t, r)
+			box := withAutoBake(t, r)
 			if tc.off {
 				for i := range r.m.Cfg.Hosts {
 					r.m.Cfg.Hosts[i].Bake = ""
@@ -204,8 +193,8 @@ func TestAutoBakeSkips(t *testing.T) {
 			if res.Image != nil || callsMatching(r.j.Entries(), "LaunchVM") != 0 || callsMatching(r.j.Entries(), "LaunchContainer") != 0 || callsMatching(r.j.Entries(), "box Images") != 0 {
 				t.Fatalf("image = %+v, calls = %q", res.Image, r.j.Entries())
 			}
-			if !strings.Contains(mainTF(t, r, "api"), `"image": "images:debian/13"`) {
-				t.Fatal("main.tf.json does not use the host's image")
+			if len(box.Created) != 1 || box.Created[0].Image != "images:debian/13" {
+				t.Fatalf("created = %+v, want host image", box.Created)
 			}
 		})
 	}
@@ -371,8 +360,8 @@ func TestAutoBakeAppliedEnvKeepsItsImage(t *testing.T) {
 	if callsMatching(r.j.Entries()[before:], "LaunchVM") != 0 {
 		t.Fatal("re-apply baked")
 	}
-	if !strings.Contains(mainTF(t, r, "api"), `"image": "`+old+`"`) {
-		t.Fatal("re-apply changed the env's image")
+	if md := r.metadata(t, "api"); md.Image != old {
+		t.Fatalf("re-apply changed the env's image: %q, want %q", md.Image, old)
 	}
 }
 

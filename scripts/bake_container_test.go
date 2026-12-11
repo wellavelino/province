@@ -135,7 +135,7 @@ exit 0
 		t.Fatal(err)
 	}
 	cmd := exec.Command(bin, "--config", site, "image", "bake", "--recipe", "web", "--script", hook, "--input", lock)
-	cmd.Env = append(os.Environ(), "C="+name, "PATH="+stubs+":"+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "C="+name, "INCUS_SOCKET="+filepath.Join(stubs, "no-socket"), "PATH="+stubs+":"+os.Getenv("PATH"))
 	bake, err := cmd.CombinedOutput()
 	t.Logf("bake:\n%s", bake)
 	if err != nil {

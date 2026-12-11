@@ -2,15 +2,14 @@ package cli
 
 import (
 	"io"
-	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/env"
 	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/secrets"
-	"github.com/wellavelino/province/internal/tofu"
 )
 
 // site is the loaded config and secrets of one invocation.
@@ -45,23 +44,20 @@ func (a *app) loadSite() (*site, error) {
 	return &site{cfg: cfg, secrets: s}, nil
 }
 
-// pluginCache is the tofu plugin cache under state_dir: a dot name, which
-// no env can have.
-const pluginCache = ".tofu-plugin-cache"
-
-func (a *app) tofu(stateDir string) func(config.Host) (tofu.Tofu, error) {
-	return func(config.Host) (tofu.Tofu, error) {
-		tf, err := a.deps.NewTofu(tofu.Options{Log: a.stderr, Verbose: a.verbose, Now: a.deps.Now,
-			PluginCacheDir: filepath.Join(stateDir, pluginCache)})
-		if err != nil {
-			return nil, &errs.Error{Kind: errs.Preflight, Err: err}
-		}
-		return tf, nil
-	}
-}
-
 func (a *app) incus(log io.Writer) func(config.Host) incus.Client {
-	return func(h config.Host) incus.Client { return a.deps.NewIncus(h, log) }
+	var mu sync.Mutex
+	clients := map[string]incus.Client{}
+	return func(h config.Host) incus.Client {
+		key := h.Name + "\x00" + h.Remote + "\x00" + h.Project
+		mu.Lock()
+		defer mu.Unlock()
+		if c, ok := clients[key]; ok {
+			return c
+		}
+		c := a.deps.NewIncus(h, log)
+		clients[key] = c
+		return c
+	}
 }
 
 // guestLog is where the env manager's guest commands stream:
@@ -86,7 +82,6 @@ func (a *app) managerFor(s *site) *env.Manager {
 	m := &env.Manager{
 		Cfg:     s.cfg,
 		Secrets: s.secrets,
-		Tofu:    a.tofu(s.cfg.StateDir),
 		Incus:   a.incus(a.guestLog()),
 		Now:     a.deps.Now,
 		Log:     a.stderr,

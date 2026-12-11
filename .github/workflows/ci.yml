@@ -72,20 +72,6 @@ jobs:
           PROVINCE_BASE_URL="file://$RUNNER_TEMP/releases" PROVINCE_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
           "$RUNNER_TEMP/bin/province" --version
 
-  tofu-validate:
-    name: tofu validate (generated configs against the real providers)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
-        with:
-          tofu_version: 1.13.9
-          tofu_wrapper: false
-      - run: tofu version
-      - run: bash scripts/tofu-validate.sh
-
   recipe-container:
     name: recipe in a real Debian 13 container
     runs-on: ubuntu-24.04
@@ -109,10 +95,6 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
-        with:
-          tofu_version: 1.13.9
-          tofu_wrapper: false
       # Incus from the Zabbly 6.0 LTS repo: Ubuntu 24.04's own incus (6.0.0)
       # lacks the network_bridge_acl_devices API extension that isolated
       # envs need (6.0.4+ has it). The repo key is pinned by fingerprint,

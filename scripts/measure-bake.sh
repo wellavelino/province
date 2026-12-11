@@ -45,7 +45,7 @@
 #
 # It worked if the --offline install succeeds (the store is complete),
 # the median `recipe` is a few seconds, the median install is well below
-# base's, and `total` and `tofu_apply` are no worse than base by more than
+# base's, and `total` and `provision` are no worse than base by more than
 # a few seconds.
 set -euo pipefail
 
@@ -98,7 +98,7 @@ fi
 out=${out:-./measure-bake-$(date +%Y%m%d-%H%M%S)}
 mkdir -p "$out"
 results="$out/results.tsv"
-printf 'run\timage\tstatus\ttotal_ms\ttofu_apply_ms\tprepare_ms\tbootstrap_ms\trecipe_ms\tinstall_ms\tinstall_exit\n' >"$results"
+printf 'run\timage\tstatus\ttotal_ms\tprovision_ms\tprepare_ms\tbootstrap_ms\trecipe_ms\tinstall_ms\tinstall_exit\n' >"$results"
 
 # live_cfg and live are the config and name of the env being measured;
 # left_cfg and left hold each env whose destroy failed. on_exit destroys
@@ -164,7 +164,7 @@ measure() {
     fi
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$image" "$status" \
-    "$(jq -r '.timings_ms.total // "-"' "$json")" "$(jq -r '.timings_ms.tofu_apply // "-"' "$json")" \
+    "$(jq -r '.timings_ms.total // "-"' "$json")" "$(jq -r '.timings_ms.provision // "-"' "$json")" \
     "$(jq -r '.timings_ms.prepare // "-"' "$json")" "$(jq -r '.timings_ms.bootstrap // "-"' "$json")" \
     "$(jq -r '.timings_ms.recipe // "-"' "$json")" "$(((t1 - t0) / 1000000))" "$rc" >>"$results"
   if [ "$crc" = 2 ]; then
@@ -196,7 +196,7 @@ median() {
 }
 {
   printf 'median (ms)\tbase\tweb\n'
-  for col in 4:total 5:tofu_apply 6:prepare 7:bootstrap 8:recipe 9:install; do
+  for col in 4:total 5:provision 6:prepare 7:bootstrap 8:recipe 9:install; do
     printf '%s\t%s\t%s\n' "${col#*:}" "$(median "${col%%:*}" base)" "$(median "${col%%:*}" web)"
   done
   printf 'runs counted\t%s\t%s\n' "$(counted 4 base | wc -l)" "$(counted 4 web | wc -l)"

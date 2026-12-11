@@ -60,8 +60,8 @@ func (a *app) initCmd() *cobra.Command {
 	var tag string
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Check this machine for Incus, OpenTofu, an SSH key and Tailscale keys, then write a starter site config",
-		Long: "Checks what an env on the local Incus needs: tofu on PATH, the incus daemon (initialised, usable by you), " +
+		Short: "Check this machine for Incus, an SSH key and Tailscale keys, then write a starter site config",
+		Long: "Checks what an env on the local Incus needs: the incus daemon (initialised, usable by you), " +
 			"a storage pool and a managed bridge network, " +
 			"an SSH public key and TS_AUTHKEY (TS_API_KEY recommended). It also advises on Incus's version (isolated hosts need 6.0.4 or later), " +
 			"QEMU for --kind vm, and Tailscale on this machine (ssh dev@<env> needs it). It installs nothing; each failed check names its fix. " +
@@ -139,8 +139,7 @@ func (a *app) initPath() (string, error) {
 
 func (a *app) initChecks(ctx context.Context, tag string) ([]initCheck, initFound) {
 	found := initFound{tag: tag}
-	checks := []initCheck{a.checkTofu(ctx)}
-	checks = append(checks, a.checkIncus(ctx, &found)...)
+	checks := a.checkIncus(ctx, &found)
 	checks = append(checks, a.checkSSHKey(&found))
 	for _, k := range []struct {
 		name     string
@@ -174,32 +173,6 @@ func (a *app) output(ctx context.Context, name string, args ...string) ([]byte, 
 	var out bytes.Buffer
 	err := a.deps.Runner.Run(ctx, run.Cmd{Name: name, Args: args, Stdout: &out})
 	return out.Bytes(), err
-}
-
-func (a *app) checkTofu(ctx context.Context) initCheck {
-	const fix = "install OpenTofu: https://opentofu.org/docs/intro/install/"
-	c := initCheck{Name: "tofu", Required: true}
-	bin, err := a.lookPath("tofu")
-	if err != nil {
-		c.Detail, c.Fix = "not on PATH", fix
-		return c
-	}
-	out, err := a.output(ctx, bin, "version", "-json")
-	var v struct {
-		Version string `json:"terraform_version"`
-	}
-	if err == nil {
-		err = json.Unmarshal(out, &v)
-	}
-	if err == nil && v.Version == "" {
-		err = errors.New("no version in its output")
-	}
-	if err != nil {
-		c.Detail, c.Fix = fmt.Sprintf("%s does not run: %v", bin, err), "reinstall "+fix
-		return c
-	}
-	c.OK, c.Detail = true, fmt.Sprintf("OpenTofu %s (%s)", v.Version, bin)
-	return c
 }
 
 // checkIncus checks the incus client, the local daemon and that it has a
