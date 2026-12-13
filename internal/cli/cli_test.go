@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,8 +17,6 @@ import (
 	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/incus/incustest"
 	"github.com/wellavelino/province/internal/run/runtest"
-	"github.com/wellavelino/province/internal/tofu"
-	"github.com/wellavelino/province/internal/tofu/tofutest"
 )
 
 const (
@@ -32,15 +29,12 @@ type world struct {
 	cfgPath   string
 	stateDir  string
 	env       map[string]string
-	tofu      *tofutest.Fake
-	tofuErr   error
 	incus     map[string]*incustest.Fake
 	runner    *runtest.Fake
 	j         *incustest.Journal
 	tailnet   *fakeTailnet
-	tofuOpts  []tofu.Options // options each NewTofu call got
-	incusLogs []io.Writer    // log each NewIncus call got
-	unset     []string       // variables removed from the environment
+	incusLogs []io.Writer // log each NewIncus call got
+	unset     []string    // variables removed from the environment
 }
 
 // fakeTailnet records each delete; FindDevice answers found.
@@ -86,8 +80,6 @@ hosts:
 		"PROVINCE_CONFIG": w.cfgPath,
 		"TS_AUTHKEY":      authKey,
 	}
-	w.tofu = &tofutest.Fake{PlanText: "Plan: 1 to add", Changes: true, Outputs: map[string]json.RawMessage{"name": json.RawMessage(`"demo"`)}}
-	w.tofu.OnCall = func(c string) { w.j.Add("tofu " + c) }
 	w.incus = map[string]*incustest.Fake{}
 	for _, h := range []string{"box1", "box2"} {
 		w.incus[h] = &incustest.Fake{
@@ -110,10 +102,6 @@ func (w *world) deps() Deps {
 		Unsetenv: func(k string) { w.unset = append(w.unset, k) },
 		Now:      func() time.Time { return time.Date(2026, 11, 8, 10, 15, 0, 0, time.UTC) },
 		Runner:   w.runner,
-		NewTofu: func(o tofu.Options) (tofu.Tofu, error) {
-			w.tofuOpts = append(w.tofuOpts, o)
-			return w.tofu, w.tofuErr
-		},
 		NewIncus: func(h config.Host, log io.Writer) incus.Client {
 			w.incusLogs = append(w.incusLogs, log)
 			return w.incus[h.Name]
@@ -134,7 +122,7 @@ func TestJSONSuccessShapes(t *testing.T) {
 	o := w.run("--json", "env", "create", "demo")
 	var plan map[string]any
 	decodeOne(t, o.stdout, &plan)
-	if o.code != 0 || plan["status"] != "planned" || plan["plan"] != "Plan: 1 to add" || plan["changes"] != true {
+	if o.code != 0 || plan["status"] != "planned" || !strings.Contains(plan["plan"].(string), "Create container demo on box1") || plan["changes"] != true {
 		t.Fatalf("plan: %d %v %s", o.code, plan, o.stderr)
 	}
 
@@ -144,7 +132,7 @@ func TestJSONSuccessShapes(t *testing.T) {
 	if o.code != 0 || created["status"] != "bootstrapped" || created["instance"] != "demo" || created["ssh"] != "ssh dev@demo" || created["tailscale_ip"] != "100.64.0.7" {
 		t.Fatalf("apply: %d %v %s", o.code, created, o.stderr)
 	}
-	for doc, keys := range map[string][]string{"plan": {"tofu_init", "tofu_plan", "total"}, "apply": {"tofu_init", "tofu_apply", "prepare", "bootstrap", "total"}} {
+	for doc, keys := range map[string][]string{"plan": {"total"}, "apply": {"provision", "prepare", "bootstrap", "total"}} {
 		res := plan
 		if doc == "apply" {
 			res = created
@@ -407,26 +395,23 @@ func TestHelpNamesTheDefaultConfigPath(t *testing.T) {
 	}
 }
 
-func TestMissingTofuIsExit2(t *testing.T) {
-	w := newWorld(t)
-	w.tofuErr = errors.New("tofu not found on PATH: install OpenTofu")
-	o := w.run("--json", "env", "create", "demo")
-	var doc errorDoc
-	decodeOne(t, o.stdout, &doc)
-	if o.code != 2 || doc.Code != "preflight" || w.calls() != 0 {
-		t.Fatalf("no tofu: %d %+v", o.code, doc)
-	}
-}
-
 func TestHumanOutput(t *testing.T) {
 	w := newWorld(t)
 	o := w.run("env", "create", "demo")
-	if o.code != 0 || !strings.Contains(o.stdout, "Plan: 1 to add") || !strings.Contains(o.stdout, "--apply") {
+	if o.code != 0 || !strings.Contains(o.stdout, "Create container demo on box1") || !strings.Contains(o.stdout, "--apply") || !strings.Contains(o.stdout, "dry run; nothing written") {
 		t.Fatalf("%+v", o)
+	}
+	// Dry-run does not create an env in state_dir.
+	o = w.run("env", "list")
+	if o.code != 0 || !strings.Contains(o.stdout, "NAME") || strings.Contains(o.stdout, "demo") {
+		t.Fatalf("list after dry-run: %+v", o)
+	}
+	if o := w.run("env", "create", "demo", "--apply"); o.code != 0 {
+		t.Fatalf("apply: %+v", o)
 	}
 	o = w.run("env", "list")
 	if o.code != 0 || !strings.Contains(o.stdout, "NAME") || !strings.Contains(o.stdout, "demo") {
-		t.Fatalf("%+v", o)
+		t.Fatalf("list after apply: %+v", o)
 	}
 }
 

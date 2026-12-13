@@ -23,15 +23,15 @@ type DestroyResult struct {
 	GuestOutput string `json:"guest_output,omitempty"`
 	// Timings is how long each phase that ran took, in milliseconds:
 	// logout (tailscale logout in a running guest), revoke (the tailnet
-	// node's deletion, when one was attempted), stop (Incus: the running
-	// guest's force stop), tofu_init, tofu_destroy; total is the whole
-	// command, preflight included.
+	// node's deletion, when one was attempted), stop (force-stopping a
+	// running guest), delete (deleting the Incus instance and ACL); total
+	// is the whole command, preflight included.
 	Timings map[string]int64 `json:"timings_ms"`
 }
 
-// Destroy removes the environment's tailnet node (best effort), its guest
-// (tofu destroy) and finally its state directory. The caller has the
-// operator's confirmation (the CLI's --yes).
+// Destroy removes the environment's tailnet node (best effort), its Incus
+// guest (and isolated ACL, if any) and finally its state directory. The
+// caller has the operator's confirmation (the CLI's --yes).
 func (m *Manager) Destroy(ctx context.Context, name string) (*DestroyResult, error) {
 	return m.destroy(ctx, name, nil)
 }
@@ -68,16 +68,15 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 	if err != nil {
 		return nil, err
 	}
-	tf, err := m.Tofu(h) // before any change: the host's token must be set
-	if err != nil {
+	b := m.backendFor(h)
+	if err := b.check(); err != nil {
 		return nil, err
 	}
-	b := m.backendFor(h)
 	hasGuest := md.Status != StatusPlanned && md.created()
 	st := LiveMissing
 	if hasGuest {
-		// Before any change: tofu destroy and the logout act on whatever
-		// guest has the env's VMID (or name), so it must be the env's own.
+		// Before any change: logout and deletion act on whatever guest has
+		// the env's instance name, so it must be the env's own.
 		if st, err = verify(ctx, b, md); err != nil {
 			return nil, err
 		}
@@ -128,7 +127,7 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 			if halt != nil && st == "running" {
 				timings["stop"] = stopMs
 				if stopErr != nil {
-					warn("stopping %s at once failed (tofu destroy stops it): %v", name, stopErr)
+					warn("stopping %s at once failed (delete will force-stop it): %v", name, stopErr)
 				}
 			}
 		} else {
@@ -154,10 +153,10 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 			}
 			m.revokeNode(ctx, md, warn, timings)
 			// Logged out and revoked, the guest verified above as the env's
-			// own is stopped at once; tofu destroy then only deletes it.
+			// own is stopped at once before deletion.
 			if halt != nil && st == "running" {
 				if err := m.timed(timings, "stop", func() error { return halt(ctx) }); err != nil {
-					warn("stopping %s at once failed (tofu destroy stops it): %v", name, err)
+					warn("stopping %s at once failed (delete will force-stop it): %v", name, err)
 				}
 			}
 		}
@@ -172,11 +171,10 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 		return err
 	}
 	dir := m.dir(name)
-	if err := m.timed(timings, "tofu_init", func() error { return tf.Init(ctx, dir) }); err != nil {
-		return nil, keep(fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name))
-	}
-	if err := m.timed(timings, "tofu_destroy", func() error { return tf.Destroy(ctx, dir) }); err != nil {
-		return nil, keep(fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name))
+	if hasGuest {
+		if err := m.timed(timings, "delete", func() error { return b.destroy(ctx, md) }); err != nil {
+			return nil, keep(fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name))
+		}
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return nil, errs.GuestGone(keep(fmt.Errorf("guest destroyed but %s could not be removed: %w", dir, err)))
@@ -235,8 +233,8 @@ var errGuestExecTimeout = errors.New("guest exec timed out")
 // ended it. Exec stays synchronous: both clients run their process with
 // exec.CommandContext, which kills it on cancel and bounds the wait for
 // its output (run.Local's WaitDelay), so no local process or goroutine is
-// left running when this returns. What the guest (or, on Proxmox, the
-// host's `pct exec`) still runs ends when tofu destroy stops the guest.
+// left running when this returns. What the guest still runs ends when
+// destroy stops the guest.
 func (m *Manager) boundedExec(ctx context.Context, g guest, argv ...string) (timedOut bool, err error) {
 	execCtx, cancel := context.WithCancelCause(ctx)
 	timer := make(chan struct{})

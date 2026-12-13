@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end test against a real Incus server through its `local` remote,
-# run on the Incus host itself. Needs: go, tofu, incus, jq, curl and
-# python3 on PATH, and an Incus the current user can use; for the isolated
-# env, Incus 6.0.4+ (6.4+ outside the LTS) with the nftables firewall, and
-# for its full lifecycle with --docker, 6.0.6+ (6.19+ outside the LTS).
+# run on the Incus host itself. Needs: go, incus, jq, curl and python3 on
+# PATH, and an Incus the current user can use; for the isolated env, Incus
+# 6.0.4+ (6.4+ outside the LTS) with the nftables firewall, and for its
+# full lifecycle with --docker, 6.0.6+ (6.19+ outside the LTS).
 #
 # Two envs, to keep creates few:
 #   C: a container on an isolated host (network incusbr0), --protect --ttl 1s,
@@ -15,14 +15,14 @@
 #      cannot start it (lxc/incus#2918), so there the preflight must
 #      refuse it; under GitHub Actions the server must have the fix.
 #
-# Without TS_AUTHKEY it does what needs no tailnet: the plans for both
-# (real incus preflight, including the isolated checks, and a real tofu
-# plan), env list/show/gc on the planned envs, the --protect refusal, the
-# --expose --yes refusal and the busy-lock refusals.
+# Without TS_AUTHKEY it does what needs no tailnet: read-only dry-run plans
+# (real Incus API preflight, including the isolated checks, verifying no
+# state dirs are created), untrusted refusals, and the --expose --yes refusal.
 # With TS_AUTHKEY (a tagged Tailscale auth key; TS_TAG names its tag,
 # default tag:dev) it also runs the full lifecycle of both (create,
-# bootstrap, recipe, show, provision, destroy), the isolation probes from
-# inside C (V is the control: same bridge, no ACL), and --ttl with env gc.
+# bootstrap, recipe, show, busy-lock refusals, provision, --protect refusal,
+# destroy), the isolation probes from inside C (V is the control: same bridge,
+# no ACL), and --ttl with env gc.
 # Set TS_API_KEY too so destroy removes the tailnet nodes.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -171,36 +171,31 @@ else
   vkind=vm
 fi
 
-step "plan C: isolated container, --protect --ttl 1s --docker (real incus preflight, real tofu plan)"
+step "plan C: isolated container, --protect --ttl 1s --docker (read-only dry-run, real Incus preflight)"
 envs+=("$c")
 run 0 "$province" env create "$c" --host iso --protect --ttl 1s --docker --json
-check '.status == "planned" and .kind == "lxc" and .backend == "incus"' "C plan"
-check '.timings_ms.tofu_init >= 0 and .timings_ms.tofu_plan >= 0 and (.timings_ms | has("tofu_apply") | not)' "C plan timings"
+check '.status == "planned" and .kind == "lxc" and .backend == "incus" and .protected and .docker and .ttl == "1s"' "C plan"
+check '.timings_ms.total >= 0 and (.timings_ms | has("provision") | not)' "C plan timings"
+[ ! -d "$work/state/$c" ] || fail "dry-run plan created state dir for $c"
 
-step "plan V: --kind vm, --ttl 1s"
+step "plan V: --kind $vkind, --ttl 1s (read-only dry-run)"
 envs+=("$v")
-run 0 "$province" env create "$v" --host local --kind vm --ttl 1s --json
-check '.status == "planned" and .kind == "vm"' "V plan"
-if [ "$vkind" = lxc ]; then
-  # The kind is recorded with the env: drop the VM plan, plan a container.
-  run 0 "$province" env destroy "$v" --yes --json
-  run 0 "$province" env create "$v" --host local --kind lxc --ttl 1s --json
-fi
+run 0 "$province" env create "$v" --host local --kind "$vkind" --ttl 1s --json
+check ".status == \"planned\" and .kind == \"$vkind\"" "V plan"
+[ ! -d "$work/state/$v" ] || fail "dry-run plan created state dir for $v"
 
 step "plan U on the untrusted host: a VM, isolated, ttl capped, its own tag; refusals"
 envs+=("$u")
 run 0 "$province" env create "$u" --host agent --json
-check '.kind == "vm"' "U plan is a VM"
-run 0 "$province" env show "$u" --json
-check '.untrusted and .isolated and .ttl == "24h0m0s" and .tailscale_tag == "tag:e2e-untrusted"' "U show"
+check '.kind == "vm" and .ttl == "24h0m0s" and (.plan | contains("tag:e2e-untrusted"))' "U plan is an untrusted VM"
+[ ! -d "$work/state/$u" ] || fail "dry-run plan created state dir for $u"
 run 2 "$province" env create "$u-lxc" --host agent --kind lxc --json
 check '.code == "refused" and (.error | contains("untrusted host agent"))' "--kind lxc on the untrusted host"
 [ ! -d "$work/state/$u-lxc" ] || fail "a refused create left state for $u-lxc"
-run 2 "$province" env create "$u" --expose 3000 --yes --json
+run 2 "$province" env create "$u" --host agent --expose 3000 --yes --json
 check '.code == "refused" and (.error | contains("untrusted host agent"))' "U --expose"
-run 2 "$province" env create "$u" --ttl 48h --json
+run 2 "$province" env create "$u" --host agent --ttl 48h --json
 check '.code == "refused" and (.error | contains("max_ttl"))' "U --ttl 48h"
-run 0 "$province" env destroy "$u" --yes --json
 
 step "plan P: isolated container in project $proj (no features.networks)"
 # Images come from the default project, so the project holds none and
@@ -216,56 +211,46 @@ fi
 envs+=("$p")
 if [ -n "$pfix" ]; then
   run 0 "$province" env create "$p" --host isoproj --json
-  check '.status == "planned" and .kind == "lxc"' "P plan"
-  run 0 "$province" env show "$p" --json
-  check '.isolated' "P show isolated"
-  run 0 "$province" env destroy "$p" --yes --json
+  check ".status == \"planned\" and .kind == \"lxc\" and (.plan | contains(\"ACL province-$p\"))" "P plan"
+  [ ! -d "$work/state/$p" ] || fail "dry-run plan created state dir for $p"
 else
   run 2 "$province" env create "$p" --host isoproj --json
   check ".code == \"preflight\" and (.error | contains(\"host isoproj\")) and (.error | contains(\"project $proj\")) and (.error | contains(\"6.0.6\"))" "P refused on an Incus without the fix"
   [ ! -d "$work/state/$p" ] || fail "a refused create left state for $p"
 fi
 
-step "list and show the planned envs"
-"$province" env list
+step "dry-run plans leave state_dir empty (env list and env gc see nothing)"
 run 0 "$province" env list --json
-check '.envs | length == 2' "list has both envs"
-check ".envs[] | select(.name == \"$c\") | .isolated and .protected and .ttl == \"1s\" and .live_status == \"not_created\" and (.expired | not)" "C in list"
-check ".envs[] | select(.name == \"$v\") | .kind == \"$vkind\" and .ttl == \"1s\" and (.expires_at == null) and (.expired | not)" "V in list"
-run 0 "$province" env show "$c" --json
-check '.isolated and .protected and .status == "planned"' "C show"
-
-step "env create --expose without --yes: exit 2, nothing recorded"
-run 2 "$province" env create "$c" --expose 3000 --json
-check '.code == "refused" and (.error | contains("--yes"))' "expose without --yes"
-run 0 "$province" env show "$c" --json
-check '.expose_port == null' "no expose_port recorded"
-
-step "a held env lock: protect and destroy refuse (exit 2, busy)"
-flock -o "$work/state/.locks/$c.lock" sleep 60 &
-holder=$!
-sleep 1
-run 2 "$province" env protect "$c" --off --json
-check '.code == "refused" and (.error | contains("is busy"))' "protect on a busy env"
-run 2 "$province" env destroy "$c" --yes --json
-check '.code == "refused" and (.error | contains("is busy"))' "destroy on a busy env"
-kill "$holder"
-wait "$holder" 2>/dev/null || true
-holder=""
-run 0 "$province" env show "$c" --json
-check '.protected' "C still protected after the busy refusals"
-
-step "env gc with nothing expired: exit 0, nothing listed"
+check '.envs == []' "dry-run plans left no envs in state_dir"
 run 0 "$province" env gc --json
-check '.envs == [] and .failed == 0' "gc on planned envs"
+check '.envs == [] and .failed == 0' "gc with no envs"
+
+step "env create --expose without --yes: exit 2, nothing written"
+run 2 "$province" env create "$c" --host iso --expose 3000 --json
+check '.code == "refused" and (.error | contains("--yes"))' "expose without --yes"
+[ ! -d "$work/state/$c" ] || fail "refused expose left state for $c"
 
 if [ -n "${TS_AUTHKEY:-}" ]; then
   step "create C (isolated container): bootstrap, recipe"
-  run 0 "$province" env create "$c" --apply --json
-  check '.timings_ms.tofu_init >= 0 and .timings_ms.tofu_apply >= 0 and .timings_ms.bootstrap >= 0 and .timings_ms.recipe >= 0' "C apply timings"
+  run 0 "$province" env create "$c" --host iso --protect --ttl 1s --docker --apply --json
+  check '.timings_ms.provision >= 0 and .timings_ms.bootstrap >= 0 and .timings_ms.recipe >= 0' "C apply timings"
   step "create V ($vkind): bootstrap, recipe"
-  run 0 "$province" env create "$v" --apply --json
-  check ".kind == \"$vkind\" and .timings_ms.prepare >= 0 and .timings_ms.bootstrap >= 0" "V kind and timings after apply"
+  run 0 "$province" env create "$v" --host local --kind "$vkind" --ttl 1s --apply --json
+  check ".kind == \"$vkind\" and .timings_ms.provision >= 0 and .timings_ms.prepare >= 0 and .timings_ms.bootstrap >= 0" "V kind and timings after apply"
+
+  step "a held env lock on C: protect and destroy refuse (exit 2, busy)"
+  flock -o "$work/state/.locks/$c.lock" sleep 60 &
+  holder=$!
+  sleep 1
+  run 2 "$province" env protect "$c" --off --json
+  check '.code == "refused" and (.error | contains("is busy"))' "protect on a busy env"
+  run 2 "$province" env destroy "$c" --yes --json
+  check '.code == "refused" and (.error | contains("is busy"))' "destroy on a busy env"
+  kill "$holder"
+  wait "$holder" 2>/dev/null || true
+  holder=""
+  run 0 "$province" env show "$c" --json
+  check '.protected' "C still protected after the busy refusals"
 
   for n in "$c" "$v"; do
     step "check the guest $n"
@@ -436,28 +421,24 @@ YAML
   check ".failed == 0 and ([.envs[] | select(.name == \"$v\" and .outcome == \"destroyed\")] | length == 1) and ([.envs[] | select(.name == \"$c\" and .outcome == \"skipped\" and .reason == \"protected\")] | length == 1)" "gc --yes"
   if exists "$v"; then fail "$v still exists after env gc --yes"; fi
   exists "$c" || fail "env gc --yes removed protected $c"
+
+  step "--protect: destroy is refused (exit 2) and changes nothing"
+  run 2 "$province" env destroy "$c" --yes --json
+  check '.code == "refused" and (.error | contains("protected"))' "protected destroy"
+  [ -d "$work/state/$c" ] || fail "refused destroy removed $c's state"
+  exists "$c" || fail "refused destroy removed $c's guest"
+
+  step "env protect --off, then destroy C"
+  run 0 "$province" env protect "$c" --off --json
+  check '.protected == false' "protect --off"
+  run 0 "$province" env destroy "$c" --yes --json
+  check '.destroyed' "C destroy"
+  if exists "$c"; then fail "instance $c still exists after destroy"; fi
+  if incus network acl show "local:province-$c" >/dev/null 2>&1; then fail "ACL province-$c still exists after destroy"; fi
 else
   skip "full lifecycle of C and V, isolation probes, --ttl and env gc --yes: no TS_AUTHKEY"
 fi
 
-step "--protect: destroy is refused (exit 2) and changes nothing"
-run 2 "$province" env destroy "$c" --yes --json
-check '.code == "refused" and (.error | contains("protected"))' "protected destroy"
-[ -d "$work/state/$c" ] || fail "refused destroy removed $c's state"
-if [ -n "${TS_AUTHKEY:-}" ]; then exists "$c" || fail "refused destroy removed $c's guest"; fi
-
-step "env protect --off, then destroy C"
-run 0 "$province" env protect "$c" --off --json
-check '.protected == false' "protect --off"
-run 0 "$province" env destroy "$c" --yes --json
-check '.destroyed' "C destroy"
-if exists "$c"; then fail "instance $c still exists after destroy"; fi
-if incus network acl show "local:province-$c" >/dev/null 2>&1; then fail "ACL province-$c still exists after destroy"; fi
-
-if [ -d "$work/state/$v" ]; then
-  step "destroy V (planned only)"
-  run 0 "$province" env destroy "$v" --yes --json
-fi
 run 0 "$province" env list --json
 check '.envs == []' "no envs left"
 echo "e2e-incus: all steps passed"

@@ -102,8 +102,7 @@ func TestDestroyTimesOutAHangingLogoutAndCarriesOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := r.dir("demo")
-	want := []string{"box1 Instances", "tailnet delete demo", "box1 ForceStop demo", "tofu Init " + dir, "tofu Destroy " + dir}
+	want := []string{"box1 Instances", "tailnet delete demo", "box1 ForceStop demo", "box1 DeleteInstance demo"}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
 	}
@@ -182,8 +181,7 @@ func TestIncusDestroyTimesOutAHangingLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := r.dir("api")
-	want := []string{"box Instances", "box ForceStop api", "tofu Init " + dir, "tofu Destroy " + dir}
+	want := []string{"box Instances", "box ForceStop api", "box DeleteInstance api"}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
 	}
@@ -210,9 +208,8 @@ func TestIncusDestroySkipsLogoutWhenDeviceIDAndAPIKeyKnown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := r.dir("api")
 	got := r.j.Entries()
-	if len(got) != 5 || got[0] != "box Instances" || got[3] != "tofu Init "+dir || got[4] != "tofu Destroy "+dir {
+	if len(got) != 4 || got[0] != "box Instances" || got[3] != "box DeleteInstance api" {
 		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
 	}
 	mid := slices.Clone(got[1:3])
@@ -262,7 +259,7 @@ func TestGCCarriesOnPastAHangingGuest(t *testing.T) {
 	if b.Name != "b" || b.Outcome != GCDestroyed || len(b.Warnings) != 0 {
 		t.Fatalf("b = %+v", b)
 	}
-	for _, c := range []string{"box1 Exec b tailscale logout", "tofu Destroy " + r.dir("a"), "tofu Destroy " + r.dir("b")} {
+	for _, c := range []string{"box1 Exec b tailscale logout", "box1 DeleteInstance a", "box1 DeleteInstance b"} {
 		if !slices.Contains(r.j.Entries(), c) {
 			t.Fatalf("no %q in:\n%s", c, strings.Join(r.j.Entries(), "\n"))
 		}

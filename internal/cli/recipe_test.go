@@ -39,8 +39,8 @@ func TestRecipeBakeVars(t *testing.T) {
 	if o.code != 0 || o.stdout != want {
 		t.Fatalf("code %d\nstdout:\n%s\nwant:\n%s\nstderr: %s", o.code, o.stdout, want, o.stderr)
 	}
-	if w.calls() != 0 || len(w.tofuOpts) != 0 {
-		t.Fatalf("bake-vars touched a host or tofu: %d calls, tofu %v", w.calls(), w.tofuOpts)
+	if w.calls() != 0 {
+		t.Fatalf("bake-vars touched a host: %d calls", w.calls())
 	}
 }
 

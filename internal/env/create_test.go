@@ -46,7 +46,7 @@ func TestCreateApplyWithoutAuthKeyRefused(t *testing.T) {
 	}
 }
 
-func TestCreatePreflightFailuresStopBeforeTofu(t *testing.T) {
+func TestCreatePreflightFailuresStopBeforeProvision(t *testing.T) {
 	cases := map[string]struct {
 		mut  func(r *rig)
 		want string
@@ -70,42 +70,24 @@ func TestCreatePreflightFailuresStopBeforeTofu(t *testing.T) {
 	}
 }
 
-func TestCreatePlanOnly(t *testing.T) {
+func TestCreatePlanOnlyIsReadOnly(t *testing.T) {
 	r := newRig(t)
 	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", CPU: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := r.dir("demo")
-	if want := []string{"box1 HasStoragePool default", "tofu Init " + dir, "tofu Plan " + dir}; !slices.Equal(r.j.Entries(), want) {
+	if want := []string{"box1 HasStoragePool default"}; !slices.Equal(r.j.Entries(), want) {
 		t.Fatalf("calls = %v", r.j.Entries())
 	}
-	if res.Status != StatusPlanned || res.Plan != "Plan: 1 to add" || !res.Changes {
+	if res.Status != StatusPlanned || !res.Changes || !strings.Contains(res.Plan, "4 vCPU") || !strings.Contains(res.Plan, "Create container demo on box1") {
 		t.Fatalf("result = %+v", res)
 	}
-	for _, f := range []string{"main.tf.json", ".gitignore", MetadataFile} {
-		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
-			t.Errorf("%s: %v", f, err)
-		}
+	// Dry-run env create must not touch state_dir or create phantom planned envs (#56).
+	if _, err := os.Stat(r.m.Cfg.StateDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dry-run created state_dir: %v", err)
 	}
-	gi, _ := os.ReadFile(filepath.Join(dir, ".gitignore"))
-	if string(gi) != ".terraform/\n" {
-		t.Errorf(".gitignore = %q", gi)
-	}
-	md := r.metadata(t, "demo")
-	if md.Status != StatusPlanned || md.Host != "box1" || md.CPU != 4 || md.Instance != "" {
-		t.Fatalf("metadata = %+v", md)
-	}
-	// The planned sizes carry over to a later --apply without flags.
-	tf, _ := os.ReadFile(filepath.Join(dir, "main.tf.json"))
-	if !strings.Contains(string(tf), `"limits.cpu": "4"`) {
-		t.Fatal("main.tf.json lacks the requested cpu")
-	}
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo"}); err != nil {
-		t.Fatal(err)
-	}
-	if md := r.metadata(t, "demo"); md.CPU != 4 {
-		t.Fatalf("re-plan lost cpu: %+v", md)
+	if r.mutations() != 0 {
+		t.Fatalf("dry-run performed mutations: %v", r.j.Entries())
 	}
 }
 
@@ -123,7 +105,7 @@ func TestCreateApplyOrderAndStatuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"box1 HasStoragePool default", "tofu Init " + dir, "tofu Apply " + dir, "box1 Exec demo bash -s"}
+	want := []string{"box1 HasStoragePool default", "box1 CreateInstance demo", "box1 Exec demo bash -s"}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -259,15 +241,14 @@ func TestCreateBootstrapFailureKeepsStateAndRerunRecovers(t *testing.T) {
 		t.Fatalf("metadata = %+v", md)
 	}
 
-	// Re-run: apply again (no-op for tofu if nothing changed) and bootstrap again.
+	// Re-run: guest is already running, so CreateInstance is skipped and bootstrap retries.
 	r.incus["box1"].Fail = nil
 	r.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
 	before := len(r.j.Entries())
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
-	dir := r.dir("demo")
-	want := []string{"box1 Instances", "box1 HasStoragePool default", "tofu Init " + dir, "tofu Apply " + dir, "box1 Exec demo sh -c tailscale ip -4 2>/dev/null || true", "box1 Exec demo bash -s"}
+	want := []string{"box1 Instances", "box1 HasStoragePool default", "box1 Exec demo sh -c tailscale ip -4 2>/dev/null || true", "box1 Exec demo bash -s"}
 	if got := r.j.Entries()[before:]; !slices.Equal(got, want) {
 		t.Fatalf("re-run calls = %v", got)
 	}
@@ -304,9 +285,7 @@ func TestCreateExistingBootstrappedRefused(t *testing.T) {
 
 func TestCreateOtherHostForExistingEnvRefused(t *testing.T) {
 	r := newRig(t)
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo"}); err != nil {
-		t.Fatal(err)
-	}
+	seed(t, r, Metadata{Name: "demo", Backend: "incus", Host: "box1", Status: StatusBootstrapFailed, Instance: "demo"})
 	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "box2", Apply: true})
 	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "box1") {
 		t.Fatalf("err = %v", err)
@@ -339,11 +318,11 @@ func TestCreatePayloadOptionsReachBootstrap(t *testing.T) {
 	}
 }
 
-func TestCreateApplyFailureKeepsPlannedStatus(t *testing.T) {
+func TestCreateProvisionFailureLeavesNoStateDir(t *testing.T) {
 	r := newRig(t)
-	r.tofu.Fail = func(call string) error {
-		if strings.HasPrefix(call, "Apply") {
-			return errors.New("tofu apply: 403 Permission check failed")
+	r.incus["box1"].Fail = func(call string) error {
+		if call == "box1 CreateInstance demo" {
+			return errors.New("incus create: 403 Permission check failed")
 		}
 		return nil
 	}
@@ -351,12 +330,12 @@ func TestCreateApplyFailureKeepsPlannedStatus(t *testing.T) {
 	if err == nil || errs.ExitCode(err) != 1 || !strings.Contains(err.Error(), "--apply") {
 		t.Fatalf("err = %v", err)
 	}
-	if md := r.metadata(t, "demo"); md.Status != StatusPlanned {
-		t.Fatalf("metadata = %+v", md)
+	if exists(r, "demo") {
+		t.Fatal("failed provision left a state dir behind")
 	}
 	for _, c := range r.incus["box1"].Calls() {
 		if strings.Contains(c, "Exec") {
-			t.Fatal("bootstrap ran after a failed apply")
+			t.Fatal("bootstrap ran after a failed provision")
 		}
 	}
 }
@@ -365,9 +344,6 @@ func TestCreateUsesTheChosenHost(t *testing.T) {
 	r := newRig(t)
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Host: "box2"}); err != nil {
 		t.Fatal(err)
-	}
-	if !slices.Equal(r.tofuHosts, []string{"box2"}) {
-		t.Fatalf("tofu built for %v", r.tofuHosts)
 	}
 	if len(r.incus["box1"].Calls()) != 0 || len(r.incus["box2"].Calls()) == 0 {
 		t.Fatalf("preflight asked the wrong host: box1 %v, box2 %v", r.incus["box1"].Calls(), r.incus["box2"].Calls())
@@ -422,22 +398,12 @@ func TestCreateReportsPhaseTimings(t *testing.T) {
 	withRecipes(r)
 	now := clock(r)
 	advance := func(d time.Duration) { *now = now.Add(d) }
-	r.tofu.OnCall = func(c string) {
-		r.j.Add("tofu " + c)
-		switch {
-		case strings.HasPrefix(c, "Init"):
-			advance(2 * time.Second)
-		case strings.HasPrefix(c, "Plan"):
-			advance(4 * time.Second)
-		case strings.HasPrefix(c, "Apply"):
-			advance(30 * time.Second)
-		}
-	}
+
 	plan, err := r.m.Create(ctx, CreateOpts{Name: "demo", Recipe: "go", Expose: 3000, Yes: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]int64{"tofu_init": 2000, "tofu_plan": 4000, "total": 6000}; !maps.Equal(plan.Timings, want) {
+	if want := map[string]int64{"total": 0}; !maps.Equal(plan.Timings, want) {
 		t.Fatalf("plan timings = %v, want %v", plan.Timings, want)
 	}
 
@@ -445,6 +411,8 @@ func TestCreateReportsPhaseTimings(t *testing.T) {
 	r.incus["box1"].ExecOuts = map[string]string{statusCmd: statusFunnelOK}
 	r.incus["box1"].Fail = func(call string) error {
 		switch call {
+		case "box1 CreateInstance demo":
+			advance(30 * time.Second)
 		case "box1 Exec demo bash -s":
 			if bashes++; bashes == 1 {
 				advance(90 * time.Second) // bootstrap
@@ -456,21 +424,21 @@ func TestCreateReportsPhaseTimings(t *testing.T) {
 		}
 		return nil
 	}
-	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true, Yes: true})
+	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", Recipe: "go", Expose: 3000, Apply: true, Yes: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int64{"tofu_init": 2000, "tofu_apply": 30000, "prepare": 0, "bootstrap": 90000, "funnel": 3000, "recipe": 7000, "total": 132000}
+	want := map[string]int64{"provision": 30000, "prepare": 0, "bootstrap": 90000, "funnel": 3000, "recipe": 7000, "total": 130000}
 	if !maps.Equal(res.Timings, want) {
 		t.Fatalf("apply timings = %v, want %v", res.Timings, want)
 	}
-	if !strings.Contains(r.log.String(), "province: timings: tofu_init 2s, tofu_apply 30s, prepare 0s, bootstrap 1m30s, funnel 3s, recipe 7s, total 2m12s") {
+	if !strings.Contains(r.log.String(), "province: timings: provision 30s, prepare 0s, bootstrap 1m30s, funnel 3s, recipe 7s, total 2m10s") {
 		t.Fatalf("log = %s", r.log.String())
 	}
 }
 
 // Create works in env o.Name's directory, whatever name the record in it
-// carries: every write and tofu call goes there.
+// carries.
 func TestCreateUsesTheNamedDirectory(t *testing.T) {
 	r := newRig(t)
 	dir := r.dir("demo")
@@ -482,11 +450,6 @@ func TestCreateUsesTheNamedDirectory(t *testing.T) {
 	}
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 		t.Fatal(err)
-	}
-	for _, e := range r.j.Entries() {
-		if strings.HasPrefix(e, "tofu ") && !strings.HasSuffix(e, " "+dir) {
-			t.Errorf("tofu call outside %s: %s", dir, e)
-		}
 	}
 	if _, err := os.Stat(r.dir("other")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("created %s: %v", r.dir("other"), err)

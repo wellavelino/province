@@ -60,7 +60,7 @@ func TestDestroyOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := r.dir("demo")
-	want := []string{"box1 Instances", "box1 Exec demo tailscale logout", "tailnet delete demo", "box1 ForceStop demo", "tofu Init " + dir, "tofu Destroy " + dir}
+	want := []string{"box1 Instances", "box1 Exec demo tailscale logout", "tailnet delete demo", "box1 ForceStop demo", "box1 DeleteInstance demo"}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -102,9 +102,9 @@ func TestDestroyTailscaleStepsAreBestEffort(t *testing.T) {
 func TestDestroyFailureKeepsState(t *testing.T) {
 	r := newRig(t)
 	bootstrapped(t, r)
-	r.tofu.Fail = func(call string) error {
-		if strings.HasPrefix(call, "Destroy") {
-			return errors.New("tofu destroy: 500 unable to delete")
+	r.incus["box1"].Fail = func(call string) error {
+		if call == "box1 DeleteInstance demo" {
+			return errors.New("incus delete: 500 unable to delete")
 		}
 		return nil
 	}
@@ -124,9 +124,11 @@ func TestDestroyPlannedSkipsTailscale(t *testing.T) {
 	if _, err := r.m.Destroy(ctx, "demo"); err != nil {
 		t.Fatal(err)
 	}
-	dir := r.dir("demo")
-	if got := r.j.Entries(); !slices.Equal(got, []string{"tofu Init " + dir, "tofu Destroy " + dir}) {
+	if got := r.j.Entries(); len(got) != 0 {
 		t.Fatalf("calls = %v", got)
+	}
+	if exists(r, "demo") {
+		t.Fatal("state dir not removed")
 	}
 }
 
@@ -147,8 +149,7 @@ func TestDestroyStoppedGuestSkipsLogoutButDeletesNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := r.dir("demo")
-	want := []string{"box1 Instances", "tailnet delete demo", "tofu Init " + dir, "tofu Destroy " + dir}
+	want := []string{"box1 Instances", "tailnet delete demo", "box1 DeleteInstance demo"}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls = %v", got)
 	}
@@ -173,21 +174,14 @@ func TestDestroyReportsPhaseTimings(t *testing.T) {
 	bootstrapped(t, r)
 	now := clock(r)
 	advance := func(d time.Duration) { *now = now.Add(d) }
-	r.tofu.OnCall = func(c string) {
-		r.j.Add("tofu " + c)
-		switch {
-		case strings.HasPrefix(c, "Init"):
-			advance(2 * time.Second)
-		case strings.HasPrefix(c, "Destroy"):
-			advance(5 * time.Second)
-		}
-	}
 	r.incus["box1"].Fail = func(call string) error {
 		switch call {
 		case "box1 Exec demo tailscale logout":
 			advance(time.Second)
 		case "box1 ForceStop demo":
 			advance(200 * time.Millisecond)
+		case "box1 DeleteInstance demo":
+			advance(5 * time.Second)
 		}
 		return nil
 	}
@@ -196,11 +190,11 @@ func TestDestroyReportsPhaseTimings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int64{"logout": 1000, "revoke": 300, "stop": 200, "tofu_init": 2000, "tofu_destroy": 5000, "total": 8500}
+	want := map[string]int64{"logout": 1000, "revoke": 300, "stop": 200, "delete": 5000, "total": 6500}
 	if !maps.Equal(res.Timings, want) {
 		t.Fatalf("timings = %v, want %v", res.Timings, want)
 	}
-	if !strings.Contains(r.log.String(), "province: timings of demo: logout 1s, revoke 300ms, stop 200ms, tofu_init 2s, tofu_destroy 5s, total 8.5s") {
+	if !strings.Contains(r.log.String(), "province: timings of demo: logout 1s, revoke 300ms, stop 200ms, delete 5s, total 6.5s") {
 		t.Fatalf("log = %s", r.log.String())
 	}
 	if b, _ := json.Marshal(res); !strings.Contains(string(b), `"timings_ms":{`) {
@@ -208,15 +202,15 @@ func TestDestroyReportsPhaseTimings(t *testing.T) {
 	}
 }
 
-// A planned env has no guest: only tofu runs, and only it is timed.
-func TestDestroyPlannedTimesOnlyTofu(t *testing.T) {
+// A legacy planned env has no guest: only total is timed.
+func TestDestroyPlannedTimesOnlyTotal(t *testing.T) {
 	r := newRig(t)
 	seed(t, r, Metadata{Name: "demo", Backend: "incus", Host: "box1", Status: StatusPlanned})
 	res, err := r.m.Destroy(ctx, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := slices.Sorted(maps.Keys(res.Timings)); !slices.Equal(got, []string{"tofu_destroy", "tofu_init", "total"}) {
+	if got := slices.Sorted(maps.Keys(res.Timings)); !slices.Equal(got, []string{"total"}) {
 		t.Fatalf("timings = %v", res.Timings)
 	}
 }
@@ -273,28 +267,23 @@ func TestDestroyKeepsLogoutGuestOutput(t *testing.T) {
 	}
 }
 
-// A failed logout followed by a failed tofu step: the error carries the
+// A failed logout followed by a failed delete: the error carries the
 // guest's stderr, since no result is returned to hold it.
 func TestDestroyFailureKeepsLogoutGuestOutput(t *testing.T) {
-	for _, step := range []string{"Init", "Destroy"} {
-		r := newRig(t)
-		bootstrapped(t, r)
-		r.incus["box1"].Fail = func(c string) error {
-			if strings.Contains(c, "tailscale logout") {
-				return fmt.Errorf("incus exec box1:demo: %w", run.MarkGuest(&run.ExitError{Cmd: "incus exec", Code: 1, Stderr: "logout: not logged in\n"}))
-			}
-			return nil
+	r := newRig(t)
+	bootstrapped(t, r)
+	r.incus["box1"].Fail = func(c string) error {
+		switch {
+		case strings.Contains(c, "tailscale logout"):
+			return fmt.Errorf("incus exec box1:demo: %w", run.MarkGuest(&run.ExitError{Cmd: "incus exec", Code: 1, Stderr: "logout: not logged in\n"}))
+		case c == "box1 DeleteInstance demo":
+			return errors.New("incus delete failed")
 		}
-		r.tofu.Fail = func(c string) error {
-			if strings.HasPrefix(c, step+" ") {
-				return errors.New("tofu " + step + " failed")
-			}
-			return nil
-		}
-		_, err := r.m.Destroy(ctx, "demo")
-		if err == nil || errs.GuestOutput(err) != "logout: not logged in" || strings.Contains(err.Error(), "not logged in") {
-			t.Fatalf("%s: err = %v, guest output = %q", step, err, errs.GuestOutput(err))
-		}
+		return nil
+	}
+	_, err := r.m.Destroy(ctx, "demo")
+	if err == nil || errs.GuestOutput(err) != "logout: not logged in" || strings.Contains(err.Error(), "not logged in") {
+		t.Fatalf("err = %v, guest output = %q", err, errs.GuestOutput(err))
 	}
 }
 
@@ -329,9 +318,9 @@ func lockStateDir(t *testing.T, dir string) {
 	t.Cleanup(func() { os.Chmod(sub, 0o700) })
 }
 
-// The guest is gone once tofu destroy succeeded: a state-dir removal
+// The guest is gone once DeleteInstance succeeded: a state-dir removal
 // failure keeps the logout's guest output but is marked guest-gone, so no
-// re-run hint is offered for it. A tofu failure is not marked.
+// re-run hint is offered for it. A delete failure is not marked.
 func TestDestroyRemovalFailureIsGuestGone(t *testing.T) {
 	skipIfDirsWritable(t)
 	for _, removal := range []bool{true, false} {
@@ -341,17 +330,14 @@ func TestDestroyRemovalFailureIsGuestGone(t *testing.T) {
 			if strings.Contains(c, "tailscale logout") {
 				return fmt.Errorf("incus exec box1:demo: %w", run.MarkGuest(&run.ExitError{Cmd: "incus exec", Code: 1, Stderr: "logout: not logged in\n"}))
 			}
+			if c == "box1 DeleteInstance demo" {
+				if removal {
+					lockStateDir(t, r.dir("demo"))
+					return nil
+				}
+				return errors.New("incus delete failed")
+			}
 			return nil
-		}
-		r.tofu.Fail = func(c string) error {
-			if !strings.HasPrefix(c, "Destroy ") {
-				return nil
-			}
-			if removal {
-				lockStateDir(t, strings.TrimPrefix(c, "Destroy "))
-				return nil
-			}
-			return errors.New("tofu destroy failed")
 		}
 		_, err := r.m.Destroy(ctx, "demo")
 		if err == nil || errs.GuestOutput(err) != "logout: not logged in" || errs.IsGuestGone(err) != removal {

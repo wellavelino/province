@@ -60,24 +60,21 @@ type ImageStore interface {
 
 var _ ImageStore = (*CLI)(nil)
 
-// Images implements ImageStore.
-func (c *CLI) Images(ctx context.Context) ([]Image, error) {
-	var raw []struct {
-		Fingerprint  string `json:"fingerprint"`
-		Type         string `json:"type"`
-		Cached       bool   `json:"cached"`
-		Size         int64  `json:"size"`
-		CreatedAt    string `json:"created_at"`
-		UpdateSource *struct {
-			Alias string `json:"alias"`
-		} `json:"update_source"`
-		Aliases []struct {
-			Name string `json:"name"`
-		} `json:"aliases"`
-	}
-	if err := c.query(ctx, "/1.0/images", &raw); err != nil {
-		return nil, err
-	}
+type rawImage struct {
+	Fingerprint  string `json:"fingerprint"`
+	Type         string `json:"type"`
+	Cached       bool   `json:"cached"`
+	Size         int64  `json:"size"`
+	CreatedAt    string `json:"created_at"`
+	UpdateSource *struct {
+		Alias string `json:"alias"`
+	} `json:"update_source"`
+	Aliases []struct {
+		Name string `json:"name"`
+	} `json:"aliases"`
+}
+
+func decodeImages(raw []rawImage) []Image {
 	out := make([]Image, 0, len(raw))
 	for _, r := range raw {
 		img := Image{
@@ -95,7 +92,16 @@ func (c *CLI) Images(ctx context.Context) ([]Image, error) {
 		}
 		out = append(out, img)
 	}
-	return out, nil
+	return out
+}
+
+// Images implements ImageStore.
+func (c *CLI) Images(ctx context.Context) ([]Image, error) {
+	var raw []rawImage
+	if err := c.query(ctx, "/1.0/images", &raw); err != nil {
+		return nil, err
+	}
+	return decodeImages(raw), nil
 }
 
 func (c *CLI) run(ctx context.Context, what string, args ...string) error {

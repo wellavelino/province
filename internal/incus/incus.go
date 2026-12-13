@@ -7,11 +7,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -44,6 +44,14 @@ type Client interface {
 	Ping(ctx context.Context, name string) error
 	// Instances lists the instances of the host's project.
 	Instances(ctx context.Context) ([]Instance, error)
+	// CreateInstance creates and starts an instance described by spec.
+	CreateInstance(ctx context.Context, spec InstanceSpec) error
+	// DeleteInstance deletes instance name, running or not.
+	DeleteInstance(ctx context.Context, name string) error
+	// CreateACL creates or updates a network ACL described by spec.
+	CreateACL(ctx context.Context, spec ACLSpec) error
+	// DeleteACL deletes network ACL name (ignoring not found).
+	DeleteACL(ctx context.Context, name string) error
 	// ForceStop stops instance name at once (incus stop --force).
 	ForceStop(ctx context.Context, name string) error
 	// HasStoragePool reports whether the server has pool.
@@ -251,45 +259,104 @@ func (c *CLI) Server(ctx context.Context) (Server, error) {
 // from /1.0/resources, so isolated env ACLs can block egress to the host's
 // public IP(s) as well as RFC1918/LAN ranges.
 func (c *CLI) HostAddresses(ctx context.Context) ([]string, error) {
-	var raw struct {
-		Network struct {
-			Cards []struct {
-				Ports []struct {
-					Addresses []struct {
-						Address string `json:"address"`
-						Scope   string `json:"scope"`
-					} `json:"addresses"`
-				} `json:"ports"`
-			} `json:"cards"`
-		} `json:"network"`
-	}
+	var raw resourcesDoc
 	if err := c.query(ctx, "/1.0/resources", &raw); err != nil {
 		return nil, err
 	}
-	var out []string
-	for _, card := range raw.Network.Cards {
-		for _, port := range card.Ports {
-			for _, a := range port.Addresses {
-				if a.Scope != "" && a.Scope != "global" {
-					continue
-				}
-				ip, err := netip.ParseAddr(strings.TrimSpace(a.Address))
-				if err != nil {
-					continue
-				}
-				ip = ip.Unmap()
-				if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
-					continue
-				}
-				s := ip.String()
-				if !slices.Contains(out, s) {
-					out = append(out, s)
-				}
-			}
+	return extractGlobalAddrs(raw), nil
+}
+
+func parseGlobalIP(s string) (string, error) {
+	ip, err := netip.ParseAddr(strings.TrimSpace(s))
+	if err != nil {
+		return "", err
+	}
+	ip = ip.Unmap()
+	if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return "", fmt.Errorf("not global")
+	}
+	return ip.String(), nil
+}
+
+// CreateInstance implements Client via `incus query` / `incus start`.
+func (c *CLI) CreateInstance(ctx context.Context, spec InstanceSpec) error {
+	src := InstanceSource{Type: "image", Alias: spec.Image}
+	if strings.Contains(spec.Image, ":") {
+		rem, alias, _ := strings.Cut(spec.Image, ":")
+		if d, ok := defaultImageRemotes[rem]; ok {
+			src = InstanceSource{Type: "image", Mode: "pull", Server: d.server, Protocol: d.protocol, Alias: alias}
+		} else if rem == c.Remote {
+			src = InstanceSource{Type: "image", Alias: alias}
 		}
 	}
-	slices.Sort(out)
-	return out, nil
+	post, err := BuildInstancePost(spec, src)
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(post)
+	if err != nil {
+		return err
+	}
+	path := "/1.0/instances"
+	if c.Project != "" {
+		path += "?project=" + url.QueryEscape(c.Project)
+	}
+	if err := c.Runner.Run(ctx, run.Cmd{
+		Name:   "incus",
+		Args:   []string{"query", "--wait", "-X", "POST", "-d", string(b), c.Remote + ":" + path},
+		Stderr: c.Log,
+	}); err != nil {
+		return fmt.Errorf("incus create %s on remote %s: %w", spec.Name, c.Remote, err)
+	}
+	return c.run(ctx, "start", "start", c.Remote+":"+spec.Name)
+}
+
+// CreateACL implements Client via `incus query`.
+func (c *CLI) CreateACL(ctx context.Context, spec ACLSpec) error {
+	b, err := json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	path := "/1.0/network-acls"
+	if c.Project != "" {
+		path += "?project=" + url.QueryEscape(c.Project)
+	}
+	if err := c.Runner.Run(ctx, run.Cmd{
+		Name:   "incus",
+		Args:   []string{"query", "-X", "POST", "-d", string(b), c.Remote + ":" + path},
+		Stderr: c.Log,
+	}); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "already exists") {
+			putPath := "/1.0/network-acls/" + url.PathEscape(spec.Name)
+			if c.Project != "" {
+				putPath += "?project=" + url.QueryEscape(c.Project)
+			}
+			return c.Runner.Run(ctx, run.Cmd{
+				Name:   "incus",
+				Args:   []string{"query", "-X", "PUT", "-d", string(b), c.Remote + ":" + putPath},
+				Stderr: c.Log,
+			})
+		}
+		return fmt.Errorf("incus create ACL %s on remote %s: %w", spec.Name, c.Remote, err)
+	}
+	return nil
+}
+
+// DeleteACL implements Client via `incus query`.
+func (c *CLI) DeleteACL(ctx context.Context, name string) error {
+	path := "/1.0/network-acls/" + url.PathEscape(name)
+	if c.Project != "" {
+		path += "?project=" + url.QueryEscape(c.Project)
+	}
+	err := notFound(c.Runner.Run(ctx, run.Cmd{
+		Name:   "incus",
+		Args:   []string{"query", "-X", "DELETE", c.Remote + ":" + path},
+		Stderr: c.Log,
+	}))
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("incus delete ACL %s on remote %s: %w", name, c.Remote, err)
+	}
+	return nil
 }
 
 // Network implements Client.

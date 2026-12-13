@@ -235,7 +235,7 @@ func TestRecordedTagIsFrozenOnceApplied(t *testing.T) {
 	if md := r.metadata(t, "demo"); md.Tag != "tag:old" || !strings.Contains(stdins[len(stdins)-1], "P_TAG=tag:old\n") {
 		t.Fatalf("applied env's tag changed: %q", md.Tag)
 	}
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "plan"}); err != nil {
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "plan", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
 	if md := r.metadata(t, "plan"); md.Tag != "tag:new" {

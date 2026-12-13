@@ -3,12 +3,10 @@ package env
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,8 +15,6 @@ import (
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/incus"
-	"github.com/wellavelino/province/internal/tfgen"
-	"github.com/wellavelino/province/internal/tofu"
 )
 
 // CreateOpts are the env create flags. Zero sizes fall back to the
@@ -68,11 +64,10 @@ type CreateResult struct {
 	// Image is the auto-baked image the env is created from (bake: auto).
 	Image *ImageResult `json:"image,omitempty"`
 	// Timings is how long each phase that ran took, in milliseconds:
-	// tofu_init, tofu_plan (plan only), tofu_apply, prepare (VM agent
-	// wait on Incus; keyctl/tun and reboot on Proxmox), bake (bake: auto:
-	// finding or baking the image), bootstrap, funnel,
-	// recipe; total is the whole command, preflight and record writes
-	// included.
+	// bake (bake: auto: finding or baking the image), provision (creating
+	// the Incus ACL and instance), prepare (VM agent wait), bootstrap,
+	// funnel, recipe; total is the whole command, preflight and record
+	// writes included.
 	Timings map[string]int64 `json:"timings_ms"`
 	// Docker, TTL and Protected are the env's recorded choices; ExpiresAt,
 	// set once --apply has started the ttl's clock, is when `env gc --yes`
@@ -85,8 +80,8 @@ type CreateResult struct {
 
 // createPhases and destroyPhases are the orders timings are logged in.
 var (
-	createPhases  = []string{"bake", "tofu_init", "tofu_plan", "tofu_apply", "prepare", "bootstrap", "funnel", "recipe", "total"}
-	destroyPhases = []string{"logout", "revoke", "stop", "tofu_init", "tofu_destroy", "total"}
+	createPhases  = []string{"bake", "provision", "prepare", "bootstrap", "funnel", "recipe", "total"}
+	destroyPhases = []string{"logout", "revoke", "stop", "delete", "total"}
 )
 
 // timed runs fn and records how long it took as phase in t.
@@ -142,11 +137,13 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 			return nil, errs.Refusedf("env create %s --expose %d publishes port %d to the public internet (Tailscale Funnel): pass --yes", o.Name, o.Expose, o.Expose)
 		}
 	}
-	unlock, err := m.lock(o.Name, true)
-	if err != nil {
-		return nil, err
+	if o.Apply {
+		unlock, err := m.lock(o.Name, true)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
 	}
-	defer unlock()
 	md, host, recipe, err := m.resolve(o)
 	if err != nil {
 		return nil, err
@@ -166,7 +163,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 			return nil, err
 		}
 	}
-	tf, p, keys, err := m.writePlan(ctx, b, md, host, dir)
+	p, keys, liveStatus, err := m.preflight(ctx, b, md)
 	if err != nil {
 		return nil, err
 	}
@@ -182,25 +179,15 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	if res.Image, err = m.imageStatus(ctx, host, md, recipe, autoSpec, autoImgs, o.Apply, timings); err != nil {
 		return nil, err
 	}
-	if err := m.timed(timings, "tofu_init", func() error { return tf.Init(ctx, dir) }); err != nil {
-		return nil, err
-	}
 	if !o.Apply {
-		var text string
-		var changes bool
-		err := m.timed(timings, "tofu_plan", func() (err error) {
-			text, changes, err = tf.Plan(ctx, dir)
-			return err
-		})
-		if err != nil {
-			return nil, err
-		}
-		res.Status, res.Changes, res.Plan = md.Status, changes, text
+		res.Status = md.Status
+		res.Changes = true
+		res.Plan = formatPlan(md, host, recipe, res.Image)
 		res.options(md)
 		return res, nil
 	}
 
-	ip, devCh, err := m.applyAndBootstrap(ctx, tf, b, host, md, keys, o.Name, dir, res)
+	ip, devCh, err := m.applyAndBootstrap(ctx, b, host, md, p, keys, liveStatus, o.Name, dir, res)
 	if err != nil {
 		return nil, err
 	}
@@ -308,49 +295,80 @@ func (m *Manager) resolve(o CreateOpts) (*Metadata, config.Host, *Recipe, error)
 	return md, host, recipe, nil
 }
 
-// writePlan runs the read-only preflight (credentials, keys, the recorded
-// guest, the host's plan), then writes the env's tofu config and record.
-// It returns what the later phases need: tofu for the host, the plan and
-// the public keys.
-func (m *Manager) writePlan(ctx context.Context, b backend, md *Metadata, host config.Host, dir string) (tofu.Tofu, planned, []string, error) {
+// preflight runs read-only checks (client wiring, SSH public keys, existing
+// guest ownership if already created, and host capacity/ACL support).
+// Nothing is written to state_dir.
+func (m *Manager) preflight(ctx context.Context, b backend, md *Metadata) (planned, []string, string, error) {
 	if err := b.check(); err != nil {
-		return nil, planned{}, nil, err
-	}
-	tf, err := m.Tofu(host)
-	if err != nil {
-		return nil, planned{}, nil, err
+		return planned{}, nil, LiveMissing, err
 	}
 	keys, err := m.readKeys()
 	if err != nil {
-		return nil, planned{}, nil, err
+		return planned{}, nil, LiveMissing, err
 	}
+	liveStatus := LiveMissing
 	if md.created() && md.Status != StatusPlanned {
-		// tofu apply and the bootstrap act on the recorded guest.
-		if _, err := verify(ctx, b, md); err != nil {
-			return nil, planned{}, nil, err
+		// Re-run after applied / bootstrap_failed: verify the existing guest is ours.
+		liveStatus, err = verify(ctx, b, md)
+		if err != nil {
+			return planned{}, nil, LiveMissing, err
 		}
 	}
 	p, err := b.plan(ctx, md)
 	if err != nil {
-		return nil, planned{}, nil, err
+		return planned{}, nil, LiveMissing, err
 	}
 	for _, s := range p.Warnings {
 		m.logf("warning: %s", s)
 	}
+	return p, keys, liveStatus, nil
+}
 
-	if err := mkdirAll(dir); err != nil {
-		return nil, planned{}, nil, err
+// formatPlan renders a human-readable summary of what env create --apply
+// would create without mutating state_dir or the Incus host.
+func formatPlan(md *Metadata, host config.Host, recipe *Recipe, img *ImageResult) string {
+	var b strings.Builder
+	image := host.Image
+	if md.Image != "" {
+		image = md.Image
 	}
-	if err := m.writeMainTF(dir, md, host, p, keys); err != nil {
-		return nil, planned{}, nil, err
+	fmt.Fprintf(&b, "Create %s %s on %s (remote %s", md.guestNoun(), md.Name, host.Name, host.Remote)
+	if host.Project != "" && host.Project != "default" {
+		fmt.Fprintf(&b, ", project %s", host.Project)
 	}
-	if err := writeFileAtomic(filepath.Join(dir, ".gitignore"), []byte(".terraform/\n")); err != nil {
-		return nil, planned{}, nil, err
+	b.WriteString(")\n")
+	fmt.Fprintf(&b, "  image:   %s", image)
+	if img != nil {
+		fmt.Fprintf(&b, " (%s)", img.Action)
 	}
-	if err := m.writeMetadata(dir, md); err != nil {
-		return nil, planned{}, nil, err
+	b.WriteByte('\n')
+	fmt.Fprintf(&b, "  size:    %d vCPU, %d MiB RAM, %d GiB disk (pool %s)\n", md.CPU, md.RAM, md.Disk, host.StoragePool)
+	if host.Network != "" {
+		fmt.Fprintf(&b, "  network: %s", host.Network)
+		if md.Isolated {
+			fmt.Fprintf(&b, " (isolated, ACL %s)", incus.ACLName(md.Name))
+		}
+		b.WriteByte('\n')
 	}
-	return tf, p, keys, nil
+	if md.Docker {
+		b.WriteString("  docker:  enabled\n")
+	}
+	if md.ExposePort != 0 {
+		fmt.Fprintf(&b, "  expose:  port %d (Tailscale Funnel)\n", md.ExposePort)
+	}
+	if recipe != nil {
+		fmt.Fprintf(&b, "  recipe:  %s\n", recipe.Name)
+	}
+	if md.TTL != "" {
+		fmt.Fprintf(&b, "  ttl:     %s\n", md.TTL)
+	}
+	if md.Protected {
+		b.WriteString("  protect: true\n")
+	}
+	if md.Untrusted {
+		fmt.Fprintf(&b, "  trust:   untrusted (tag %s)\n", md.Tag)
+	}
+	return b.String()
 }
 
 type deviceLookup struct {
@@ -358,21 +376,19 @@ type deviceLookup struct {
 	warn string
 }
 
-// applyAndBootstrap runs tofu apply, records the guest it made, then
-// bootstraps it and starts the tailnet device lookup concurrently so it
-// overlaps with postBootstrap (recipe/funnel).
-func (m *Manager) applyAndBootstrap(ctx context.Context, tf tofu.Tofu, b backend, host config.Host, md *Metadata, keys []string, name, dir string, res *CreateResult) (string, <-chan deviceLookup, error) {
+// applyAndBootstrap provisions the guest directly on Incus, records its
+// state in province.json, then bootstraps it and starts the tailnet device
+// lookup concurrently so it overlaps with postBootstrap (recipe/funnel).
+func (m *Manager) applyAndBootstrap(ctx context.Context, b backend, host config.Host, md *Metadata, p planned, keys []string, liveStatus, name, dir string, res *CreateResult) (string, <-chan deviceLookup, error) {
 	timings := res.Timings
-	// A planned env's guest comes from this apply (or one that failed
-	// before it was recorded): province never bootstrapped it, so it has
-	// not joined the tailnet.
+	// A fresh env's guest comes from this provision: province never
+	// bootstrapped it, so it has not joined the tailnet.
 	fresh := md.Status == StatusPlanned
-	m.logf("applying %s on %s", name, host.Name)
-	if err := m.timed(timings, "tofu_apply", func() error { return tf.Apply(ctx, dir) }); err != nil {
+	m.logf("provisioning %s on %s", name, host.Name)
+	if err := m.timed(timings, "provision", func() error { return b.provision(ctx, md, p, liveStatus) }); err != nil {
 		return "", nil, fmt.Errorf("%w; fix the cause and re-run `province env create %s --apply`", err, name)
 	}
-	outputs := func() (map[string]json.RawMessage, error) { return tf.Output(ctx, dir) }
-	if err := b.adopt(outputs, md); err != nil {
+	if err := mkdirAll(dir); err != nil {
 		return "", nil, err
 	}
 	md.Status, md.TailscaleIP, md.TailscaleDNS, md.TailscaleDeviceID = StatusApplied, "", "", ""
@@ -553,7 +569,7 @@ func (m *Manager) readKeys() ([]string, error) {
 	return keys, nil
 }
 
-// bootstrap applies what tofu could not set, then runs the bootstrap
+// bootstrap waits for the guest agent if needed, then runs the bootstrap
 // script in the guest. The auth key travels only on the script's stdin,
 // and only to a guest that has not joined the tailnet yet: a re-run on a
 // joined guest (one whose bootstrap failed after `tailscale up`) sends
@@ -680,27 +696,6 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
-}
-
-// writeMainTF renders the env's tofu config for host from what plan
-// decided and, if the directory has none yet, its provider lock file: with
-// it, tofu init takes the provider from the plugin cache without asking
-// the registry, and checks it against the pinned hashes. An existing lock
-// file is tofu's (it may have added another platform's hashes) and stays.
-func (m *Manager) writeMainTF(dir string, md *Metadata, host config.Host, p planned, keys []string) error {
-	b := m.backendFor(host)
-	mainTF, err := b.mainTF(md, keys, p)
-	if err != nil {
-		return err
-	}
-	if err := writeFileAtomic(filepath.Join(dir, "main.tf.json"), mainTF); err != nil {
-		return err
-	}
-	lock := filepath.Join(dir, tfgen.LockFile)
-	if _, err := os.Lstat(lock); !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return writeFileAtomic(lock, b.lockFile())
 }
 
 // untrustedRules enforces an untrusted host's rules on env md, as merged

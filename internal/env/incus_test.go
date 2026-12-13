@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -25,7 +24,6 @@ func withIncus(t *testing.T, r *rig) *incustest.Fake {
 		ExecOut: "apt noise\nPROVINCE_TS_IP=100.64.0.9\n", ExecOuts: map[string]string{"nproc": "2\n"},
 		ServerInfo: incus.Server{Driver: "lxc | qemu"}}
 	r.incus["box"] = f
-	r.tofu.Outputs = map[string]json.RawMessage{"name": json.RawMessage(`"api"`)}
 	return f
 }
 
@@ -36,8 +34,7 @@ func TestIncusCreateApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := r.dir("api")
-	want := []string{"box HasStoragePool default", "tofu Init " + dir, "tofu Apply " + dir, "box Exec api bash -s"}
+	want := []string{"box HasStoragePool default", "box CreateInstance api", "box Exec api bash -s"}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -48,9 +45,8 @@ func TestIncusCreateApply(t *testing.T) {
 	if res.Instance != "api" || res.Backend != "incus" || res.SSH != "ssh dev@api" {
 		t.Fatalf("result = %+v", res)
 	}
-	tf, _ := os.ReadFile(filepath.Join(dir, "main.tf.json"))
-	if !strings.Contains(string(tf), `"incus_instance"`) || !strings.Contains(string(tf), `"security.nesting": "true"`) {
-		t.Fatalf("main.tf.json:\n%s", tf)
+	if len(box.Created) != 1 || box.Created[0].Name != "api" || !box.Created[0].Docker || box.Created[0].VM {
+		t.Fatalf("created = %+v", box.Created)
 	}
 	if stdin := box.ExecStdins(); len(stdin) != 1 || !strings.Contains(stdin[0], "TS_AUTHKEY="+authKey) {
 		t.Fatal("bootstrap payload did not reach incus exec")
@@ -113,18 +109,18 @@ func TestIncusDestroy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := r.dir("api")
-	// Logged out and revoked, the verified instance is stopped at once:
-	// tofu destroy then deletes a stopped instance instead of waiting for
-	// a clean shutdown.
-	want := []string{"box Instances", "box Exec api tailscale logout", "tailnet delete api", "box ForceStop api", "tofu Init " + dir, "tofu Destroy " + dir}
+	// Logged out and revoked, the verified instance is stopped at once and deleted.
+	want := []string{"box Instances", "box Exec api tailscale logout", "tailnet delete api", "box ForceStop api", "box DeleteInstance api"}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
 	}
-	if !res.Destroyed || res.Instance != "api" || r.tofuHosts[0] != "box" || len(res.Warnings) != 0 {
-		t.Fatalf("res = %+v, tofu hosts %v", res, r.tofuHosts)
+	if !res.Destroyed || res.Instance != "api" || len(res.Warnings) != 0 {
+		t.Fatalf("res = %+v", res)
 	}
 	if _, ok := res.Timings["stop"]; !ok {
+		t.Fatalf("timings = %v", res.Timings)
+	}
+	if _, ok := res.Timings["delete"]; !ok {
 		t.Fatalf("timings = %v", res.Timings)
 	}
 }
@@ -163,7 +159,7 @@ func TestIncusDestroyStopFailureIsAWarning(t *testing.T) {
 	if !res.Destroyed || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "boom") {
 		t.Fatalf("res = %+v", res)
 	}
-	if got := r.j.Entries(); got[len(got)-1] != "tofu Destroy "+r.dir("api") {
+	if got := r.j.Entries(); got[len(got)-1] != "box DeleteInstance api" {
 		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
 	}
 }
@@ -221,7 +217,9 @@ func TestIncusIsolatedCreate(t *testing.T) {
 	r := newRig(t)
 	box := withIncus(t, r)
 	isolate(r, box)
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box"}); err != nil {
+	// Dry-run checks preflight without creating ACL, instance, or state_dir.
+	plan, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"box HasStoragePool default", "box Network incusbr0", "box Server"}
@@ -231,14 +229,30 @@ func TestIncusIsolatedCreate(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("calls = %q, want %q", got, want)
 	}
+	if !strings.Contains(plan.Plan, "ACL province-api") || exists(r, "api") {
+		t.Fatalf("plan = %q, exists = %v", plan.Plan, exists(r, "api"))
+	}
+	// Apply creates ACL then instance, and destroy deletes instance then ACL.
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Apply: true}); err != nil {
+		t.Fatal(err)
+	}
 	if md := r.metadata(t, "api"); !md.Isolated {
 		t.Fatalf("metadata = %+v", md)
 	}
-	tf, _ := os.ReadFile(filepath.Join(r.dir("api"), "main.tf.json"))
-	for _, s := range []string{`"incus_network_acl"`, `"security.acls": "province-api"`, `"destination": "10.0.100.1,fd42::1"`} {
-		if !strings.Contains(string(tf), s) {
-			t.Errorf("main.tf.json lacks %s:\n%s", s, tf)
-		}
+	if len(box.CreatedACLs) != 1 || box.CreatedACLs[0].Name != "province-api" || box.CreatedACLs[0].Egress[1].Destination != "10.0.100.1,fd42::1" {
+		t.Fatalf("created ACLs = %+v", box.CreatedACLs)
+	}
+	if len(box.Created) != 1 || !box.Created[0].Isolated {
+		t.Fatalf("created instances = %+v", box.Created)
+	}
+	if _, err := r.m.Destroy(ctx, "api"); err != nil {
+		t.Fatal(err)
+	}
+	calls := box.Calls()
+	delInst := slices.Index(calls, "box DeleteInstance api")
+	delACL := slices.Index(calls, "box DeleteACL province-api")
+	if delInst < 0 || delACL < delInst {
+		t.Fatalf("want DeleteInstance before DeleteACL, got %q", calls)
 	}
 }
 
@@ -273,8 +287,8 @@ func TestIncusIsolatedPreflight(t *testing.T) {
 		if errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want a preflight error with %q", name, err, c.want)
 		}
-		if got := r.j.Entries(); slices.ContainsFunc(got, func(e string) bool { return strings.HasPrefix(e, "tofu") }) {
-			t.Errorf("%s: tofu ran after a failed preflight: %q", name, got)
+		if r.mutations() != 0 {
+			t.Errorf("%s: mutations after a failed preflight: %q", name, r.j.Entries())
 		}
 	}
 	// IPv6 only is enough.
@@ -326,8 +340,8 @@ func TestIncusIsolatedProject(t *testing.T) {
 					t.Errorf("%s: error lacks %q: %v", name, s, err)
 				}
 			}
-			if got := r.j.Entries(); slices.ContainsFunc(got, func(e string) bool { return strings.HasPrefix(e, "tofu") }) {
-				t.Errorf("%s: tofu ran after a failed preflight: %q", name, got)
+			if r.mutations() != 0 {
+				t.Errorf("%s: mutations after a failed preflight: %q", name, r.j.Entries())
 			}
 			if _, err := os.Stat(r.dir("api")); !os.IsNotExist(err) {
 				t.Errorf("%s: env directory left behind: %v", name, err)
@@ -344,13 +358,6 @@ func TestIncusIsolatedProject(t *testing.T) {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
-		}
-		if !c.isolated {
-			continue
-		}
-		tf, _ := os.ReadFile(filepath.Join(r.dir("api"), "main.tf.json"))
-		if !strings.Contains(string(tf), `"project": "`+c.project+`"`) {
-			t.Errorf("%s: main.tf.json lacks the project:\n%s", name, tf)
 		}
 	}
 }

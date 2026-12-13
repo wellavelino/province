@@ -43,8 +43,8 @@ func TestLockedEnvRefusesDestroyProtectAndApply(t *testing.T) {
 	busy(t, "provision", err, "demo")
 	_, err = r.m.Create(ctx, CreateOpts{Name: "planned", Apply: true})
 	busy(t, "create --apply", err, "planned")
-	if r.mutations() != 0 || r.apiCalls() != 0 || len(r.tofuHosts) != 0 {
-		t.Fatalf("a busy env was acted on: %v, %d api calls, tofu for %v", r.j.Entries(), r.apiCalls(), r.tofuHosts)
+	if r.mutations() != 0 || r.apiCalls() != 0 {
+		t.Fatalf("a busy env was acted on: %v, %d api calls", r.j.Entries(), r.apiCalls())
 	}
 	if md := r.metadata(t, "demo"); md.Protected || md.Status != StatusBootstrapped {
 		t.Fatalf("record changed: %+v", md)
@@ -60,7 +60,7 @@ func TestLockedEnvRefusesDestroyProtectAndApply(t *testing.T) {
 	}
 }
 
-func TestPlanOfABusyEnvIsRefused(t *testing.T) {
+func TestDryRunPlanDoesNotMutateOrLock(t *testing.T) {
 	r := newRig(t)
 	seed(t, r, Metadata{Name: "demo", Host: "box1", Status: StatusPlanned})
 	unlock, err := r.m.lock("demo", false)
@@ -68,10 +68,12 @@ func TestPlanOfABusyEnvIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unlock()
-	_, err = r.m.Create(ctx, CreateOpts{Name: "demo", Protect: true})
-	busy(t, "plan", err, "demo")
-	if r.metadata(t, "demo").Protected || len(r.tofuHosts) != 0 {
-		t.Fatal("a plan of a busy env wrote its record or ran tofu")
+	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", Protect: true})
+	if err != nil {
+		t.Fatalf("dry-run plan failed on busy env: %v", err)
+	}
+	if !res.Protected || r.metadata(t, "demo").Protected {
+		t.Fatalf("dry-run mutated record: res=%+v md=%+v", res, r.metadata(t, "demo"))
 	}
 }
 
@@ -215,7 +217,7 @@ func TestLockFailureIsPreflight(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(r.m.Cfg.StateDir, locksDir), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, cerr := r.m.Create(ctx, CreateOpts{Name: "demo"})
+	_, cerr := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true})
 	_, derr := r.m.Destroy(ctx, "demo")
 	_, perr := r.m.Protect("demo", true)
 	for what, err := range map[string]error{"create": cerr, "destroy": derr, "protect": perr} {
@@ -223,7 +225,7 @@ func TestLockFailureIsPreflight(t *testing.T) {
 			t.Errorf("%s: err = %v (kind %s)", what, err, errs.KindOf(err))
 		}
 	}
-	if r.mutations() != 0 || len(r.tofuHosts) != 0 {
+	if r.mutations() != 0 {
 		t.Fatalf("acted without a lock: %v", r.j.Entries())
 	}
 }

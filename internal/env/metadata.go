@@ -1,5 +1,5 @@
 // Package env implements the environment lifecycle: create, list, show and
-// destroy. Each environment is one OpenTofu directory under state_dir.
+// destroy. Each environment is one directory under state_dir holding province.json.
 package env
 
 import (
@@ -16,7 +16,6 @@ import (
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/secrets"
-	"github.com/wellavelino/province/internal/tofu"
 )
 
 // Status of an environment, as recorded in province.json.
@@ -29,7 +28,7 @@ const (
 	StatusBootstrapFailed Status = "bootstrap_failed"
 )
 
-// MetadataFile is the per-environment record next to the tofu files.
+// MetadataFile is the per-environment record in each env directory.
 const MetadataFile = "province.json"
 
 // Guest kinds, as recorded in Metadata.Kind.
@@ -66,7 +65,7 @@ type Metadata struct {
 	// Recipe is the recipe last chosen for the env ("none" for none).
 	Recipe string `json:"recipe,omitempty"`
 	// Isolated: the env cannot reach the LAN (its host had isolated: true
-	// when the env's tofu config was last written).
+	// when the env was created).
 	Isolated bool `json:"isolated,omitempty"`
 	// Untrusted: the env's host had untrusted: true when it was created;
 	// it is never published.
@@ -155,8 +154,6 @@ func (m *Manager) sleep(ctx context.Context, d time.Duration) error {
 type Manager struct {
 	Cfg     *config.Config
 	Secrets secrets.Secrets
-	// Tofu returns tofu configured for host (create, destroy).
-	Tofu func(config.Host) (tofu.Tofu, error)
 	// Incus returns the client of an Incus host.
 	Incus   func(config.Host) incus.Client
 	Tailnet Tailnet // nil when TS_API_KEY is not set
@@ -200,7 +197,7 @@ func (md *Metadata) guestNoun() string {
 	return "container"
 }
 
-// created reports whether the env's guest was created (tofu apply ran).
+// created reports whether the env's guest was created.
 func (md *Metadata) created() bool { return md.Instance != "" }
 
 // GuestRef names a guest without its host, for messages: "instance api".

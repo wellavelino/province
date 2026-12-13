@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -97,7 +96,6 @@ func TestIncusCreateVMWaitsForTheAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := r.dir("api")
 	got := r.j.Entries()
 	if len(got) < 2 {
 		t.Fatalf("calls = %q", got)
@@ -107,7 +105,7 @@ func TestIncusCreateVMWaitsForTheAgent(t *testing.T) {
 	if !slices.Equal(pre, []string{"box HasStoragePool default", "box Server"}) {
 		t.Fatalf("preflight calls = %q", pre)
 	}
-	wantRest := []string{"tofu Init " + dir, "tofu Apply " + dir,
+	wantRest := []string{"box CreateInstance api",
 		"box Exec api true", "box Exec api true", "box Exec api true",
 		"box Exec api bash -s", "box Exec api nproc"}
 	if !slices.Equal(got[2:], wantRest) {
@@ -123,9 +121,8 @@ func TestIncusCreateVMWaitsForTheAgent(t *testing.T) {
 	if md.Kind != KindVM || md.Status != StatusBootstrapped || res.Kind != KindVM {
 		t.Fatalf("metadata = %+v, result = %+v", md, res)
 	}
-	tf, _ := os.ReadFile(filepath.Join(dir, "main.tf.json"))
-	if !strings.Contains(string(tf), `"type": "virtual-machine"`) || strings.Contains(string(tf), "security.") {
-		t.Fatalf("main.tf.json:\n%s", tf)
+	if len(box.Created) != 1 || !box.Created[0].VM || !box.Created[0].Docker {
+		t.Fatalf("created = %+v", box.Created)
 	}
 	if stdin := box.ExecStdins(); len(stdin) != 1 || !strings.Contains(stdin[0], "P_DOCKER=1") {
 		t.Fatalf("bootstrap payload = %q", stdin)
@@ -149,10 +146,8 @@ func TestIncusVMPreflightNeedsQEMU(t *testing.T) {
 				t.Errorf("apply=%v: error lacks %q: %v", apply, s, err)
 			}
 		}
-		for _, e := range r.j.Entries() {
-			if strings.HasPrefix(e, "tofu") {
-				t.Fatalf("apply=%v: tofu ran: %v", apply, r.j.Entries())
-			}
+		if r.mutations() != 0 {
+			t.Fatalf("apply=%v: mutations ran: %v", apply, r.j.Entries())
 		}
 		if _, err := os.Stat(r.dir("api")); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("apply=%v: the env dir was left behind: %v", apply, err)
@@ -240,21 +235,21 @@ func TestIncusContainerDoesNotWaitForAnAgent(t *testing.T) {
 
 func TestVMUsesKernelTun(t *testing.T) {
 	r := newRig(t)
-	withIncus(t, r)
+	box := withIncus(t, r)
 	// Whether the site default is userspace or device, a VM uses its own
 	// kernel /dev/net/tun without host device passthrough.
 	for _, tun := range []string{config.TunUserspace, config.TunDevice} {
 		r.m.Cfg.Tailscale.Tun = tun
 		name := "vm-" + tun
-		if _, err := r.m.Create(ctx, CreateOpts{Name: name, Host: "box", Kind: KindVM}); err != nil {
+		if _, err := r.m.Create(ctx, CreateOpts{Name: name, Host: "box", Kind: KindVM, Apply: true}); err != nil {
 			t.Fatalf("tun=%s: %v", tun, err)
 		}
 		if md := r.metadata(t, name); md.Tun != config.TunDevice {
 			t.Fatalf("tun=%s: md.Tun = %q, want %q", tun, md.Tun, config.TunDevice)
 		}
-		tf, _ := os.ReadFile(filepath.Join(r.dir(name), "main.tf.json"))
-		if strings.Contains(string(tf), "/dev/net/tun") {
-			t.Fatalf("tun=%s: VM config passed through host /dev/net/tun:\n%s", tun, tf)
+		spec := box.Created[len(box.Created)-1]
+		if spec.TunDevice {
+			t.Fatalf("tun=%s: VM spec passed through host /dev/net/tun: %+v", tun, spec)
 		}
 	}
 }
@@ -262,17 +257,16 @@ func TestVMUsesKernelTun(t *testing.T) {
 func TestRecordedKindIsKeptAndNotChanged(t *testing.T) {
 	r := newRig(t)
 	withIncus(t, r)
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Kind: KindVM}); err != nil {
-		t.Fatal(err)
-	}
+	seed(t, r, Metadata{Name: "api", Backend: "incus", Kind: KindVM, Host: "box", Status: StatusPlanned})
 	// A re-run without --kind keeps the VM.
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "api"}); err != nil {
+	res, err := r.m.Create(ctx, CreateOpts{Name: "api"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if md := r.metadata(t, "api"); md.Kind != KindVM {
-		t.Fatalf("kind = %q", md.Kind)
+	if res.Kind != KindVM {
+		t.Fatalf("kind = %q", res.Kind)
 	}
-	_, err := r.m.Create(ctx, CreateOpts{Name: "api", Kind: KindLXC})
+	_, err = r.m.Create(ctx, CreateOpts{Name: "api", Kind: KindLXC})
 	if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "planned as a vm guest, not lxc") {
 		t.Fatalf("err = %v", err)
 	}

@@ -11,13 +11,11 @@ import (
 
 	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/run"
-	"github.com/wellavelino/province/internal/run/runtest"
-	"github.com/wellavelino/province/internal/tofu"
 )
 
-// By default tofu is quiet and the env manager's host clients stream only
-// the guests' step lines; -v and --verbose restore both streams.
-func TestVerboseFlagReachesTofuAndHosts(t *testing.T) {
+// By default the env manager's host clients stream only the guests' step
+// lines; -v and --verbose restore full guest output.
+func TestVerboseFlagReachesHosts(t *testing.T) {
 	for _, flag := range []string{"", "-v", "--verbose"} {
 		w := newWorld(t)
 		args := []string{"env", "create", "demo", "--apply"}
@@ -28,13 +26,6 @@ func TestVerboseFlagReachesTofuAndHosts(t *testing.T) {
 			t.Fatalf("%q: %+v", flag, o)
 		}
 		verbose := flag != ""
-		if len(w.tofuOpts) != 1 || w.tofuOpts[0].Verbose != verbose || w.tofuOpts[0].Log == nil || w.tofuOpts[0].Now == nil {
-			t.Fatalf("%q: tofu options = %+v", flag, w.tofuOpts)
-		}
-		// The plugin cache lives under state_dir, in a name no env can have.
-		if c := w.tofuOpts[0].PluginCacheDir; c != filepath.Join(w.stateDir, ".tofu-plugin-cache") {
-			t.Fatalf("plugin cache dir = %q", c)
-		}
 		if len(w.incusLogs) == 0 {
 			t.Fatalf("%q: no host built", flag)
 		}
@@ -110,82 +101,6 @@ func TestVerboseFlagAndVersion(t *testing.T) {
 	o = runCLI(t, Deps{Getenv: noEnv}, "env", "create", "--help")
 	if o.code != 0 || !strings.Contains(o.stdout, "-v, --verbose") {
 		t.Fatalf("help lacks -v, --verbose: %+v", o)
-	}
-}
-
-// realTofu swaps the world's fake tofu for the real Exec over the scripted
-// runner, so the CLI's stderr writer handles tofu's own output.
-func realTofu(w *world, d *Deps) {
-	d.NewTofu = func(o tofu.Options) (tofu.Tofu, error) {
-		w.tofuOpts = append(w.tofuOpts, o)
-		return tofu.New(w.runner, func(string) (string, error) { return "/usr/bin/tofu", nil }, []string{"PATH=/usr/bin"}, "", o)
-	}
-}
-
-const tofuBin = "/usr/bin/tofu"
-
-func TestQuietApplyStderr(t *testing.T) {
-	w := newWorld(t)
-	d := w.deps()
-	realTofu(w, &d)
-	w.runner.On([]string{tofuBin, "init"}, runtest.Response{Stdout: "Initializing the backend...\nOpenTofu has been successfully initialized!\n"})
-	w.runner.On([]string{tofuBin, "apply"}, runtest.Response{Stdout: "incus_instance.env: Creating...\nApply complete! Resources: 1 added.\n"})
-	o := runCLI(t, d, "env", "create", "demo", "--apply")
-	if o.code != 0 {
-		t.Fatalf("%+v", o)
-	}
-	t.Logf("stderr of a quiet env create demo --apply:\n%s", o.stderr)
-	for _, want := range []string{"province: tofu init\u2026 done (0s)\n", "province: tofu apply\u2026 done (0s)\n", "province: timings: "} {
-		if !strings.Contains(o.stderr, want) {
-			t.Errorf("stderr lacks %q:\n%s", want, o.stderr)
-		}
-	}
-	for _, noise := range []string{"Initializing", "Creating...", "Apply complete", "tofu output"} {
-		if strings.Contains(o.stderr, noise) {
-			t.Errorf("stderr has %q:\n%s", noise, o.stderr)
-		}
-	}
-}
-
-// A failed apply dumps tofu's whole output through the redacting stderr
-// writer: any secret in it never reaches the terminal, and --json still
-// prints exactly one document on stdout.
-func TestQuietApplyFailureDumpIsRedacted(t *testing.T) {
-	for _, json := range []bool{false, true} {
-		w := newWorld(t)
-		d := w.deps()
-		realTofu(w, &d)
-		w.runner.On([]string{tofuBin, "init"}, runtest.Response{Stdout: "OpenTofu has been successfully initialized!\n"})
-		w.runner.On([]string{tofuBin, "apply"}, runtest.Response{Code: 1,
-			Stdout: "provider config: key = \"" + authKey + "\"\nincus_instance.env: Creating...\n",
-			Stderr: "Error: 596 Broken pipe\n"})
-		args := []string{"env", "create", "demo", "--apply"}
-		if json {
-			args = append(args, "--json")
-		}
-		o := runCLI(t, d, args...)
-		if o.code != 1 {
-			t.Fatalf("json=%v: %+v", json, o)
-		}
-		if !json {
-			t.Logf("stderr of a failing quiet apply:\n%s", o.stderr)
-		}
-		if strings.Contains(o.stderr+o.stdout, authKey) {
-			t.Fatalf("json=%v: secret leaked:\nstdout=%s\nstderr=%s", json, o.stdout, o.stderr)
-		}
-		dump := "province: tofu apply\u2026 failed (0s)\nprovider config: key = \"[redacted]\"\nincus_instance.env: Creating...\nError: 596 Broken pipe\n"
-		if !strings.Contains(o.stderr, dump) {
-			t.Fatalf("json=%v: stderr lacks the dump:\n%s", json, o.stderr)
-		}
-		if json {
-			var doc errorDoc
-			decodeOne(t, o.stdout, &doc)
-			if doc.Code != "failed" || !strings.Contains(doc.Error, "596 Broken pipe") {
-				t.Fatalf("doc = %+v", doc)
-			}
-		} else if o.stdout != "" {
-			t.Fatalf("stdout = %q", o.stdout)
-		}
 	}
 }
 
@@ -282,7 +197,7 @@ func TestDestroyedEnvNoHintAndSameStdout(t *testing.T) {
 	}
 }
 
-// A failed logout and then a failed tofu destroy: the guest output reaches
+// A failed logout and then a failed delete: the guest output reaches
 // writeError and gc's FAILED entry; the hint goes to stderr only.
 func TestFailedDestroyKeepsLogoutGuestOutput(t *testing.T) {
 	const hint = "province: re-run with --verbose to see the guest's full output\n"
@@ -291,10 +206,13 @@ func TestFailedDestroyKeepsLogoutGuestOutput(t *testing.T) {
 		if o := w.runAt(t0, "env", "create", "demo", "--apply", "--ttl", "1h"); o.code != 0 {
 			t.Fatalf("create: %+v", o)
 		}
-		failLogout(w, twentyLines())
-		w.tofu.Fail = func(c string) error {
-			if strings.HasPrefix(c, "Destroy ") {
-				return errors.New("tofu destroy failed")
+		w.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
+		w.incus["box1"].Fail = func(c string) error {
+			switch {
+			case strings.Contains(c, "tailscale logout"):
+				return fmt.Errorf("incus exec in demo on remote box1: %w", run.MarkGuest(&run.ExitError{Cmd: "incus exec box1:demo -- tailscale logout", Code: 1, Stderr: twentyLines()}))
+			case c == "box1 DeleteInstance demo":
+				return errors.New("incus delete failed")
 			}
 			return nil
 		}
@@ -323,7 +241,7 @@ func TestFailedDestroyKeepsLogoutGuestOutput(t *testing.T) {
 	}
 }
 
-// tofu destroy succeeded but the state dir could not be removed: the guest
+// DeleteInstance succeeded but the state dir could not be removed: the guest
 // is gone, so its output is shown without the re-run hint.
 func TestRemovalFailureShowsGuestOutputWithoutHint(t *testing.T) {
 	skipIfDirsWritable(t)
@@ -333,10 +251,13 @@ func TestRemovalFailureShowsGuestOutputWithoutHint(t *testing.T) {
 		if o := w.runAt(t0, "env", "create", "demo", "--apply", "--ttl", "1h"); o.code != 0 {
 			t.Fatalf("create: %+v", o)
 		}
-		failLogout(w, twentyLines())
-		w.tofu.Fail = func(c string) error {
-			if strings.HasPrefix(c, "Destroy ") {
-				sub := filepath.Join(strings.TrimPrefix(c, "Destroy "), "locked")
+		w.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
+		w.incus["box1"].Fail = func(c string) error {
+			if strings.Contains(c, "tailscale logout") {
+				return fmt.Errorf("incus exec in demo on remote box1: %w", run.MarkGuest(&run.ExitError{Cmd: "incus exec box1:demo -- tailscale logout", Code: 1, Stderr: twentyLines()}))
+			}
+			if c == "box1 DeleteInstance demo" {
+				sub := filepath.Join(w.stateDir, "demo", "locked")
 				os.MkdirAll(sub, 0o700)
 				os.WriteFile(filepath.Join(sub, "f"), nil, 0o600)
 				os.Chmod(sub, 0o500)

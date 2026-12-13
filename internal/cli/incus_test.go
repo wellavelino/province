@@ -27,7 +27,6 @@ func incusWorld(t *testing.T) (*world, Deps, *incustest.Fake) {
 	}
 	box := &incustest.Fake{Name: "box", Journal: w.j, Pools: []string{"default"}, ExecOut: "PROVINCE_TS_IP=100.64.0.9\n",
 		ExecOuts: map[string]string{"nproc": "2\n"}, ServerInfo: incus.Server{Driver: "lxc | qemu"}}
-	w.tofu.Outputs = map[string]json.RawMessage{"name": json.RawMessage(`"api"`)}
 	d := w.deps()
 	d.NewIncus = func(h config.Host, log io.Writer) incus.Client {
 		w.incusLogs = append(w.incusLogs, log)
@@ -59,7 +58,7 @@ func TestIncusCreateWithRecipe(t *testing.T) {
 	if res.Backend != "incus" || res.Instance != "api" || res.Recipe.Name != "go" || !slices.Equal(res.Recipe.Tools, []string{"go@1.24"}) {
 		t.Fatalf("result = %+v", res)
 	}
-	if calls := box.Calls(); len(calls) != 3 || calls[1] != "box Exec api bash -s" || calls[2] != "box Exec api bash -s" {
+	if calls := box.Calls(); len(calls) != 4 || calls[1] != "box CreateInstance api" || calls[2] != "box Exec api bash -s" || calls[3] != "box Exec api bash -s" {
 		t.Fatalf("incus calls = %v", calls)
 	}
 }
@@ -70,7 +69,7 @@ func TestIncusHumanOutputAndProvision(t *testing.T) {
 	if o.code != 0 || !strings.Contains(o.stdout, "as instance api") || !strings.Contains(o.stdout, "tools     go@1.24") {
 		t.Fatalf("plan: %+v", o)
 	}
-	o = runCLI(t, d, "env", "create", "api", "--apply")
+	o = runCLI(t, d, "env", "create", "api", "--host", "box", "--recipe", "go", "--apply")
 	if o.code != 0 || !strings.Contains(o.stdout, "(instance api)") || !strings.Contains(o.stdout, "Applied recipe go") {
 		t.Fatalf("apply: %+v", o)
 	}
@@ -117,6 +116,7 @@ func TestUntrustedHostCLI(t *testing.T) {
 	box.NetworkInfo = map[string]incus.Network{"incusbr0": {Name: "incusbr0", Type: "bridge", Managed: true,
 		Config: map[string]string{"ipv4.address": "10.0.100.1/24"}}}
 
+	w.env["TS_AUTHKEY_AGENT"] = "tskey-auth-agent"
 	o := runCLI(t, d, "env", "create", "task", "--host", "box", "--json")
 	var plan map[string]any
 	if err := json.Unmarshal([]byte(o.stdout), &plan); o.code != 0 || err != nil || plan["kind"] != "vm" {
@@ -125,6 +125,9 @@ func TestUntrustedHostCLI(t *testing.T) {
 	o = runCLI(t, d, "env", "create", "lxc1", "--host", "box", "--kind", "lxc", "--json")
 	if o.code != 2 || !strings.Contains(o.stdout, `"code":"refused"`) || !strings.Contains(o.stdout, "untrusted host box") {
 		t.Fatalf("--kind lxc: %+v", o)
+	}
+	if o := runCLI(t, d, "env", "create", "task", "--host", "box", "--apply", "--json"); o.code != 0 {
+		t.Fatalf("apply: %+v", o)
 	}
 	o = runCLI(t, d, "env", "show", "task", "--json")
 	var show map[string]any

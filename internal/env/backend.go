@@ -2,7 +2,6 @@ package env
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -15,7 +14,6 @@ import (
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/incus"
-	"github.com/wellavelino/province/internal/tfgen"
 )
 
 // backend is everything the env lifecycle does differently per host
@@ -26,21 +24,20 @@ type backend interface {
 	// check fails when the host's credential or client is missing. No I/O.
 	check() error
 	// plan checks, read-only, that the host can take env md, and picks
-	// what a new guest needs before tofu runs.
+	// what a new guest needs before provisioning.
 	plan(ctx context.Context, md *Metadata) (planned, error)
-	// mainTF renders the env's tofu config.
-	mainTF(md *Metadata, keys []string, p planned) ([]byte, error)
-	// lockFile is the provider lock file of mainTF's config.
-	lockFile() []byte
-	// adopt records the guest tofu apply created; outputs reads the tofu
-	// outputs, for a backend that needs them.
-	adopt(outputs func() (map[string]json.RawMessage, error), md *Metadata) error
-	// prepare applies what tofu cannot set, before the bootstrap.
+	// provision creates (or ensures) the env's network ACL and guest, and
+	// records md.Instance. liveStatus is the guest's verified live status
+	// (LiveMissing for a fresh env).
+	provision(ctx context.Context, md *Metadata, p planned, liveStatus string) error
+	// destroy removes the env's guest and any network ACL it owns.
+	destroy(ctx context.Context, md *Metadata) error
+	// prepare waits for the guest to accept exec before bootstrap runs.
 	prepare(ctx context.Context, md *Metadata) error
 	// guest returns the env's guest for exec.
 	guest(md *Metadata) (guest, error)
-	// halt returns how to stop env md's running guest at once, before tofu
-	// destroy deletes it, or nil where tofu destroy alone is as fast.
+	// halt returns how to stop env md's running guest at once before
+	// deleting it, or nil if delete alone is as fast.
 	halt(md *Metadata) func(context.Context) error
 	// lookup lists the host's guests, with one call, and returns how to
 	// find a created env's guest in that listing.
@@ -148,8 +145,7 @@ func (m *Manager) hostOf(md *Metadata) (config.Host, error) {
 	return h, nil
 }
 
-// incusBackend is an Incus server reached through the operator's incus
-// remote: tofu (lxc/incus) for the container, the incus CLI for the rest.
+// incusBackend is an Incus server reached through the Incus API / CLI.
 type incusBackend struct {
 	m *Manager
 	h config.Host
@@ -178,7 +174,7 @@ func (b incusBackend) plan(ctx context.Context, md *Metadata) (planned, error) {
 	}
 	h := b.h
 	if h.Isolated {
-		if n := tfgen.IncusACLName(md.Name); len(n) > 63 {
+		if n := incus.ACLName(md.Name); len(n) > 63 {
 			return planned{}, errs.Preflightf("host %s is isolated, and env %s's network ACL name %s would be over the 63 characters Incus allows: use an env name of at most 54 characters", h.Name, md.Name, n)
 		}
 	}
@@ -309,24 +305,80 @@ func (b incusBackend) checkIsolated(s incus.Server, n incus.Network, netErr erro
 	return gws, nil
 }
 
-// mainTF carries nesting and /dev/net/tun itself, so prepare has nothing
-// to set. A VM gets neither: it has its own kernel.
-func (b incusBackend) mainTF(md *Metadata, _ []string, p planned) ([]byte, error) {
+// provision creates the env's isolated network ACL (if any) and Incus
+// instance, then starts it. On a re-run after bootstrap_failed where the
+// instance is already running, it ensures the ACL and skips creation.
+func (b incusBackend) provision(ctx context.Context, md *Metadata, p planned, liveStatus string) error {
+	c, err := b.client()
+	if err != nil {
+		return err
+	}
+	var aclName string
+	if md.Isolated {
+		acl, err := incus.BuildIsolatedACL(md.Name, p.Gateways, p.HostAddresses)
+		if err != nil {
+			return err
+		}
+		if err := c.CreateACL(ctx, acl); err != nil {
+			return err
+		}
+		aclName = acl.Name
+	}
+	if liveStatus != LiveMissing {
+		if liveStatus != "running" {
+			return fmt.Errorf("%s on %s is %s; start it or destroy and recreate the env", md.guestLabel(), b.h.Name, liveStatus)
+		}
+		md.Instance = md.Name
+		return nil
+	}
 	image := b.h.Image
 	if md.Image != "" {
 		image = md.Image // bake: auto
 	}
-	return tfgen.GenerateIncus(tfgen.Incus{
-		Name: md.Name, Remote: b.h.Remote, Project: b.h.Project, Image: image,
-		Pool: b.h.StoragePool, Network: b.h.Network, CPU: md.CPU, RAM: md.RAM, Disk: md.Disk,
-		VM: md.vm(), Docker: md.Docker, TunDevice: !md.vm() && md.Tun == config.TunDevice,
-		Isolated: md.Isolated, Gateways: p.Gateways, HostAddresses: p.HostAddresses, FreePageReporting: md.FreePageReporting,
-	})
+	spec := incus.InstanceSpec{
+		Name:              md.Name,
+		Image:             image,
+		Pool:              b.h.StoragePool,
+		Network:           b.h.Network,
+		CPU:               md.CPU,
+		RAM:               md.RAM,
+		Disk:              md.Disk,
+		VM:                md.vm(),
+		Docker:            md.Docker,
+		TunDevice:         !md.vm() && md.Tun == config.TunDevice,
+		Isolated:          md.Isolated,
+		FreePageReporting: md.FreePageReporting,
+	}
+	if err := c.CreateInstance(ctx, spec); err != nil {
+		if aclName != "" {
+			_ = c.DeleteACL(ctx, aclName)
+		}
+		return err
+	}
+	md.Instance = md.Name
+	return nil
 }
 
-// halt force-stops the instance: the provider's own stop is a clean
-// shutdown it then waits for (about 2 s of tofu destroy's 2.9 s on a VM),
-// for a guest that is deleted next.
+// destroy deletes the env's Incus instance and, if isolated, its network ACL.
+func (b incusBackend) destroy(ctx context.Context, md *Metadata) error {
+	c, err := b.client()
+	if err != nil {
+		return err
+	}
+	if md.created() {
+		if err := c.DeleteInstance(ctx, md.Instance); err != nil {
+			return err
+		}
+	}
+	if md.Isolated {
+		if err := c.DeleteACL(ctx, incus.ACLName(md.Name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// halt force-stops the instance immediately before deletion.
 func (b incusBackend) halt(md *Metadata) func(context.Context) error {
 	return func(ctx context.Context) error {
 		c, err := b.client()
@@ -335,15 +387,6 @@ func (b incusBackend) halt(md *Metadata) func(context.Context) error {
 		}
 		return c.ForceStop(ctx, md.Instance)
 	}
-}
-
-func (incusBackend) lockFile() []byte { return tfgen.IncusLock() }
-
-// adopt needs no tofu output: the config names the instance after the
-// env, so a successful apply made the instance md.Name.
-func (b incusBackend) adopt(_ func() (map[string]json.RawMessage, error), md *Metadata) error {
-	md.Instance = md.Name
-	return nil
 }
 
 // prepare waits for a VM's incus-agent, which `incus exec` needs and which
@@ -435,7 +478,7 @@ func (b incusBackend) guest(md *Metadata) (guest, error) {
 
 // identify finds env md's instance in list by name. It is not the env's
 // unless it is of the env's recorded kind (container or VM) and carries
-// the env's name in user.province.env (which province's tofu config sets).
+// the env's name in user.province.env.
 func (b incusBackend) identify(list []incus.Instance, md *Metadata) found {
 	i := slices.IndexFunc(list, func(in incus.Instance) bool { return in.Name == md.Name })
 	if i < 0 {

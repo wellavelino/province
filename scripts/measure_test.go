@@ -25,7 +25,7 @@ case "$*" in
   name=$(sed 's/.* env create \([^ ]*\) .*/\1/' <<<"$*")
   case "${CREATE:-failed}" in
   ok)
-    echo '{"status":"bootstrapped","ssh":"ssh dev@'"$name"'","timings_ms":{"total":40000,"tofu_apply":6000,"prepare":20000,"bootstrap":9000,"recipe":3000}}' ;;
+    echo '{"status":"bootstrapped","ssh":"ssh dev@'"$name"'","timings_ms":{"total":40000,"provision":6000,"prepare":20000,"bootstrap":9000,"recipe":3000}}' ;;
   refused)
     echo '{"error":"no","code":"refused"}'
     exit 2 ;;
@@ -38,7 +38,7 @@ case "$*" in
   n=$(( $(cat "$T/destroy.$name" 2>/dev/null || echo 0) + 1 ))
   echo "$n" >"$T/destroy.$name"
   if [ "$n" -le "$DESTROY_FAILS" ]; then
-    echo '{"error":"tofu destroy failed","code":"failed"}'
+    echo '{"error":"incus delete failed","code":"failed"}'
     exit 1
   fi
   echo '{"name":"'"$name"'"}' ;;

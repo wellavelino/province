@@ -49,9 +49,15 @@ func (f *Fake) Publish(_ context.Context, name, alias string, reuse bool) error 
 	return nil
 }
 
-// DeleteInstance implements incus.ImageStore.
+// DeleteInstance implements incus.ImageStore and incus.Client.
 func (f *Fake) DeleteInstance(_ context.Context, name string) error {
-	return f.record("DeleteInstance", name)
+	if err := f.record("DeleteInstance", name); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.List = slices.DeleteFunc(f.List, func(x incus.Instance) bool { return x.Name == name })
+	return nil
 }
 
 // DeleteImage implements incus.ImageStore.

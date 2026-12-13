@@ -5,14 +5,14 @@ description: Create, list, show, provision, expose and destroy throwaway dev env
 
 # province
 
-`province` creates throwaway environments on Incus hosts (LXC containers and VMs) (OpenTofu + bootstrap + Tailscale) and sets them up with recipes from the site config.
+`province` creates throwaway environments on Incus hosts (LXC containers and VMs) directly through the Incus API (+ bootstrap + Tailscale) and sets them up with recipes from the site config.
 
 ## Rules
 
 1. Never run province against real hosts unless the owner asked for that run in this conversation. A host may carry production. The exception is an agent host set up for throwaway VMs, where the `province-agent-envs` skill applies.
-2. Always pass `--json`. stdout then holds exactly one JSON document: the result, or `{"error": "...", "code": "refused|preflight|failed"}`, with `"guest_output": "..."` added when the failure carries text the guest produced (stderr of a command run inside the env, or a value it reported). An `env destroy` result and each `env gc` entry can also carry `guest_output` (a failed `tailscale logout`'s stderr); rule 9 applies to it. Progress and warnings go to stderr, kept short: one line per tofu command, and tofu's output (the last 1 MiB) only when it fails. Do not pass `-v`/`--verbose` unless you need the full tofu or guest output to diagnose a failure.
+2. Always pass `--json`. stdout then holds exactly one JSON document: the result, or `{"error": "...", "code": "refused|preflight|failed"}`, with `"guest_output": "..."` added when the failure carries text the guest produced (stderr of a command run inside the env, or a value it reported). An `env destroy` result and each `env gc` entry can also carry `guest_output` (a failed `tailscale logout`'s stderr); rule 9 applies to it. Progress and warnings go to stderr, kept short. Do not pass `-v`/`--verbose` unless you need the full guest output to diagnose a failure.
 3. Exit codes: `0` ok; `2` refused or preflight (nothing was changed); `1` failed (something may have changed: read the error, it says how to recover).
-4. Create in two steps when the owner should see the plan first: `province env create <name> --json` shows the plan; then `province env create <name> --apply --json` creates and bootstraps. Reuse the same flags (or none: sizes are remembered). Throwaway VMs on an agent host are created in one step: follow the `province-agent-envs` skill.
+4. Create in two steps when the owner should see the plan first: `province env create <name> [flags] --json` is a read-only dry run (writes nothing to `state_dir`); then `province env create <name> [same flags] --apply --json` creates and bootstraps. Throwaway VMs on an agent host are created in one step: follow the `province-agent-envs` skill.
 5. `env destroy` refuses without `--yes`. Only pass `--yes` when the owner asked for that destroy, or for a `task-*` env you created under the `province-agent-envs` skill.
 6. Never print, echo or log secret values. Pass them through the environment only.
 7. Recipes come from the owner's site config only. Use a recipe that is defined there (`province env create <name> --json` shows the resolved recipe in the plan); if the env needs a tool no recipe has, tell the owner which line to add instead of installing it by hand in a way the recipe won't repeat.
@@ -50,7 +50,7 @@ province env unexpose <name> --yes --json
 - `public_url` in `env show` / `env list` is the env's public address when it is published (Tailscale Funnel). A `preflight` refusal from `env expose` that mentions `nodeAttrs` means the tailnet policy must change: show the owner the line from the error; do not edit the policy yourself.
 - `--ttl` (`30m`, `24h`, `7d`) starts counting when `--apply` has bootstrapped the env; the create result and `env list` / `env show` then report `expires_at` (and `expired`). `env gc` without `--yes` changes nothing: exit 2 naming what it would destroy, or exit 0 when nothing would be destroyed (protected expired envs listed as `skipped`). With `--yes` each env in `envs` has `outcome` `destroyed`, `failed` (with `error`, `code`) or `skipped` (`reason` `protected`, `not expired` or `busy`); exit 1 if any failed.
 - `env <name> is busy` (exit 2, `refused`) from `env create`, `env destroy` or `env protect`: another province command is changing that env right now. Wait for it and retry; never delete anything in `<state_dir>/.locks/`.
-- `env create` JSON has `timings_ms`: milliseconds per phase (`tofu_init`, `tofu_plan` or `tofu_apply`, `prepare`, `bootstrap`, `funnel`, `recipe`, `total`). Report them when the owner asks why a create was slow.
+- `env create` JSON has `timings_ms`: milliseconds per phase (`bake`, `provision`, `prepare`, `bootstrap`, `funnel`, `recipe`, `total`). Report them when the owner asks why a create was slow.
 - `env list` and `env show` mark an environment `live_status: "unknown"` with an `error` when its host is unreachable, gone from the config or missing its token; they still exit 0.
 
 ## Recovery

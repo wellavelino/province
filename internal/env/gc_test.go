@@ -53,19 +53,18 @@ func TestMetadataLifetimeRoundTrip(t *testing.T) {
 func TestCreateTTLStartsAtApply(t *testing.T) {
 	r := newRig(t)
 	now := clock(r)
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", TTL: 90 * time.Minute, Protect: true}); err != nil {
+	plan, err := r.m.Create(ctx, CreateOpts{Name: "demo", TTL: 90 * time.Minute, Protect: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.TTL != "1h30m0s" || !plan.ExpiresAt.IsZero() || !plan.Protected || exists(r, "demo") {
+		t.Fatalf("plan: %+v, exists %v", plan, exists(r, "demo"))
+	}
+	*now = now.Add(time.Hour + 300*time.Millisecond)
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", TTL: 90 * time.Minute, Protect: true, Apply: true}); err != nil {
 		t.Fatal(err)
 	}
 	md := r.metadata(t, "demo")
-	if md.TTL != "1h30m0s" || !md.ExpiresAt.IsZero() || !md.Protected {
-		t.Fatalf("plan: %+v", md)
-	}
-	*now = now.Add(time.Hour + 300*time.Millisecond)
-	// --apply without --ttl or --protect keeps what the plan recorded.
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
-		t.Fatal(err)
-	}
-	md = r.metadata(t, "demo")
 	want := fixedNow.Add(2*time.Hour + 30*time.Minute + time.Second) // rounded up to the second
 	if !md.ExpiresAt.Equal(want) || md.ExpiresAt.Location() != time.UTC || !md.Protected {
 		t.Fatalf("apply: expires %v, want %v (%+v)", md.ExpiresAt, want, md)
@@ -187,9 +186,9 @@ func TestGCDestroysExpiredAndContinuesPastAFailure(t *testing.T) {
 	r := newRig(t)
 	clock(r)
 	expiredEnvs(t, r)
-	r.tofu.Fail = func(c string) error {
-		if c == "Destroy "+r.dir("a") {
-			return errors.New("tofu destroy: lock held")
+	r.incus["box1"].Fail = func(c string) error {
+		if c == "box1 DeleteInstance a" {
+			return errors.New("incus delete: lock held")
 		}
 		return nil
 	}
@@ -219,8 +218,8 @@ func TestGCRechecksBeforeEachDestroy(t *testing.T) {
 	expiredEnvs(t, r)
 	seed(t, r, Metadata{Name: "c", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "c", Status: StatusBootstrapped, ExpiresAt: fixedNow.Add(-time.Minute)})
 	r.incus["box1"].List = append(r.incus["box1"].List, incus.Instance{Name: "c", Status: "stopped", Type: incus.TypeContainer, Env: "c"})
-	r.tofu.Fail = func(c string) error {
-		if c == "Destroy "+r.dir("a") {
+	r.incus["box1"].Fail = func(c string) error {
+		if c == "box1 DeleteInstance a" {
 			b := r.metadata(t, "b")
 			b.ExpiresAt = fixedNow.Add(time.Hour)
 			cm := r.metadata(t, "c")

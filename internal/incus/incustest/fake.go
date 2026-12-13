@@ -30,6 +30,9 @@ type Fake struct {
 	NetworkInfo map[string]incus.Network
 	// ImageList is what Images returns; Publish adds to it.
 	ImageList []incus.Image
+	// Created records each CreateInstance spec; CreatedACLs records each CreateACL spec.
+	Created     []incus.InstanceSpec
+	CreatedACLs []incus.ACLSpec
 
 	mu        sync.Mutex
 	calls     []string
@@ -98,7 +101,47 @@ func (f *Fake) Instances(context.Context) ([]incus.Instance, error) {
 	if err := f.record("Instances"); err != nil {
 		return nil, err
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return slices.Clone(f.List), nil
+}
+
+// CreateInstance implements incus.Client.
+func (f *Fake) CreateInstance(_ context.Context, spec incus.InstanceSpec) error {
+	if err := f.record("CreateInstance", spec.Name); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Created = append(f.Created, spec)
+	typ := incus.TypeContainer
+	if spec.VM {
+		typ = incus.TypeVM
+	}
+	// Replace or append in List so subsequent Instances() sees the created guest.
+	inst := incus.Instance{Name: spec.Name, Type: typ, Status: "running", Env: spec.Name}
+	if i := slices.IndexFunc(f.List, func(x incus.Instance) bool { return x.Name == spec.Name }); i >= 0 {
+		f.List[i] = inst
+	} else {
+		f.List = append(f.List, inst)
+	}
+	return nil
+}
+
+// CreateACL implements incus.Client.
+func (f *Fake) CreateACL(_ context.Context, spec incus.ACLSpec) error {
+	if err := f.record("CreateACL", spec.Name); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.CreatedACLs = append(f.CreatedACLs, spec)
+	return nil
+}
+
+// DeleteACL implements incus.Client.
+func (f *Fake) DeleteACL(_ context.Context, name string) error {
+	return f.record("DeleteACL", name)
 }
 
 // HasStoragePool implements incus.Client.
