@@ -29,7 +29,7 @@ func (m *Manager) view(md *Metadata) View {
 	v := View{Metadata: *md, Expired: md.expired(m.Now())}
 	v.Kind = md.kind() // a record from before kinds is a container
 	if md.Status == StatusBootstrapped {
-		v.SSH = m.sshHint(md.Name)
+		v.SSH = m.sshHintFor(md)
 	}
 	if !md.created() {
 		v.LiveStatus = LiveNotCreated
@@ -38,27 +38,38 @@ func (m *Manager) view(md *Metadata) View {
 }
 
 // List returns every environment in state_dir, sorted by name, with one API
-// call per distinct host. An unreachable host marks its environments
-// unknown instead of failing the list.
+// call per distinct host. An unreachable host or a corrupt province.json marks
+// that environment unknown instead of failing the list.
 func (m *Manager) List(ctx context.Context) ([]View, error) {
-	mds, err := m.allMetadata()
+	entries, err := m.allMetadataEntries()
 	if err != nil {
 		return nil, err
 	}
 	views := []View{}
-	byHost := map[string][]int{}
-	for _, md := range mds {
+	byHostBackend := map[string][]int{}
+	for _, e := range entries {
+		if e.err != nil {
+			views = append(views, View{
+				Metadata:   Metadata{Name: e.dir},
+				LiveStatus: LiveUnknown,
+				Error:      e.err.Error(),
+			})
+			continue
+		}
+		md := e.md
 		views = append(views, m.view(md))
 		if md.created() {
-			byHost[md.Host] = append(byHost[md.Host], len(views)-1)
+			key := md.Host + "\x00" + md.backend()
+			byHostBackend[key] = append(byHostBackend[key], len(views)-1)
 		}
 	}
-	for _, idx := range byHost {
+	for _, idx := range byHostBackend {
 		mds := make([]*Metadata, len(idx))
 		for k, i := range idx {
 			mds[k] = &views[i].Metadata
 		}
-		// hostOf also refuses a host whose backend changed under the env.
+		// Every env in this group has the same Host and backend, so hostOf
+		// checks that the host still exists with that backend.
 		h, err := m.hostOf(mds[0])
 		var lv []live
 		if err == nil {
@@ -81,21 +92,35 @@ func (m *Manager) List(ctx context.Context) ([]View, error) {
 
 // recordedVMIDs returns every VMID an env in state_dir records.
 func (m *Manager) recordedVMIDs() (map[int]bool, error) {
-	mds, err := m.allMetadata()
+	entries, err := m.allMetadataEntries()
 	if err != nil {
 		return nil, err
 	}
 	ids := map[int]bool{}
-	for _, md := range mds {
-		if md.VMID != 0 {
-			ids[md.VMID] = true
+	for _, e := range entries {
+		if e.err != nil {
+			m.logf("warning: skipping corrupt env %s: %v", e.dir, e.err)
+			continue
+		}
+		if e.md.VMID != 0 {
+			ids[e.md.VMID] = true
 		}
 	}
 	return ids, nil
 }
 
-// allMetadata returns the record of every env in state_dir, by name.
-func (m *Manager) allMetadata() ([]*Metadata, error) {
+// metadataEntry is one state directory with a province.json: either its parsed
+// record or the error reading it.
+type metadataEntry struct {
+	dir string
+	md  *Metadata
+	err error
+}
+
+// allMetadataEntries returns every env directory in state_dir that has a
+// province.json, sorted by name. A corrupt or unreadable province.json is
+// returned as an entry with err set rather than aborting the walk.
+func (m *Manager) allMetadataEntries() ([]metadataEntry, error) {
 	entries, err := os.ReadDir(m.Cfg.StateDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -103,7 +128,7 @@ func (m *Manager) allMetadata() ([]*Metadata, error) {
 	if err != nil {
 		return nil, err
 	}
-	var mds []*Metadata
+	var out []metadataEntry
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -113,10 +138,17 @@ func (m *Manager) allMetadata() ([]*Metadata, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			out = append(out, metadataEntry{dir: e.Name(), err: err})
+			continue
 		}
-		mds = append(mds, md)
+		out = append(out, metadataEntry{dir: e.Name(), md: md})
 	}
-	sort.Slice(mds, func(i, j int) bool { return mds[i].Name < mds[j].Name })
-	return mds, nil
+	nameOf := func(e metadataEntry) string {
+		if e.md != nil && e.md.Name != "" {
+			return e.md.Name
+		}
+		return e.dir
+	}
+	sort.Slice(out, func(i, j int) bool { return nameOf(out[i]) < nameOf(out[j]) })
+	return out, nil
 }

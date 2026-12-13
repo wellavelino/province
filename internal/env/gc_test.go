@@ -353,3 +353,22 @@ func TestCreatePlanReportsLifetime(t *testing.T) {
 		t.Fatalf("plan result: ttl %q expires %v protected %v docker %v", res.TTL, res.ExpiresAt, res.Protected, res.Docker)
 	}
 }
+
+func TestGCDestroysHealthyEnvsDespiteCorruptMetadata(t *testing.T) {
+	r := newRig(t)
+	clock(r)
+	expiredEnvs(t, r)
+	if err := mkdirAll(r.dir("corrupt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.dir("corrupt")+"/"+MetadataFile, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.m.GC(ctx, true)
+	if err == nil || res == nil || res.Failed != 1 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if exists(r, "a") || exists(r, "b") {
+		t.Fatal("healthy expired envs were not destroyed")
+	}
+}

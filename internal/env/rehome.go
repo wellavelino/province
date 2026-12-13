@@ -12,15 +12,24 @@ import (
 	"github.com/wellavelino/province/internal/tfgen"
 )
 
-// FindByGuest returns the name of the env recorded with vmid on host, or "".
+// FindByGuest returns the state-directory name of the env recorded with
+// vmid on host, or "". It returns the validated directory name, never the
+// name inside province.json.
 func (m *Manager) FindByGuest(host string, vmid int) (string, error) {
-	mds, err := m.allMetadata()
+	entries, err := m.allMetadataEntries()
 	if err != nil {
 		return "", err
 	}
-	for _, md := range mds {
-		if md.Host == host && md.VMID == vmid && md.VMID != 0 {
-			return md.Name, nil
+	for _, e := range entries {
+		if e.err != nil {
+			m.logf("warning: skipping corrupt env %s: %v", e.dir, e.err)
+			continue
+		}
+		if config.ValidName(e.dir) != nil {
+			continue
+		}
+		if e.md.Host == host && e.md.VMID == vmid && e.md.VMID != 0 {
+			return e.dir, nil
 		}
 	}
 	return "", nil
@@ -43,6 +52,12 @@ type RehomeResult struct {
 // destroy refuses until they are done.
 func (m *Manager) Rehome(ctx context.Context, name string, to config.Host, vmid int, storage string) *RehomeResult {
 	res := &RehomeResult{Name: name, Host: to.Name, VMID: vmid, TofuOutOfSync: true}
+	unlock, err := m.lock(name, false)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	defer unlock()
 	dir := m.dir(name)
 	md, err := readMetadata(dir)
 	if err != nil {

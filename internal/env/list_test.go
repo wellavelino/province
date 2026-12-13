@@ -2,6 +2,8 @@ package env
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -110,5 +112,42 @@ func TestShow(t *testing.T) {
 	_, err = r.m.Show(ctx, "nope")
 	if err == nil || errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("unknown env: %v", err)
+	}
+}
+
+func TestListToleratesCorruptMetadataAndSuffixedSSHHint(t *testing.T) {
+	r := newRig(t)
+	seed(t, r, Metadata{
+		Name:         "demo",
+		Host:         "pve1",
+		Node:         "pve1",
+		VMID:         105,
+		Status:       StatusBootstrapped,
+		TailscaleIP:  "100.64.0.7",
+		TailscaleDNS: "demo-1.tail-abc.ts.net",
+	})
+	if err := mkdirAll(r.dir("broken")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.dir("broken"), MetadataFile), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: "lxc"}}
+	views, err := r.m.List(ctx)
+	if err != nil {
+		t.Fatalf("list failed on corrupt entry: %v", err)
+	}
+	if len(views) != 2 {
+		t.Fatalf("views = %+v", views)
+	}
+	byName := map[string]View{}
+	for _, v := range views {
+		byName[v.Name] = v
+	}
+	if byName["broken"].LiveStatus != LiveUnknown || byName["broken"].Error == "" {
+		t.Fatalf("broken view = %+v", byName["broken"])
+	}
+	if byName["demo"].LiveStatus != "running" || byName["demo"].SSH != "ssh dev@demo-1" {
+		t.Fatalf("demo view = %+v", byName["demo"])
 	}
 }

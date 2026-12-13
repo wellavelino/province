@@ -8,7 +8,25 @@ import (
 	"github.com/wellavelino/province/internal/errs"
 )
 
-const resultPrefix = "PROVINCE_TS_IP="
+const (
+	resultPrefix = "PROVINCE_TS_IP="
+	dnsPrefix    = "PROVINCE_TS_DNS="
+)
+
+// ParseDNS returns the MagicDNS name reported on the last PROVINCE_TS_DNS=
+// line (without any trailing dot), or "" when none was reported. Callers must
+// still validate the returned name before trusting it.
+func ParseDNS(stdout string) string {
+	lines := strings.Split(stdout, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		v, ok := strings.CutPrefix(strings.TrimSpace(lines[i]), dnsPrefix)
+		if !ok {
+			continue
+		}
+		return strings.TrimSuffix(strings.TrimSpace(v), ".")
+	}
+	return ""
+}
 
 // ParseResult returns the Tailscale IPv4 address the script reported on its
 // last PROVINCE_TS_IP= line.

@@ -201,6 +201,12 @@ func TestParseResult(t *testing.T) {
 	if strings.Contains(err.Error(), "x\x1b") || errs.GuestOutput(err) != "x\x1b[2K" {
 		t.Fatalf("err = %q, guest output = %q", err, errs.GuestOutput(err))
 	}
+	if got := ParseDNS("PROVINCE_TS_IP=100.64.0.9\nPROVINCE_TS_DNS=demo-1.tail-abc.ts.net.\n"); got != "demo-1.tail-abc.ts.net" {
+		t.Fatalf("ParseDNS = %q", got)
+	}
+	if got := ParseDNS("PROVINCE_TS_IP=100.64.0.9\n"); got != "" {
+		t.Fatalf("ParseDNS without line = %q", got)
+	}
 }
 
 func TestPayloadTailscaleSSHOff(t *testing.T) {

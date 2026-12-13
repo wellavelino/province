@@ -55,6 +55,11 @@ func (m *Manager) Expose(ctx context.Context, name string, port int) (*ExposeRes
 	if err := validPort(port); err != nil {
 		return nil, err
 	}
+	unlock, err := m.lock(name, false)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	md, err := m.load(name)
 	if err != nil {
 		return nil, err
@@ -80,6 +85,11 @@ func (m *Manager) Expose(ctx context.Context, name string, port int) (*ExposeRes
 // Unexpose turns Funnel off in env name and clears the record. The caller
 // has the operator's confirmation (the CLI's --yes).
 func (m *Manager) Unexpose(ctx context.Context, name string) (*ExposeResult, error) {
+	unlock, err := m.lock(name, false)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	md, g, err := m.runningEnv(ctx, name, "unexpose")
 	if err != nil {
 		return nil, err

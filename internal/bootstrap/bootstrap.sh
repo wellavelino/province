@@ -288,9 +288,13 @@ join_tailnet() {
 }
 
 report() {
-  local ip
+  local ip dns=""
   ip=$(tailscale ip -4 | head -n 1)
+  dns=$(tailscale status --json --peers=false 2>/dev/null | sed -n 's/.*"DNSName"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)
   printf 'PROVINCE_TS_IP=%s\n' "$ip" >&3
+  if [ -n "$dns" ]; then
+    printf 'PROVINCE_TS_DNS=%s\n' "$dns" >&3
+  fi
 }
 
 main() {

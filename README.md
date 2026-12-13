@@ -110,7 +110,7 @@ Each archive also has a build provenance attestation. To check it, you need [gh]
 )
 ```
 
-Or build it with Go 1.27.4 or later (see `go.mod`). Get Go from [go.dev/dl](https://go.dev/dl/); an older Go (1.21 or later, such as Ubuntu 24.04's 1.22) downloads 1.27.4 by itself, unless `go env GOTOOLCHAIN` prints `local`. The binary goes to `$(go env GOPATH)/bin`, usually `~/go/bin`:
+Or build it with Go 1.27.5 or later (see `go.mod`). Get Go from [go.dev/dl](https://go.dev/dl/); an older Go (1.21 or later, such as Ubuntu 24.04's 1.22) downloads 1.27.5 by itself, unless `go env GOTOOLCHAIN` prints `local`. The binary goes to `$(go env GOPATH)/bin`, usually `~/go/bin`:
 
 ```
 go install github.com/wellavelino/province/cmd/province@latest
@@ -590,7 +590,7 @@ Incus hosts add no secret: the incus remote's client certificate lives in your I
 
 Requirements for `.claude/verify.sh` and the unit tests:
 
-- Go 1.27.4 or later (see `go.mod`), with cgo (a C compiler) for the race tests;
+- Go 1.27.5 or later (see `go.mod`), with cgo (a C compiler) for the race tests;
 - `bash`, [`jq`](https://jqlang.org/download/) and [`shellcheck`](https://github.com/koalaman/shellcheck#installing);
 - `staticcheck` and `govulncheck`, the versions CI pins: `go install honnef.co/go/tools/cmd/staticcheck@v0.8.2` and `go install golang.org/x/vuln/cmd/govulncheck@v1.9.0` (verify.sh skips each one that is not on `PATH`; CI does not).
 

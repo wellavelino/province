@@ -144,25 +144,27 @@ func (e *statusError) Error() string { return e.err.Error() }
 func (e *statusError) Unwrap() error { return e.err }
 
 // DeleteDeviceByHostname deletes the one device called hostname that
-// carries tag, and only if it holds address ip. It reports
-// false when there is no such device (or the one so named holds another
-// address), and refuses to guess when several are so named.
+// carries tag and holds address ip. It reports false when there is no such
+// device, and refuses to guess when several match all three.
 func (c *Client) DeleteDeviceByHostname(ctx context.Context, hostname, ip, tag string) (bool, error) {
+	if ip == "" {
+		return false, nil
+	}
 	devices, err := c.listDevices(ctx)
 	if err != nil {
 		return false, err
 	}
 	var match []device
 	for _, d := range devices {
-		if named(d, hostname, tag) {
+		if named(d, hostname, tag) && slices.Contains(d.Addresses, ip) {
 			match = append(match, d)
 		}
 	}
-	switch {
-	case len(match) > 1:
-		return false, fmt.Errorf("%d tailnet devices match %s (%s); delete the stale one in the admin console", len(match), hostname, ids(match))
-	case len(match) == 0 || ip == "" || !slices.Contains(match[0].Addresses, ip):
+	switch len(match) {
+	case 0:
 		return false, nil
+	case 1:
+		return true, c.DeleteDevice(ctx, match[0].ID)
 	}
-	return true, c.DeleteDevice(ctx, match[0].ID)
+	return false, fmt.Errorf("%d tailnet devices match %s at %s (%s); delete the stale one in the admin console", len(match), hostname, ip, ids(match))
 }
