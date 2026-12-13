@@ -12,9 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wellavelino/province/internal/bake"
 	"github.com/wellavelino/province/internal/bootstrap"
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
+	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/tfgen"
 	"github.com/wellavelino/province/internal/tofu"
 )
@@ -154,6 +156,16 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	}
 	b := m.backendFor(host)
 	dir := m.dir(o.Name)
+	var (
+		autoSpec bake.Spec
+		autoImgs []incus.Image
+	)
+	if md.Status == StatusPlanned && host.AutoBake() && recipe != nil {
+		autoSpec, autoImgs, err = m.resolveAutoImage(ctx, host, md, recipe)
+		if err != nil {
+			return nil, err
+		}
+	}
 	tf, p, keys, err := m.writePlan(ctx, b, md, host, dir)
 	if err != nil {
 		return nil, err
@@ -167,7 +179,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 	res := &CreateResult{Timings: timings, Name: o.Name, Host: host.Name, Backend: host.BackendName(), Kind: md.Kind, Dir: dir, Recipe: recipe,
 		ExposePort: md.ExposePort, Warnings: append([]string{}, p.Warnings...)}
 
-	if res.Image, err = m.imageStatus(ctx, host, md, recipe, o.Apply, timings); err != nil {
+	if res.Image, err = m.imageStatus(ctx, host, md, recipe, autoSpec, autoImgs, o.Apply, timings); err != nil {
 		return nil, err
 	}
 	if err := m.timed(timings, "tofu_init", func() error { return tf.Init(ctx, dir) }); err != nil {
@@ -286,12 +298,7 @@ func (m *Manager) resolve(o CreateOpts) (*Metadata, config.Host, *Recipe, error)
 		return nil, config.Host{}, nil, err
 	}
 	if md.Status == StatusPlanned {
-		// Fixed once the guest exists: a new image would replace it.
-		// While planned it follows the recipe: a planned env was never
-		// bootstrapped (StatusApplied is written before bootstrap), so a
-		// guest left by a failed apply has no user, tailnet node or data,
-		// and replacing it, as a --cpu or --ram change would, loses nothing.
-		if md.Image, err = m.autoImage(host, md, recipe); err != nil {
+		if err := m.autoImageCheck(host, md, recipe); err != nil {
 			return nil, config.Host{}, nil, err
 		}
 	}

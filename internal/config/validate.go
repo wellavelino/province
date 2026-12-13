@@ -114,6 +114,12 @@ func validateIncusHost(h Host, where string, add func(string, ...any)) {
 	if h.Bake != "" && h.Bake != BakeAuto {
 		add("%s: bake must be %s or unset, got %q", where, BakeAuto, h.Bake)
 	}
+	if h.BakeDisk < 0 {
+		add("%s: bake_disk must be positive, got %d", where, h.BakeDisk)
+	}
+	if h.BakeRAM < 0 || (h.BakeRAM > 0 && h.BakeRAM < 256) {
+		add("%s: bake_ram must be at least 256 MiB, got %d", where, h.BakeRAM)
+	}
 	if strings.ContainsAny(h.Image, " \t\n") {
 		add("%s: image %q must not contain spaces", where, h.Image)
 	}

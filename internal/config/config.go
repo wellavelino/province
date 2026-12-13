@@ -98,8 +98,14 @@ type Host struct {
 	FreePageReporting bool `yaml:"free_page_reporting"`
 	// Bake: auto makes env create use an image baked for the env's recipe
 	// (its packages and tools on top of image:), baking it the first time
-	// a recipe's content is seen. Incus hosts only; VMs only.
+	// a recipe's content is seen. Works for both VMs and containers.
 	Bake string `yaml:"bake"`
+	// BakeDisk is the builder root disk size in GiB for auto-baked and
+	// manual images on this host (default 4). For VMs, envs created from
+	// the image must have --disk >= bake_disk.
+	BakeDisk int `yaml:"bake_disk"`
+	// BakeRAM is the builder memory limit in MiB (default 2048).
+	BakeRAM int `yaml:"bake_ram"`
 
 	// Isolated: envs on this host reach the internet but not the LAN
 	// (private and link-local ranges, the host included) or the tailnet
@@ -177,11 +183,31 @@ func (h Host) BackendName() string {
 }
 
 // BakeAuto is the only value of a host's bake: setting.
-const BakeAuto = "auto"
+const (
+	BakeAuto        = "auto"
+	DefaultBakeDisk = 4    // GiB
+	DefaultBakeRAM  = 2048 // MiB
+)
 
 // AutoBake reports whether env create bakes and uses an image per recipe
 // on h (bake: auto).
 func (h Host) AutoBake() bool { return h.Bake == BakeAuto }
+
+// BakeDiskGiB returns h's builder disk size in GiB (default 4).
+func (h Host) BakeDiskGiB() int {
+	if h.BakeDisk > 0 {
+		return h.BakeDisk
+	}
+	return DefaultBakeDisk
+}
+
+// BakeRAMMiB returns h's builder memory limit in MiB (default 2048).
+func (h Host) BakeRAMMiB() int {
+	if h.BakeRAM > 0 {
+		return h.BakeRAM
+	}
+	return DefaultBakeRAM
+}
 
 // IsIncus reports whether h is an Incus host.
 func (h Host) IsIncus() bool { return h.BackendName() == BackendIncus }

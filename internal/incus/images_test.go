@@ -12,14 +12,14 @@ import (
 func TestImagesParsesAliases(t *testing.T) {
 	f := &runtest.Fake{T: t}
 	f.On([]string{"incus", "query", "box:/1.0/images?project=dev&recursion=1"}, runtest.Response{Stdout: `[
-{"fingerprint":"aaa","size":10,"created_at":"2026-12-01T10:00:00Z","aliases":[{"name":"province/auto/web-0123456789ab"}]},
-{"fingerprint":"bbb","size":20,"created_at":"2026-12-02T10:00:00.5Z","aliases":[]}]`})
+{"fingerprint":"aaa","type":"virtual-machine","cached":false,"size":10,"created_at":"2026-12-01T10:00:00Z","aliases":[{"name":"province/auto/web-0123456789ab"}]},
+{"fingerprint":"bbb","type":"container","cached":true,"update_source":{"alias":"debian/13"},"size":20,"created_at":"2026-12-02T10:00:00.5Z","aliases":[]}]`})
 	got, err := (&CLI{Runner: f, Remote: "box", Project: "dev"}).Images(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].Fingerprint != "aaa" || !slices.Equal(got[0].Aliases, []string{"province/auto/web-0123456789ab"}) ||
-		got[0].Size != 10 || got[0].CreatedAt.Day() != 1 || got[1].Aliases != nil || got[1].CreatedAt.Day() != 2 {
+	if len(got) != 2 || got[0].Fingerprint != "aaa" || got[0].Type != TypeVM || !slices.Equal(got[0].Aliases, []string{"province/auto/web-0123456789ab"}) ||
+		got[0].Size != 10 || got[0].CreatedAt.Day() != 1 || got[1].Aliases != nil || !got[1].Cached || got[1].UpdateSourceAlias != "debian/13" || got[1].Type != TypeContainer || got[1].CreatedAt.Day() != 2 {
 		t.Fatalf("got %+v", got)
 	}
 }
@@ -30,10 +30,11 @@ func TestImageStoreArgv(t *testing.T) {
 	c := &CLI{Runner: f, Remote: "box", Project: "dev"}
 	ctx := context.Background()
 	for _, err := range []error{
-		c.LaunchVM(ctx, "images:debian/13", "province-bake-x", 4, "fast", "lan"),
-		c.LaunchVM(ctx, "images:debian/13", "province-bake-y", 4, "default", ""),
+		c.LaunchBuilder(ctx, BuilderOpts{Image: "images:debian/13", Name: "province-bake-x", VM: true, DiskGiB: 4, Pool: "fast", Network: "lan"}),
+		c.LaunchBuilder(ctx, BuilderOpts{Image: "images:debian/13", Name: "province-bake-y", VM: false, CPU: 4, RAMMiB: 4096, DiskGiB: 8, Pool: "default"}),
 		c.Stop(ctx, "province-bake-x"),
-		c.Publish(ctx, "province-bake-x", "province/auto/web-0123456789ab"),
+		c.Publish(ctx, "province-bake-x", "province/auto/web-0123456789ab", false),
+		c.Publish(ctx, "province-bake-y", "province/custom", true),
 		c.DeleteInstance(ctx, "province-bake-x"),
 		c.DeleteImage(ctx, "aaa"),
 		c.DeleteAlias(ctx, "province/auto/web-0123456789ab"),
@@ -43,10 +44,11 @@ func TestImageStoreArgv(t *testing.T) {
 		}
 	}
 	want := []string{
-		"incus --project dev launch images:debian/13 box:province-bake-x --vm -c limits.cpu=2 -c limits.memory=2GiB --storage fast -d root,size=4GiB --network lan -q",
-		"incus --project dev launch images:debian/13 box:province-bake-y --vm -c limits.cpu=2 -c limits.memory=2GiB --storage default -d root,size=4GiB -q",
+		"incus --project dev launch images:debian/13 box:province-bake-x --vm -c limits.cpu=2 -c limits.memory=2048MiB --storage fast -d root,size=4GiB --network lan -q",
+		"incus --project dev launch images:debian/13 box:province-bake-y -c limits.cpu=4 -c limits.memory=4096MiB --storage default -d root,size=8GiB -q",
 		"incus --project dev stop box:province-bake-x",
 		"incus --project dev publish box:province-bake-x box: --alias province/auto/web-0123456789ab --compression none -q",
+		"incus --project dev publish box:province-bake-y box: --alias province/custom --reuse --compression none -q",
 		"incus --project dev delete --force box:province-bake-x",
 		"incus --project dev image delete box:aaa",
 		"incus --project dev image alias delete box:province/auto/web-0123456789ab",

@@ -14,9 +14,50 @@ import (
 func (a *app) imageCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "image",
-		Short: "List and prune the images Incus hosts with bake: auto baked (province/auto/...)",
+		Short: "Bake, list and prune Incus images (province/auto/... and custom aliases)",
 	}
-	cmd.AddCommand(a.imageListCmd(), a.imagePruneCmd())
+	cmd.AddCommand(a.imageBakeCmd(), a.imageListCmd(), a.imagePruneCmd())
+	return cmd
+}
+
+func (a *app) imageBakeCmd() *cobra.Command {
+	var o env.BakeOpts
+	cmd := &cobra.Command{
+		Use:   "bake",
+		Short: "Bake a reusable Incus VM or container image with bootstrap, recipe and optional cache-warming script",
+		Args:  exactArgs(0),
+		RunE: a.action(func(cmd *cobra.Command, _ []string) error {
+			m, err := a.manager()
+			if err != nil {
+				return err
+			}
+			res, err := m.BakeImage(cmd.Context(), o)
+			if err != nil {
+				return err
+			}
+			return a.emit(res, func(w io.Writer) {
+				if res.Action == env.ImageReused {
+					fmt.Fprintf(w, "Image %s on %s already exists (reused; pass --force to rebake)\n", res.Alias, res.Host)
+					return
+				}
+				fmt.Fprintf(w, "Baked %s image %s on %s (from %s, %d GiB disk, %d MiB RAM)\n",
+					res.Kind, res.Alias, res.Host, res.Base, res.DiskGiB, res.RAMMiB)
+			})
+		}),
+	}
+	f := cmd.Flags()
+	f.StringVar(&o.Host, "host", "", "target host (default: defaults.host)")
+	f.StringVar(&o.Recipe, "recipe", "", "recipe from the site config to bake (packages and tools only)")
+	f.StringVar(&o.Kind, "kind", "", "guest kind: vm (default) or lxc")
+	f.StringVar(&o.Base, "base", "", "base image (default: host image)")
+	f.StringVar(&o.Alias, "alias", "", "custom image alias (default: province/auto/<recipe>-<hash>)")
+	f.BoolVar(&o.Docker, "docker", false, "bake Docker installed and disabled")
+	f.IntVar(&o.Disk, "disk", 0, "builder root disk size in GiB (default: host bake_disk or 4)")
+	f.IntVar(&o.RAM, "ram", 0, "builder memory limit in MiB (default: host bake_ram or 2048)")
+	f.IntVar(&o.CPU, "cpu", 0, "builder vCPUs (default: 2)")
+	f.StringVar(&o.ScriptPath, "script", "", "host script run as root inside the builder to warm caches")
+	f.StringArrayVar(&o.Inputs, "input", nil, "host file copied next to the --script hook (repeatable)")
+	f.BoolVar(&o.Force, "force", false, "rebake and replace the alias even if it already exists")
 	return cmd
 }
 

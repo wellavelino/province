@@ -36,9 +36,18 @@ func withAutoBake(t *testing.T, r *rig) *incustest.Fake {
 
 func webAlias(t *testing.T, r *rig) string {
 	t.Helper()
+	return webAliasFor(t, r, KindVM, "")
+}
+
+func webAliasFor(t *testing.T, r *rig, kind, baseFP string) string {
+	t.Helper()
 	h, _ := r.m.Cfg.HostByName("box")
 	rc, _ := r.m.Cfg.ResolveRecipe("web")
-	a, err := r.m.bakeSpec(h, "web", rc, false).Alias()
+	tun := r.m.Cfg.Tailscale.Tun
+	if kind == KindVM {
+		tun = config.TunDevice
+	}
+	a, err := r.m.bakeSpec(h, kind, "web", rc, false, tun, baseFP).Alias()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,18 +178,16 @@ func TestAutoBakePlanDoesNotBake(t *testing.T) {
 	}
 }
 
-// What auto bake does not cover gets the host's image: a container (the
-// bake makes VM images), an env with no recipe, a host without bake: auto.
+// What auto bake does not cover gets the host's image: an env with no
+// recipe, or a host without bake: auto.
 func TestAutoBakeSkips(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		o    CreateOpts
 		off  bool
-		log  string
 	}{
-		{"container", CreateOpts{Name: "api", Host: "box", Recipe: "web", Apply: true}, false, "bakes VM images only"},
-		{"no recipe", CreateOpts{Name: "api", Host: "box", Kind: KindVM, Recipe: "none", Apply: true}, false, ""},
-		{"bake off", CreateOpts{Name: "api", Host: "box", Kind: KindVM, Recipe: "web", Apply: true}, true, ""},
+		{"no recipe", CreateOpts{Name: "api", Host: "box", Kind: KindVM, Recipe: "none", Apply: true}, false},
+		{"bake off", CreateOpts{Name: "api", Host: "box", Kind: KindVM, Recipe: "web", Apply: true}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
@@ -194,16 +201,138 @@ func TestAutoBakeSkips(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.Image != nil || callsMatching(r.j.Entries(), "LaunchVM") != 0 || callsMatching(r.j.Entries(), "box Images") != 0 {
+			if res.Image != nil || callsMatching(r.j.Entries(), "LaunchVM") != 0 || callsMatching(r.j.Entries(), "LaunchContainer") != 0 || callsMatching(r.j.Entries(), "box Images") != 0 {
 				t.Fatalf("image = %+v, calls = %q", res.Image, r.j.Entries())
 			}
 			if !strings.Contains(mainTF(t, r, "api"), `"image": "images:debian/13"`) {
 				t.Fatal("main.tf.json does not use the host's image")
 			}
-			if !strings.Contains(r.log.String(), tc.log) {
-				t.Fatalf("log lacks %q:\n%s", tc.log, r.log)
-			}
 		})
+	}
+}
+
+// bake: auto also bakes and reuses container images (skipping boot-cpus
+// and without the VM minimum disk check).
+func TestAutoBakeContainerBakesAndReuses(t *testing.T) {
+	r := newRig(t)
+	box := withAutoBake(t, r)
+	vmAlias := webAlias(t, r)
+	lxcAlias := webAliasFor(t, r, KindLXC, "")
+	if lxcAlias == vmAlias {
+		t.Fatal("container and VM auto aliases collided")
+	}
+	res, err := r.m.Create(ctx, CreateOpts{Name: "web1", Host: "box", Kind: KindLXC, Recipe: "web", Disk: 2, Apply: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Image == nil || res.Image.Alias != lxcAlias || res.Image.Action != ImageBaked {
+		t.Fatalf("first container image = %+v", res.Image)
+	}
+	if callsMatching(box.Calls(), "LaunchContainer") != 1 || callsMatching(box.Calls(), "LaunchVM") != 0 {
+		t.Fatalf("calls = %q", box.Calls())
+	}
+	res2, err := r.m.Create(ctx, CreateOpts{Name: "web2", Host: "box", Kind: KindLXC, Recipe: "web", Apply: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Image == nil || res2.Image.Alias != lxcAlias || res2.Image.Action != ImageReused {
+		t.Fatalf("second container image = %+v", res2.Image)
+	}
+	if callsMatching(box.Calls(), "LaunchContainer") != 1 {
+		t.Fatal("second container baked again")
+	}
+	// image list treats the baked container image as current.
+	imgs, err := r.m.Images(ctx)
+	if err != nil || len(imgs) != 1 || !imgs[0].Current || imgs[0].Alias != lxcAlias {
+		t.Fatalf("images = %+v, err = %v", imgs, err)
+	}
+}
+
+// When the base image's fingerprint changes (re-baked local base or
+// auto-updated cached upstream image), auto-bake derives a new alias and
+// marks the previous auto image stale.
+func TestAutoBakeBaseImageFreshness(t *testing.T) {
+	r := newRig(t)
+	box := withAutoBake(t, r)
+	box.ImageList = []incus.Image{{Fingerprint: "base-v1", Type: incus.TypeVM, Cached: true, UpdateSourceAlias: "debian/13"}}
+	res1, err := r.m.Create(ctx, CreateOpts{Name: "v1", Host: "box", Kind: KindVM, Recipe: "web", Apply: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Upstream base updates to base-v2.
+	box.ImageList = append(box.ImageList, incus.Image{Fingerprint: "base-v2", Type: incus.TypeVM, Cached: true, UpdateSourceAlias: "debian/13", CreatedAt: fixedNow.Add(time.Hour)})
+	res2, err := r.m.Create(ctx, CreateOpts{Name: "v2", Host: "box", Kind: KindVM, Recipe: "web", Apply: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Image.Alias == res1.Image.Alias || res2.Image.Action != ImageBaked {
+		t.Fatalf("base update did not trigger rebake: v1=%+v v2=%+v", res1.Image, res2.Image)
+	}
+	imgs, err := r.m.Images(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAlias := map[string]bool{}
+	for _, img := range imgs {
+		byAlias[img.Alias] = img.Current
+	}
+	if byAlias[res1.Image.Alias] || !byAlias[res2.Image.Alias] {
+		t.Fatalf("current map = %v", byAlias)
+	}
+}
+
+// bake_disk configures the builder disk size and the VM --disk floor.
+func TestAutoBakeConfigurableDisk(t *testing.T) {
+	r := newRig(t)
+	box := withAutoBake(t, r)
+	for i := range r.m.Cfg.Hosts {
+		if r.m.Cfg.Hosts[i].Name == "box" {
+			r.m.Cfg.Hosts[i].BakeDisk = 10
+			r.m.Cfg.Hosts[i].BakeRAM = 4096
+		}
+	}
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "small", Host: "box", Kind: KindVM, Recipe: "web", Disk: 8, Apply: true}); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "10 GiB") {
+		t.Fatalf("small disk: err = %v", err)
+	}
+	if _, err := r.m.Create(ctx, CreateOpts{Name: "ok", Host: "box", Kind: KindVM, Recipe: "web", Disk: 12, Apply: true}); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(box.Calls(), func(c string) bool { return strings.HasPrefix(c, "box LaunchVM ") })
+	if i < 0 || !strings.Contains(box.Calls()[i], " 10 default ") {
+		t.Fatalf("launch = %q", box.Calls())
+	}
+}
+
+func TestBakeImageManualAndForce(t *testing.T) {
+	r := newRig(t)
+	box := withAutoBake(t, r)
+	// Neither --recipe nor --alias is refused.
+	if _, err := r.m.BakeImage(ctx, BakeOpts{Host: "box"}); errs.KindOf(err) != errs.Refused {
+		t.Fatalf("empty bake: err = %v", err)
+	}
+	res, err := r.m.BakeImage(ctx, BakeOpts{Host: "box", Recipe: "web", Kind: KindVM, Disk: 8, RAM: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Action != ImageBaked || res.DiskGiB != 8 || res.RAMMiB != 4096 || !strings.HasPrefix(res.Alias, bake.Prefix+"web-") {
+		t.Fatalf("bake = %+v", res)
+	}
+	// Second run without --force reuses.
+	res2, err := r.m.BakeImage(ctx, BakeOpts{Host: "box", Recipe: "web", Kind: KindVM, Disk: 8, RAM: 4096})
+	if err != nil || res2.Action != ImageReused || res2.Alias != res.Alias {
+		t.Fatalf("reuse = %+v, err = %v", res2, err)
+	}
+	// Custom alias with --force replaces and cleans up orphaned old image.
+	box.ImageList = append(box.ImageList, incus.Image{Fingerprint: "old-custom-fp", Aliases: []string{"province/custom"}})
+	res3, err := r.m.BakeImage(ctx, BakeOpts{Host: "box", Kind: KindLXC, Alias: "province/custom", Docker: true, Force: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res3.Action != ImageBaked || res3.Alias != "province/custom" || res3.Kind != KindLXC {
+		t.Fatalf("force bake = %+v", res3)
+	}
+	if !slices.Contains(box.Calls(), "box DeleteImage old-custom-fp") {
+		t.Fatalf("old orphaned image not deleted: %q", box.Calls())
 	}
 }
 

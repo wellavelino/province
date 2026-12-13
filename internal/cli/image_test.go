@@ -95,3 +95,41 @@ func TestImageListAndPrune(t *testing.T) {
 		t.Fatalf("calls = %q", c)
 	}
 }
+
+func TestImageBakeCommand(t *testing.T) {
+	_, d, calls, _ := autoBakeWorld(t)
+	o := runCLI(t, d, "image", "bake", "--host", "box", "--recipe", "go", "--kind", "lxc", "--disk", "8", "--ram", "4096", "--json")
+	if o.code != 0 {
+		t.Fatalf("bake: %+v", o)
+	}
+	var res struct {
+		Host    string `json:"host"`
+		Alias   string `json:"alias"`
+		Kind    string `json:"kind"`
+		Action  string `json:"action"`
+		DiskGiB int    `json:"disk_gib"`
+		RAMMiB  int    `json:"ram_mib"`
+	}
+	decodeOne(t, o.stdout, &res)
+	if res.Host != "box" || res.Kind != "lxc" || res.Action != "baked" || res.DiskGiB != 8 || res.RAMMiB != 4096 || !strings.HasPrefix(res.Alias, "province/auto/go-") {
+		t.Fatalf("res = %+v", res)
+	}
+	// Second run without --force reuses.
+	o = runCLI(t, d, "image", "bake", "--host", "box", "--recipe", "go", "--kind", "lxc", "--disk", "8", "--ram", "4096")
+	if o.code != 0 || !strings.Contains(o.stdout, "already exists (reused") {
+		t.Fatalf("reuse: %+v", o)
+	}
+	// Missing both --recipe and --alias is refused (exit 2).
+	o = runCLI(t, d, "--json", "image", "bake", "--host", "box")
+	if o.code != 2 || !strings.Contains(o.stdout, `"code":"refused"`) {
+		t.Fatalf("empty bake: %+v", o)
+	}
+	// --force rebakes with custom alias.
+	o = runCLI(t, d, "image", "bake", "--host", "box", "--alias", "province/base", "--force")
+	if o.code != 0 || !strings.Contains(o.stdout, "Baked vm image province/base on box") {
+		t.Fatalf("custom alias: %+v", o)
+	}
+	if !strings.Contains(strings.Join(calls(), "\n"), "box Publish ") {
+		t.Fatalf("calls = %q", calls())
+	}
+}

@@ -103,13 +103,20 @@ apt-get update -q
 apt-get install -y -q curl ca-certificates sudo openssh-server
 ! id -u dev 2>/dev/null
 `)
-	// The real bake script, with an incus that runs the recipe phase, the
-	// file copies and the script phase in the container. The install phase
-	// (done above by hand: it needs systemd) and the seal are skipped, and
-	// nothing is published.
+	// The real `province image bake` command, with a stub incus that answers
+	// preflight queries and routes the recipe phase, hook file copies, and
+	// script phase into the Docker container (skipping install/seal/publish,
+	// which need systemd/Incus).
 	stubs := t.TempDir()
 	incus := `#!/usr/bin/env bash
 case "$1" in
+query)
+  case "$2" in
+  *"/1.0"|*"/1.0?"*) printf '{"environment":{"driver":"lxc | qemu"}}\n' ;;
+  *"/1.0/storage-pools"*) printf '[{"name":"default"}]\n' ;;
+  *"/1.0/images"*) printf '[]\n' ;;
+  *) printf '{}\n' ;;
+  esac ;;
 exec)
   while [ "$1" != -- ]; do shift; done
   shift
@@ -121,15 +128,14 @@ exec)
     "# province bake: recipe"* | "# province bake: script"*) printf '%s\n' "$payload" | docker exec -i "$C" bash -s ;;
     esac ;;
   esac ;;
-info) exit 1 ;;
 esac
 exit 0
 `
 	if err := os.WriteFile(filepath.Join(stubs, "incus"), []byte(incus), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("bash", "incus-bake-image.sh", "--recipe", "web", "--config", site, "--script", hook, "--input", lock)
-	cmd.Env = append(os.Environ(), "PROVINCE="+bin, "C="+name, "PATH="+stubs+":"+os.Getenv("PATH"))
+	cmd := exec.Command(bin, "--config", site, "image", "bake", "--recipe", "web", "--script", hook, "--input", lock)
+	cmd.Env = append(os.Environ(), "C="+name, "PATH="+stubs+":"+os.Getenv("PATH"))
 	bake, err := cmd.CombinedOutput()
 	t.Logf("bake:\n%s", bake)
 	if err != nil {
