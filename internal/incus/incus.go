@@ -62,6 +62,9 @@ type Client interface {
 	Server(ctx context.Context) (Server, error)
 	// Network returns the network called name.
 	Network(ctx context.Context, name string) (Network, error)
+	// HostAddresses returns the server's own global, non-private IP
+	// addresses, which an isolated env's network ACL blocks.
+	HostAddresses(ctx context.Context) ([]string, error)
 }
 
 // Server is what an Incus server reports about itself.

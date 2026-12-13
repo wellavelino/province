@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wellavelino/province/internal/config"
+	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/secrets"
 )
@@ -170,7 +171,8 @@ type Manager struct {
 	logMu         sync.Mutex
 }
 
-// backend returns the env's backend (incus when empty).
+// backend returns the env's backend (incus when empty). readMetadata
+// refuses Proxmox records, so an empty backend is never one.
 func (md *Metadata) backend() string {
 	if md.Backend == "" {
 		return config.BackendIncus
@@ -234,7 +236,29 @@ func readMetadata(dir string) (*Metadata, error) {
 	if err := json.Unmarshal(b, &md); err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, MetadataFile), err)
 	}
+	if err := refuseLegacyProxmox(b, &md, dir); err != nil {
+		return nil, err
+	}
 	return &md, nil
+}
+
+// refuseLegacyProxmox refuses a record written for a Proxmox guest by a
+// province from before the Proxmox backend moved to proxmox-transport:
+// backend proxmox, a vmid, or a Proxmox node (records from before backends
+// existed have no backend but always a node). Reading one as an Incus env
+// would show a running guest as never created, and destroy or gc would
+// then delete its state without touching the guest.
+func refuseLegacyProxmox(raw []byte, md *Metadata, dir string) error {
+	var legacy struct {
+		VMID int    `json:"vmid"`
+		Node string `json:"node"`
+	}
+	_ = json.Unmarshal(raw, &legacy)
+	if md.Backend != "proxmox" && legacy.VMID == 0 && legacy.Node == "" {
+		return nil
+	}
+	return errs.Refusedf("%s records a Proxmox guest (vmid %d on node %q) from before Proxmox support moved to proxmox-transport; province only manages Incus envs. Destroy it with province v0.1.x or by hand on the Proxmox host, then remove %s",
+		filepath.Join(dir, MetadataFile), legacy.VMID, legacy.Node, dir)
 }
 
 // writeMetadata replaces province.json atomically.

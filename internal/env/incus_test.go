@@ -182,7 +182,7 @@ func TestEnvOnHostThatChangedBackendIsRefused(t *testing.T) {
 	r := newRig(t)
 	withIncus(t, r)
 	seed(t, r, Metadata{Name: "api", Backend: "proxmox", Host: "box", Instance: "api", Status: StatusBootstrapped}) // legacy proxmox record
-	if _, err := r.m.Destroy(ctx, "api"); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "backend incus") {
+	if _, err := r.m.Destroy(ctx, "api"); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "proxmox-transport") {
 		t.Fatalf("destroy: %v", err)
 	}
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "api"}); err == nil {
@@ -217,12 +217,13 @@ func TestIncusIsolatedCreate(t *testing.T) {
 	r := newRig(t)
 	box := withIncus(t, r)
 	isolate(r, box)
+	box.HostAddrs = []string{"203.0.113.7"}
 	// Dry-run checks preflight without creating ACL, instance, or state_dir.
 	plan, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"box HasStoragePool default", "box Network incusbr0", "box Server"}
+	want := []string{"box HasStoragePool default", "box HostAddresses", "box Network incusbr0", "box Server"}
 	got := box.Calls()
 	slices.Sort(got)
 	slices.Sort(want)
@@ -244,6 +245,9 @@ func TestIncusIsolatedCreate(t *testing.T) {
 	}
 	if len(box.Created) != 1 || !box.Created[0].Isolated {
 		t.Fatalf("created instances = %+v", box.Created)
+	}
+	if !strings.Contains(box.CreatedACLs[0].Egress[0].Destination, "-203.0.113.6,203.0.113.8-") {
+		t.Fatalf("ACL does not block the host's own address: %+v", box.CreatedACLs[0])
 	}
 	if _, err := r.m.Destroy(ctx, "api"); err != nil {
 		t.Fatal(err)
@@ -277,6 +281,16 @@ func TestIncusIsolatedPreflight(t *testing.T) {
 			f.NetworkInfo["incusbr0"] = n
 		}, "api", `ipv4.address "auto"`},
 		"long env name": {func(*incustest.Fake) {}, strings.Repeat("a", 55), "at most 54 characters"},
+		// Without the host's own addresses the ACL could not block them:
+		// refuse rather than create an env that can reach the host.
+		"host addresses unreadable": {func(f *incustest.Fake) {
+			f.Fail = func(call string) error {
+				if call == "box HostAddresses" {
+					return errors.New("resources: permission denied")
+				}
+				return nil
+			}
+		}, "api", "could not read incus remote box's own addresses"},
 	}
 	for name, c := range cases {
 		r := newRig(t)
@@ -347,7 +361,7 @@ func TestIncusIsolatedProject(t *testing.T) {
 				t.Errorf("%s: env directory left behind: %v", name, err)
 			}
 			got := box.Calls()
-			want := []string{"box HasStoragePool default", "box Network incusbr0", "box Server"}
+			want := []string{"box HasStoragePool default", "box HostAddresses", "box Network incusbr0", "box Server"}
 			slices.Sort(got)
 			slices.Sort(want)
 			if !slices.Equal(got, want) {

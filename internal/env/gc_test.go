@@ -256,7 +256,7 @@ func TestGCReportsDestroyRefusals(t *testing.T) {
 	seed(t, r, Metadata{Name: "m", Backend: "proxmox", Host: "box2", Instance: "m", Status: StatusBootstrapped, ExpiresAt: fixedNow})
 	res, err := r.m.GC(ctx, true)
 	if err == nil || len(res.Envs) != 1 || res.Envs[0].Outcome != GCFailed || res.Envs[0].Code != errs.Refused ||
-		!strings.Contains(res.Envs[0].Error, "backend incus") {
+		!strings.Contains(res.Envs[0].Error, "proxmox-transport") {
 		t.Fatalf("res %+v, err %v", res, err)
 	}
 	if r.mutations() != 0 || !exists(r, "m") {

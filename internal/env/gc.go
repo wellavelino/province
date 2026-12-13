@@ -145,7 +145,7 @@ func (m *Manager) GC(ctx context.Context, yes bool) (*GCResult, error) {
 				Name:    entry.dir,
 				Outcome: GCFailed,
 				Error:   entry.err.Error(),
-				Code:    errs.Failed,
+				Code:    errs.KindOf(entry.err),
 			})
 			continue
 		}

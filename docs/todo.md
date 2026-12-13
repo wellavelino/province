@@ -10,41 +10,31 @@ Province does three things to one kind of object, the env:
 2. **Connect** it to your tailnet.
 3. **Configure** it with a recipe.
 
-Anything else belongs to the host platform (Proxmox, Incus) or to the user's recipe. A new feature has to fit one of the three, stay small, and work the same on every backend, or it does not go in. VMs are the stated exception: `--kind vm` works on Incus first, and Proxmox follows (planned, below).
+Anything else belongs to the host platform (Incus) or to the user's recipe. A new feature has to fit one of the three and stay small, or it does not go in. Proxmox hosts and moving guests between them no longer fit and moved to `proxmox-transport`.
 
 ## Open, in order
 
 ### Correctness and safety
 
-- [ ] **Lock every command that writes an env's record.** `env expose`, `env unexpose`, `env provision` and the re-home after `guest move` still write `province.json` without the per-env lock that create, destroy, gc and protect take.
-- [ ] **Re-home after a move:** validate the env name and use the state directory that matched, not the name in its record (`FindByGuest`).
-- [ ] **Print the MagicDNS name the node actually got** in the `ssh` hint, not the bare env name (Tailscale adds `-1` to a taken name).
-- [ ] **Second security audit.** Not examined yet: restoring a move archive from a guest that ran untrusted code; hosts with `insecure: true` while a guest shares their LAN.
-
-### Proxmox parity
-
-- [ ] **Full lifecycle on a real Proxmox host.** No CI equivalent (nested Proxmox needs KVM). By hand, on a spare, non-production host: `env create demo --recipe <r>`, `--apply`, `ssh`, `env provision demo`, `env destroy demo --yes`. Write down what broke.
-- [ ] **VMs on Proxmox.** Needs a cloud-init template with qemu-guest-agent. Until then `--kind vm` on a Proxmox host is refused.
-- [ ] **`isolated: true` on Proxmox:** the guest firewall, declared in the tofu config. Deferred (owner decision, 2026-11-13): envs use DHCP, so province does not know the gateway or DNS server to keep allowed; it is refused when the site config loads.
-- [ ] **Untrusted hosts on Proxmox,** once it has VMs and isolation.
+- [ ] **Second security audit** of the native Incus API client: the TLS pinning of `servercerts/<remote>.crt`, and the CLI fallback when no socket or remote config is found.
 
 ### Speed of untrusted VMs
 
 Measure before changing anything: `timings_ms` from `env create --json`, at least five runs each, before and after alternated.
 
-- [ ] **Explain the spread of `tofu_apply`.** On the test host it lands at either 4-7 s or 12-15 s. Time `incus init` and `incus start` directly against `tofu apply`, on a `dir` pool and on a copy-on-write pool (zfs, btrfs), to tell the provider from the storage.
+- [ ] **Measure `provision` on a copy-on-write pool.** With OpenTofu gone, `provision` is the Incus API's create and start. Compare a `dir` pool with zfs or btrfs.
 - [ ] **Trim the guest's boot in the baked image.** Waiting for the VM's agent is the largest part of a create, and most of it is the guest's own boot. Find what the agent waits on (`systemd-analyze critical-chain incus-agent.service`) and leave the rest out of the image.
 
 ### Later, if needed
 
-- [ ] `province init` for a remote Incus server or a Proxmox host (today: the local Incus only).
+- [ ] `province init` for a remote Incus server (today: the local Incus only).
 - [ ] An allowlist of outbound hosts for isolated envs, instead of "everything but the LAN".
 
 ## Future option: a microVM backend
 
 A microVM (Firecracker, Cloud Hypervisor, or QEMU's `microvm` machine type) boots a minimal kernel with no firmware and few devices, so it starts much faster than a full VM. It is the real answer to the boot time above.
 
-It is not done because Incus has no microVM instance type: its VMs are full QEMU machines with UEFI firmware. A microVM would therefore be a new backend, not a flag: its own kernel and root filesystem images, its own networking and isolation rules, its own way to run commands in the guest (there is no `incus-agent`), and its own tofu provider or none. That is against the rule above (same on every backend, stay small) and is "More backends" under another name.
+It is not done because Incus has no microVM instance type: its VMs are full QEMU machines with UEFI firmware. A microVM would therefore be a new backend, not a flag: its own kernel and root filesystem images, its own networking and isolation rules, its own way to run commands in the guest (there is no `incus-agent`), and its own client. That is against the rule above (same on every backend, stay small) and is "More backends" under another name.
 
 Reopen it when VM boot time, after the items under "Speed of untrusted VMs", still blocks a concrete use, and someone will own a second VM stack.
 
@@ -58,8 +48,7 @@ Each of these was considered and set aside. Reopen one only with a concrete need
 - **Nix, Ansible or cloud-init as something province knows about.** A recipe's `run` can call any of them.
 - **A pool of pre-booted VMs.** Incus-only state outside an env (naming, ACL, ownership, TTL at claim); a baked image already brings bootstrap to a few seconds.
 - **A private dotfiles repo.** Needs a credential in the guest; wait for a design that keeps it out of state and config.
-- **tofu parallelism flags set by province.** An env has one or two resources.
-- **Backups of long-lived envs.** They stay with the platform (Proxmox backup jobs, `incus export`).
+- **Backups of long-lived envs.** They stay with the platform (`incus export`, storage snapshots).
 
 ## Done
 
@@ -107,3 +96,4 @@ Each of these was considered and set aside. Reopen one only with a concrete need
 - [x] Release binaries: `.goreleaser.yaml` and `.github/workflows/release.yml` build Linux archives (amd64, arm64; macOS is still under development) with `checksums.txt` and a build provenance attestation on each pushed `vX.Y.Z` tag on `main`, published only once attested; CI builds a snapshot on every push; `--version` reports the tag; `install.sh` installs the right one after checking its sha256 (release workflow).
 - [x] Quiet by default: one `province: tofu <cmd>… done|failed (…)` line per tofu command, its output (the last 1 MiB, redacted) only on failure, guest output only on failure; `-v`/`--verbose` streams everything as before.
 - [x] An auth key per host: `auth_key_env` (`TS_AUTHKEY_<SUFFIX>`, default `TS_AUTHKEY`), so hosts with different tags each join with a key tagged with theirs; an untrusted host may not share a trusted host's key.
+- [x] After the Proxmox split: records of Proxmox guests and site files with Proxmox settings are refused, naming proxmox-transport, instead of being read as Incus; an isolated plan fails when the host's own addresses cannot be read, rather than creating an ACL that lets the env reach the host.

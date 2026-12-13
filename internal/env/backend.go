@@ -44,7 +44,7 @@ type backend interface {
 	lookup(ctx context.Context) (func(md *Metadata) found, error)
 }
 
-// found is what one listing shows at env md's recorded address (VMID or
+// found is what one listing shows at env md's recorded address (its
 // instance name).
 type found struct {
 	Present  bool   // a guest is there
@@ -188,7 +188,10 @@ func (b incusBackend) plan(ctx context.Context, md *Metadata) (planned, error) {
 		srv       incus.Server
 		srvErr    error
 		hostAddrs []string
-		wg        sync.WaitGroup
+		// hostAddrsErr fails an isolated plan: without the host's own
+		// public addresses the ACL would let the env reach the host.
+		hostAddrsErr error
+		wg           sync.WaitGroup
 	)
 	wg.Add(1)
 	go func() {
@@ -201,15 +204,11 @@ func (b incusBackend) plan(ctx context.Context, md *Metadata) (planned, error) {
 			defer wg.Done()
 			netInfo, netErr = c.Network(ctx, h.Network)
 		}()
-		if ha, ok := c.(hostAddresser); ok {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				if addrs, err := ha.HostAddresses(ctx); err == nil {
-					hostAddrs = addrs
-				}
-			}()
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			hostAddrs, hostAddrsErr = c.HostAddresses(ctx)
+		}()
 	} else if h.Network != "" {
 		wg.Add(1)
 		go func() {
@@ -259,13 +258,10 @@ func (b incusBackend) plan(ctx context.Context, md *Metadata) (planned, error) {
 	if err != nil {
 		return planned{}, err
 	}
+	if hostAddrsErr != nil {
+		return planned{}, errs.Preflightf("host %s is isolated, but province could not read incus remote %s's own addresses, which the network ACL must block: %v (see `incus query %s:/1.0/resources`)", h.Name, h.Remote, hostAddrsErr, h.Remote)
+	}
 	return planned{Gateways: gws, HostAddresses: hostAddrs}, nil
-}
-
-// hostAddresser is an optional incus.Client capability returning the server's
-// own global non-private IP addresses for isolated ACL exclusion.
-type hostAddresser interface {
-	HostAddresses(ctx context.Context) ([]string, error)
 }
 
 // checkIsolated validates server ACL support and extracts gateway addresses
