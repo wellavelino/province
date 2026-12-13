@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wellavelino/province/internal/proxmox"
+	"github.com/wellavelino/province/internal/incus"
 )
 
 // runAt runs the CLI with the clock at now.
@@ -40,7 +40,7 @@ func TestTTLAndGC(t *testing.T) {
 	if o := w.runAt(t0, "--json", "env", "create", "demo", "--apply", "--ttl", "2h"); o.code != 0 {
 		t.Fatalf("create: %+v", o)
 	}
-	w.api["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: "lxc"}}
+	w.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
 
 	var list struct{ Envs []map[string]any }
 	o := w.runAt(t0.Add(time.Hour), "--json", "env", "list")
@@ -125,7 +125,7 @@ func TestProtectCommand(t *testing.T) {
 	if o := w.run("env", "create", "demo", "--apply", "--protect"); o.code != 0 {
 		t.Fatalf("create: %+v", o)
 	}
-	w.api["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: "lxc"}}
+	w.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
 	before := w.calls()
 	o := w.run("--json", "env", "destroy", "demo", "--yes")
 	var doc errorDoc

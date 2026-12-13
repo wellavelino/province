@@ -25,7 +25,7 @@ const (
 func exposable(t *testing.T, r *rig) {
 	t.Helper()
 	bootstrapped(t, r)
-	r.hosts["pve1"].ExecOuts = map[string]string{statusCmd: statusFunnelOK}
+	r.incus["box1"].ExecOuts = map[string]string{statusCmd: statusFunnelOK}
 }
 
 func TestExposePublishesAndRecordsURL(t *testing.T) {
@@ -35,7 +35,7 @@ func TestExposePublishesAndRecordsURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"pve1 Exec 105 true", "pve1 Exec 105 " + statusCmd, "pve1 Exec 105 " + funnelCmd}
+	want := []string{"box1 Instances", "box1 Exec demo " + statusCmd, "box1 Exec demo " + funnelCmd}
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -69,12 +69,12 @@ func TestExposeRefusalsTouchNothing(t *testing.T) {
 	}{
 		"port 0":        {0, "running", "between 1 and 65535"},
 		"port too high": {70000, "running", "between 1 and 65535"},
-		"stopped":       {3000, "stopped", "`pct start 105` on pve1"},
+		"stopped":       {3000, "stopped", "`incus start box1:demo`"},
 	}
 	for name, c := range cases {
 		r := newRig(t)
 		exposable(t, r)
-		r.clients["pve1"].Guests[0].Status = c.state
+		r.incus["box1"].List[0].Status = c.state
 		_, err := r.m.Expose(ctx, "demo", c.port)
 		if errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v", name, err)
@@ -91,7 +91,7 @@ func TestExposeRefusalsTouchNothing(t *testing.T) {
 
 	// A planned env has no guest to publish from.
 	r := newRig(t)
-	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", Status: StatusPlanned})
+	seed(t, r, Metadata{Name: "demo", Backend: "incus", Host: "box1", Status: StatusPlanned})
 	if _, err := r.m.Expose(ctx, "demo", 3000); errs.KindOf(err) != errs.Refused || r.mutations() != 0 {
 		t.Fatalf("planned: err = %v, calls %v", err, r.j.Entries())
 	}
@@ -102,7 +102,7 @@ func TestExposeFunnelNotAllowedHint(t *testing.T) {
 	// would otherwise exit 0 after printing an enablement link.
 	r := newRig(t)
 	exposable(t, r)
-	r.hosts["pve1"].ExecOuts[statusCmd] = statusNoFunnel
+	r.incus["box1"].ExecOuts[statusCmd] = statusNoFunnel
 	_, err := r.m.Expose(ctx, "demo", 3000)
 	if errs.KindOf(err) != errs.Preflight ||
 		!strings.Contains(err.Error(), `the "funnel" node attribute is not set`) ||
@@ -110,7 +110,7 @@ func TestExposeFunnelNotAllowedHint(t *testing.T) {
 		!strings.Contains(err.Error(), "enable HTTPS certificates (DNS page)") {
 		t.Fatalf("err = %v", err)
 	}
-	if slices.Contains(r.j.Entries(), "pve1 Exec 105 "+funnelCmd) {
+	if slices.Contains(r.j.Entries(), "box1 Exec demo "+funnelCmd) {
 		t.Fatal("ran tailscale funnel without the capability")
 	}
 	if md := r.metadata(t, "demo"); md.ExposePort != 0 || md.PublicURL != "" {
@@ -126,9 +126,9 @@ func TestExposeFunnelNotAllowedHint(t *testing.T) {
 	for msg, hint := range stderr {
 		r := newRig(t)
 		exposable(t, r)
-		r.hosts["pve1"].Fail = func(call string) error {
+		r.incus["box1"].Fail = func(call string) error {
 			if strings.HasSuffix(call, funnelCmd) {
-				return &run.ExitError{Cmd: "ssh pve1 pct exec 105 -- tailscale funnel", Code: 1, Stderr: msg}
+				return &run.ExitError{Cmd: "incus exec box1:demo -- tailscale funnel", Code: 1, Stderr: msg}
 			}
 			return nil
 		}
@@ -175,14 +175,14 @@ func TestUnexpose(t *testing.T) {
 	}
 
 	// Stopped: refused, record kept (the funnel config comes back on start).
-	r.clients["pve1"].Guests[0].Status = "stopped"
-	if _, err := r.m.Unexpose(ctx, "demo"); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "pct start 105") {
+	r.incus["box1"].List[0].Status = "stopped"
+	if _, err := r.m.Unexpose(ctx, "demo"); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "incus start box1:demo") {
 		t.Fatalf("stopped: err = %v", err)
 	}
-	r.clients["pve1"].Guests[0].Status = "running"
+	r.incus["box1"].List[0].Status = "running"
 
 	// A failure keeps the record.
-	r.hosts["pve1"].Fail = func(call string) error {
+	r.incus["box1"].Fail = func(call string) error {
 		if strings.HasSuffix(call, unexposeCmd) {
 			return errors.New("connection reset")
 		}
@@ -195,12 +195,12 @@ func TestUnexpose(t *testing.T) {
 		t.Fatalf("metadata after failure = %+v", md)
 	}
 
-	r.hosts["pve1"].Fail = nil
+	r.incus["box1"].Fail = nil
 	res, err := r.m.Unexpose(ctx, "demo")
 	if err != nil || res.Exposed || res.PublicURL != "" {
 		t.Fatalf("res = %+v, %v", res, err)
 	}
-	if e := r.j.Entries(); e[len(e)-1] != "pve1 Exec 105 "+unexposeCmd {
+	if e := r.j.Entries(); e[len(e)-1] != "box1 Exec demo "+unexposeCmd {
 		t.Fatalf("calls = %v", e)
 	}
 	if md := r.metadata(t, "demo"); md.ExposePort != 0 || md.PublicURL != "" {
@@ -208,9 +208,9 @@ func TestUnexpose(t *testing.T) {
 	}
 
 	// Already off ("handler does not exist") is success.
-	r.hosts["pve1"].Fail = func(call string) error {
+	r.incus["box1"].Fail = func(call string) error {
 		if strings.HasSuffix(call, unexposeCmd) {
-			return &run.ExitError{Cmd: "ssh", Code: 1, Stderr: "error: failed to remove web serve: handler does not exist"}
+			return &run.ExitError{Cmd: "incus", Code: 1, Stderr: "error: failed to remove web serve: handler does not exist"}
 		}
 		return nil
 	}
@@ -247,13 +247,13 @@ func TestCreateExposeIsRecordedAndAppliedAfterBootstrap(t *testing.T) {
 	}
 	// Apply without repeating --expose keeps the recorded port and
 	// publishes it right after the bootstrap.
-	r.hosts["pve1"].ExecOuts = map[string]string{statusCmd: statusFunnelOK}
+	r.incus["box1"].ExecOuts = map[string]string{statusCmd: statusFunnelOK}
 	res, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true, Yes: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := r.j.Entries()
-	if want := []string{"pve1 Exec 105 bash -s", "pve1 Exec 105 " + statusCmd, "pve1 Exec 105 " + funnelCmd}; !slices.Equal(e[len(e)-3:], want) {
+	if want := []string{"box1 Exec demo bash -s", "box1 Exec demo " + statusCmd, "box1 Exec demo " + funnelCmd}; !slices.Equal(e[len(e)-3:], want) {
 		t.Fatalf("calls = %v", e)
 	}
 	if res.PublicURL != demoURL || res.ExposePort != 3000 {
@@ -270,7 +270,7 @@ func TestCreateExposeIsRecordedAndAppliedAfterBootstrap(t *testing.T) {
 
 func TestCreateExposeFailureKeepsTheBootstrappedEnv(t *testing.T) {
 	r := newRig(t)
-	r.hosts["pve1"].ExecOuts = map[string]string{statusCmd: statusNoFunnel}
+	r.incus["box1"].ExecOuts = map[string]string{statusCmd: statusNoFunnel}
 	_, err := r.m.Create(ctx, CreateOpts{Name: "demo", Expose: 3000, Apply: true, Yes: true})
 	// The guest exists: a failure after changes (exit 1), with the retry.
 	if errs.KindOf(err) != errs.Failed || !strings.Contains(err.Error(), "province env expose demo --port 3000 --yes") ||

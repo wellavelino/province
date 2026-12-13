@@ -69,7 +69,7 @@ func TestUntrustedCreateRefusals(t *testing.T) {
 		"recorded ttl":             {seed: &Metadata{Kind: KindVM, TTL: "48h0m0s"}, o: CreateOpts{Apply: true}, want: "max_ttl"},
 		"recorded lxc, --kind lxc": {seed: &Metadata{Kind: KindLXC}, o: CreateOpts{Kind: KindLXC}, want: "--kind lxc"},
 		"recorded protected":       {seed: &Metadata{Kind: KindVM, Protected: true}, o: CreateOpts{Apply: true}, want: "protected"},
-		"recorded other tag":       {seed: &Metadata{Kind: KindVM, Status: StatusBootstrapFailed, VMID: 0, Tag: "tag:dev"}, o: CreateOpts{Apply: true}, want: "tag:dev"},
+		"recorded other tag":       {seed: &Metadata{Kind: KindVM, Status: StatusBootstrapFailed, Tag: "tag:dev"}, o: CreateOpts{Apply: true}, want: "tag:dev"},
 		"counting ttl too long":    {seed: &Metadata{Kind: KindVM, Status: StatusBootstrapFailed, TTL: "48h0m0s", ExpiresAt: fixedNow.Add(time.Hour), Tag: "tag:agent"}, o: CreateOpts{Apply: true}, want: "destroy it and plan it again"},
 		"ttl renewal":              {seed: &Metadata{Kind: KindVM, Status: StatusBootstrapFailed, TTL: "24h0m0s", ExpiresAt: fixedNow.Add(time.Hour), Tag: "tag:agent"}, o: CreateOpts{Apply: true, TTL: time.Hour}, want: "already counting"},
 	}

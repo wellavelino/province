@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/wellavelino/province/internal/proxmox"
+	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/tailscale"
 )
 
@@ -35,7 +35,7 @@ func destroyWithDevices(t *testing.T, md Metadata, devices string) (*DestroyResu
 	t.Helper()
 	r := newRig(t)
 	seed(t, r, md)
-	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
+	r.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
 	c, reqs := tailnetServer(t, devices)
 	r.m.Tailnet = c
 	res, err := r.m.Destroy(ctx, "demo")
@@ -70,8 +70,8 @@ func notRevoked(res *DestroyResult) bool {
 
 // Destroy deletes only the env's own tailnet device, never a namesake.
 func TestDestroyDeletesOnlyTheEnvsOwnDevice(t *testing.T) {
-	joined := Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapped, TailscaleIP: "100.64.0.7"}
-	failed := Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapFailed}
+	joined := Metadata{Name: "demo", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "demo", Status: StatusBootstrapped, TailscaleIP: "100.64.0.7"}
+	failed := Metadata{Name: "demo", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "demo", Status: StatusBootstrapFailed}
 
 	t.Run("own_node", func(t *testing.T) {
 		res, reqs := destroyWithDevices(t, joined, devicesJSON(devOwn))
@@ -121,7 +121,7 @@ func TestDestroyDeletesOnlyTheEnvsOwnDevice(t *testing.T) {
 // With a device ID recorded at bootstrap, destroy deletes that device
 // whatever its name now is, and no namesake.
 func TestDestroyDeletesTheRecordedDeviceID(t *testing.T) {
-	md := Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapped,
+	md := Metadata{Name: "demo", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "demo", Status: StatusBootstrapped,
 		TailscaleIP: "100.64.0.7", TailscaleDeviceID: "ENV-DEVICE"}
 	res, reqs := destroyWithDevices(t, md, devicesJSON(devRenamed, devNamesake))
 	if !slices.Equal(reqs, []string{"DELETE /api/v2/device/ENV-DEVICE"}) || len(res.Warnings) != 0 {
@@ -190,7 +190,7 @@ func TestCreateRecordsAndUsesTheHostTag(t *testing.T) {
 	if md.Tag != "tag:agent" || md.TailscaleDeviceID != "AGENT-DEVICE" {
 		t.Fatalf("tag %q, device id %q", md.Tag, md.TailscaleDeviceID)
 	}
-	stdins := r.hosts["pve1"].ExecStdins()
+	stdins := r.incus["box1"].ExecStdins()
 	if !strings.Contains(stdins[len(stdins)-1], "P_TAG=tag:agent\n") {
 		t.Fatal("bootstrap did not advertise the host's tag")
 	}
@@ -212,7 +212,7 @@ func TestCreateWarningNamesTheHostTag(t *testing.T) {
 }
 
 func TestDestroyUsesTheRecordedTag(t *testing.T) {
-	md := Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapped, TailscaleIP: "100.64.0.7", Tag: "tag:agent"}
+	md := Metadata{Name: "demo", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "demo", Status: StatusBootstrapped, TailscaleIP: "100.64.0.7", Tag: "tag:agent"}
 	res, reqs := destroyWithDevices(t, md, devicesJSON(devOwn, devAgent))
 	if d := deletes(reqs); !slices.Equal(d, []string{"AGENT-DEVICE"}) || notRevoked(res) {
 		t.Fatalf("deletes=%v warnings=%q", d, res.Warnings)
@@ -225,13 +225,13 @@ func TestRecordedTagIsFrozenOnceApplied(t *testing.T) {
 	r := newRig(t)
 	r.m.Cfg.Recipes = nil
 	r.m.Cfg.Hosts[0].Tag = "tag:new"
-	seed(t, r, Metadata{Name: "demo", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapFailed, Tag: "tag:old"},
-		Metadata{Name: "plan", Host: "pve1", Node: "pve1", Status: StatusPlanned, Tag: "tag:old"})
-	r.clients["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: proxmox.TypeLXC}}
+	seed(t, r, Metadata{Name: "demo", Backend: "incus", Kind: KindLXC, Host: "box1", Instance: "demo", Status: StatusBootstrapFailed, Tag: "tag:old"},
+		Metadata{Name: "plan", Backend: "incus", Kind: KindLXC, Host: "box1", Status: StatusPlanned, Tag: "tag:old"})
+	r.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo", Apply: true}); err != nil {
 		t.Fatal(err)
 	}
-	stdins := r.hosts["pve1"].ExecStdins()
+	stdins := r.incus["box1"].ExecStdins()
 	if md := r.metadata(t, "demo"); md.Tag != "tag:old" || !strings.Contains(stdins[len(stdins)-1], "P_TAG=tag:old\n") {
 		t.Fatalf("applied env's tag changed: %q", md.Tag)
 	}

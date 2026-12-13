@@ -31,18 +31,16 @@ func incusWorld(t *testing.T) (*world, Deps, *incustest.Fake) {
 	d := w.deps()
 	d.NewIncus = func(h config.Host, log io.Writer) incus.Client {
 		w.incusLogs = append(w.incusLogs, log)
-		if h.Remote != "box" {
-			t.Errorf("incus client for remote %q", h.Remote)
+		if h.Name == "box" {
+			return box
 		}
-		return box
+		return w.incus[h.Name]
 	}
 	return w, d, box
 }
 
-func TestIncusCreateNeedsNoProxmoxToken(t *testing.T) {
-	w, d, box := incusWorld(t)
-	delete(w.env, "PROXMOX_VE_API_TOKEN")
-	delete(w.env, "PROVINCE_TOKEN_PVE2")
+func TestIncusCreateWithRecipe(t *testing.T) {
+	_, d, box := incusWorld(t)
 	o := runCLI(t, d, "env", "create", "api", "--host", "box", "--recipe", "go", "--apply", "--json")
 	if o.code != 0 {
 		t.Fatalf("%+v", o)
@@ -60,9 +58,6 @@ func TestIncusCreateNeedsNoProxmoxToken(t *testing.T) {
 	}
 	if res.Backend != "incus" || res.Instance != "api" || res.Recipe.Name != "go" || !slices.Equal(res.Recipe.Tools, []string{"go@1.24"}) {
 		t.Fatalf("result = %+v", res)
-	}
-	if !slices.Equal(w.tofuTok, []string{""}) {
-		t.Fatalf("tofu tokens = %q, want one empty", w.tofuTok)
 	}
 	if calls := box.Calls(); len(calls) != 3 || calls[1] != "box Exec api bash -s" || calls[2] != "box Exec api bash -s" {
 		t.Fatalf("incus calls = %v", calls)
@@ -90,19 +85,8 @@ func TestIncusHumanOutputAndProvision(t *testing.T) {
 	}
 }
 
-func TestGuestMoveRefusesIncusHosts(t *testing.T) {
-	w, d, _ := incusWorld(t)
-	o := runCLI(t, d, "guest", "move", "105", "--from", "pve1", "--to", "box", "--yes")
-	if o.code != 2 || !strings.Contains(o.stderr, "Proxmox hosts only") {
-		t.Fatalf("%+v", o)
-	}
-	if w.calls() != 0 {
-		t.Fatalf("calls: %v", w.j.Entries())
-	}
-}
-
-func TestKindVMOnIncusAndRefusedOnProxmox(t *testing.T) {
-	w, d, box := incusWorld(t)
+func TestKindVMOnIncus(t *testing.T) {
+	_, d, box := incusWorld(t)
 	o := runCLI(t, d, "env", "create", "api", "--host", "box", "--kind", "vm", "--apply", "--json")
 	if o.code != 0 {
 		t.Fatalf("%+v", o)
@@ -117,20 +101,6 @@ func TestKindVMOnIncusAndRefusedOnProxmox(t *testing.T) {
 	}
 	if calls := box.Calls(); !slices.Contains(calls, "box Exec api true") {
 		t.Fatalf("no agent wait: %v", calls)
-	}
-
-	before := len(w.j.Entries())
-	o = runCLI(t, d, "--json", "env", "create", "web", "--host", "pve1", "--kind", "vm")
-	if o.code != 2 {
-		t.Fatalf("exit = %d, want 2: %+v", o.code, o)
-	}
-	var doc map[string]string
-	decodeOne(t, o.stdout, &doc)
-	if doc["code"] != "refused" || !strings.Contains(doc["error"], "needs a cloud-init template with qemu-guest-agent (planned)") {
-		t.Fatalf("error doc = %v", doc)
-	}
-	if len(w.j.Entries()) != before {
-		t.Fatalf("calls after refusal: %v", w.j.Entries()[before:])
 	}
 }
 

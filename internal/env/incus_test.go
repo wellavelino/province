@@ -24,12 +24,7 @@ func withIncus(t *testing.T, r *rig) *incustest.Fake {
 	f := &incustest.Fake{Name: "box", Journal: r.j, Pools: []string{"default"}, Networks: []string{"incusbr0"},
 		ExecOut: "apt noise\nPROVINCE_TS_IP=100.64.0.9\n", ExecOuts: map[string]string{"nproc": "2\n"},
 		ServerInfo: incus.Server{Driver: "lxc | qemu"}}
-	r.m.Incus = func(h config.Host) incus.Client {
-		if h.Name != "box" {
-			t.Errorf("incus client asked for %s", h.Name)
-		}
-		return f
-	}
+	r.incus["box"] = f
 	r.tofu.Outputs = map[string]json.RawMessage{"name": json.RawMessage(`"api"`)}
 	return f
 }
@@ -46,11 +41,8 @@ func TestIncusCreateApply(t *testing.T) {
 	if got := r.j.Entries(); !slices.Equal(got, want) {
 		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if r.apiCalls() != 0 {
-		t.Fatal("a Proxmox API was asked about an Incus env")
-	}
 	md := r.metadata(t, "api")
-	if md.Backend != config.BackendIncus || md.Instance != "api" || md.VMID != 0 || md.Status != StatusBootstrapped || md.TailscaleIP != "100.64.0.9" {
+	if md.Backend != config.BackendIncus || md.Instance != "api" || md.Status != StatusBootstrapped || md.TailscaleIP != "100.64.0.9" {
 		t.Fatalf("metadata = %+v", md)
 	}
 	if res.Instance != "api" || res.Backend != "incus" || res.SSH != "ssh dev@api" {
@@ -86,10 +78,10 @@ func TestIncusListShowAndProvisionRefusalWhenStopped(t *testing.T) {
 	seed(t, r,
 		Metadata{Name: "api", Backend: "incus", Host: "box", Instance: "api", Status: StatusBootstrapped},
 		Metadata{Name: "gone", Backend: "incus", Host: "box", Instance: "gone", Status: StatusBootstrapped},
-		Metadata{Name: "web", Host: "pve1", Node: "pve1", VMID: 105, Status: StatusBootstrapped},
+		Metadata{Name: "web", Backend: "incus", Host: "box1", Instance: "web", Status: StatusBootstrapped},
 	)
 	box.List = []incus.Instance{{Name: "api", Type: "container", Status: "stopped", Env: "api"}}
-	r.clients["pve1"].Guests = nil
+	r.incus["box1"].List = nil
 	views, err := r.m.List(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +185,7 @@ func TestIncusDestroyNeverStopsANamesake(t *testing.T) {
 func TestEnvOnHostThatChangedBackendIsRefused(t *testing.T) {
 	r := newRig(t)
 	withIncus(t, r)
-	seed(t, r, Metadata{Name: "api", Host: "box", VMID: 105, Status: StatusBootstrapped}) // recorded as proxmox
+	seed(t, r, Metadata{Name: "api", Backend: "proxmox", Host: "box", Instance: "api", Status: StatusBootstrapped}) // legacy proxmox record
 	if _, err := r.m.Destroy(ctx, "api"); errs.KindOf(err) != errs.Refused || !strings.Contains(err.Error(), "backend incus") {
 		t.Fatalf("destroy: %v", err)
 	}

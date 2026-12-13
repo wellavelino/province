@@ -53,7 +53,6 @@ type CreateResult struct {
 	Status      Status   `json:"status"`
 	Backend     string   `json:"backend"`
 	Kind        string   `json:"kind"`
-	VMID        int      `json:"vmid,omitempty"`
 	Instance    string   `json:"instance,omitempty"`
 	Recipe      *Recipe  `json:"recipe,omitempty"`
 	TailscaleIP string   `json:"tailscale_ip,omitempty"`
@@ -165,7 +164,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		timings["total"] = m.Now().Sub(start).Milliseconds()
 		m.logTimings("timings", timings, createPhases)
 	}()
-	res := &CreateResult{Timings: timings, Name: o.Name, Host: host.Name, Backend: host.BackendName(), Kind: md.Kind, Dir: dir, VMID: p.VMID, Recipe: recipe,
+	res := &CreateResult{Timings: timings, Name: o.Name, Host: host.Name, Backend: host.BackendName(), Kind: md.Kind, Dir: dir, Recipe: recipe,
 		ExposePort: md.ExposePort, Warnings: append([]string{}, p.Warnings...)}
 
 	if res.Image, err = m.imageStatus(ctx, host, md, recipe, o.Apply, timings); err != nil {
@@ -207,7 +206,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 			}
 		}
 	}
-	res.Status, res.VMID, res.Instance, res.TailscaleIP, res.PublicURL, res.Changes = md.Status, md.VMID, md.Instance, ip, md.PublicURL, true
+	res.Status, res.Instance, res.TailscaleIP, res.PublicURL, res.Changes = md.Status, md.Instance, ip, md.PublicURL, true
 	res.SSH = m.sshHintFor(md)
 	res.options(md)
 	// A failed publish or recipe leaves a bootstrapped, usable env: the
@@ -231,9 +230,6 @@ func (m *Manager) resolve(o CreateOpts) (*Metadata, config.Host, *Recipe, error)
 		md = nil
 	case err != nil:
 		return nil, config.Host{}, nil, err
-	case o.Apply && md.TofuOutOfSync:
-		// The recorded guest moved but tofu still tracks the old one.
-		return nil, config.Host{}, nil, md.refuseOutOfSync("tofu apply")
 	case md.Status == StatusBootstrapped:
 		return nil, config.Host{}, nil, errs.Refusedf("env %s already exists on %s (%s); destroy it first", o.Name, md.Host, md.guestLabel())
 	}
@@ -270,7 +266,7 @@ func (m *Manager) resolve(o CreateOpts) (*Metadata, config.Host, *Recipe, error)
 	} else if md.Recipe == "" && recipe != nil {
 		md.Recipe = recipe.Name
 	}
-	md.Host, md.Node = host.Name, host.Node
+	md.Host = host.Name
 	md.CPU = pick(o.CPU, md.CPU, m.Cfg.Defaults.CPU)
 	md.RAM = pick(o.RAM, md.RAM, m.Cfg.Defaults.RAM)
 	md.Disk = pick(o.Disk, md.Disk, m.Cfg.Defaults.Disk)
@@ -487,11 +483,7 @@ func (m *Manager) createKind(o CreateOpts, md *Metadata, h config.Host) (string,
 		return "", errs.Refusedf("untrusted host %s creates VMs only, and env %s would be a container (--kind lxc): drop --kind, or destroy the env and plan it again", h.Name, o.Name)
 	}
 	switch kind {
-	case KindLXC:
-	case KindVM:
-		if !h.IsIncus() {
-			return "", errs.Refusedf("--kind vm works on Incus hosts only; %s is a Proxmox host, where a VM needs a cloud-init template with qemu-guest-agent (planned): use --kind lxc there, or an Incus host", h.Name)
-		}
+	case KindLXC, KindVM:
 	default:
 		return "", CheckKind(kind)
 	}

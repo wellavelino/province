@@ -15,7 +15,6 @@ import (
 type DestroyResult struct {
 	Name      string   `json:"name"`
 	Host      string   `json:"host"`
-	VMID      int      `json:"vmid,omitempty"`
 	Instance  string   `json:"instance,omitempty"`
 	Destroyed bool     `json:"destroyed"`
 	Warnings  []string `json:"warnings"`
@@ -58,10 +57,7 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 	if err := md.refuseProtected(); err != nil {
 		return nil, err
 	}
-	if err := md.refuseOutOfSync("destroy"); err != nil {
-		return nil, err
-	}
-	res := &DestroyResult{Name: name, Host: md.Host, VMID: md.VMID, Instance: md.Instance, Warnings: []string{}}
+	res := &DestroyResult{Name: name, Host: md.Host, Instance: md.Instance, Warnings: []string{}}
 	warn := func(format string, a ...any) {
 		msg := fmt.Sprintf(format, a...)
 		res.Warnings = append(res.Warnings, msg)

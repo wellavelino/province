@@ -32,46 +32,23 @@ recipes:
     run: ["echo web"]
 `
 
-func TestIncusOnlySiteNeedsNoProxmoxDefaults(t *testing.T) {
+func TestIncusDefaults(t *testing.T) {
 	c, err := Load(writeYAML(t, incusSite))
 	if err != nil {
 		t.Fatal(err)
 	}
 	h, _ := c.HostByName("box")
-	if !h.IsIncus() || h.Image != DefaultIncusImage || h.StoragePool != DefaultIncusPool || h.TokenEnv != "" || h.DumpDir != "" {
+	if !h.IsIncus() || h.Image != DefaultIncusImage || h.StoragePool != DefaultIncusPool {
 		t.Fatalf("box = %+v", h)
-	}
-	if len(c.ProxmoxHosts()) != 0 {
-		t.Fatalf("proxmox hosts = %v", c.ProxmoxHosts())
-	}
-}
-
-func TestMixedSiteDefaultsBackendToProxmox(t *testing.T) {
-	body := strings.Replace(incusSite, "hosts:\n", `defaults: { storage: local-lvm, bridge: vmbr0, template: "local:vztmpl/debian.tar.zst" }
-hosts:
-  - { name: pve1, node: pve1, endpoint: "https://pve1.example:8006", ssh: pve1 }
-`, 1)
-	c, err := Load(writeYAML(t, body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pve := c.ProxmoxHosts()
-	if len(pve) != 1 || pve[0].Backend != BackendProxmox || pve[0].TokenEnv != DefaultTokenEnv {
-		t.Fatalf("proxmox hosts = %+v", pve)
 	}
 }
 
 func TestBackendRejects(t *testing.T) {
 	cases := map[string]struct{ body, want string }{
 		"unknown backend":      {strings.Replace(incusSite, "backend: incus", "backend: docker", 1), "backend must be"},
+		"proxmox backend":      {strings.Replace(incusSite, "backend: incus", "backend: proxmox", 1), "proxmox-transport"},
 		"incus without remote": {strings.Replace(incusSite, ", remote: box", "", 1), "remote is required"},
-		"incus with token":     {strings.Replace(incusSite, "remote: box", "remote: box, token_env: T", 1), "proxmox settings"},
-		"incus with ssh":       {strings.Replace(incusSite, "remote: box", "remote: box, ssh: box", 1), "proxmox settings"},
 		"bad remote name":      {strings.Replace(incusSite, "remote: box", `remote: "box; rm"`, 1), "not a valid Incus name"},
-		"proxmox needs defaults": {strings.Replace(incusSite, "{ name: box, backend: incus, remote: box }",
-			`{ name: pve1, node: pve1, endpoint: "https://pve1.example:8006", ssh: pve1 }`, 1), "defaults.storage"},
-		"proxmox with incus key": {strings.Replace(incusSite, "hosts:\n  - { name: box, backend: incus, remote: box }",
-			"defaults: { storage: s, bridge: b, template: t }\nhosts:\n  - { name: pve1, node: pve1, endpoint: \"https://pve1.example:8006\", ssh: pve1, image: x }", 1), "incus settings"},
 	}
 	for name, c := range cases {
 		_, err := Load(writeYAML(t, c.body))

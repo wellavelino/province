@@ -3,6 +3,7 @@ package tfgen
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 )
+
+var update = flag.Bool("update", false, "update golden files")
 
 func incusBase() Incus {
 	return Incus{Name: "demo", Remote: "box", Image: "images:debian/13", Pool: "default", CPU: 2, RAM: 2048, Disk: 16}

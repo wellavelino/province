@@ -101,7 +101,6 @@ const (
 type GCEnv struct {
 	Name        string    `json:"name"`
 	Host        string    `json:"host"`
-	VMID        int       `json:"vmid,omitempty"`
 	Instance    string    `json:"instance,omitempty"`
 	ExpiresAt   time.Time `json:"expires_at"`
 	Outcome     string    `json:"outcome"`
@@ -154,7 +153,7 @@ func (m *Manager) GC(ctx context.Context, yes bool) (*GCResult, error) {
 		if !md.expired(now) {
 			continue
 		}
-		e := GCEnv{Name: md.Name, Host: md.Host, VMID: md.VMID, Instance: md.Instance, ExpiresAt: md.ExpiresAt}
+		e := GCEnv{Name: md.Name, Host: md.Host, Instance: md.Instance, ExpiresAt: md.ExpiresAt}
 		if md.Protected {
 			e.Outcome, e.Reason = GCSkipped, "protected"
 			protected = append(protected, md.Name)

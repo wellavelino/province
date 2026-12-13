@@ -15,9 +15,7 @@ import (
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/incus"
-	"github.com/wellavelino/province/internal/proxmox"
 	"github.com/wellavelino/province/internal/tfgen"
-	"github.com/wellavelino/province/internal/vmids"
 )
 
 // backend is everything the env lifecycle does differently per host
@@ -122,7 +120,6 @@ func notOurs(md *Metadata, h config.Host, found, fix string) error {
 
 // planned is what plan decided for a guest that does not exist yet.
 type planned struct {
-	VMID     int // Proxmox: the guest's VMID; 0 elsewhere
 	Warnings []string
 	// Gateways: Incus, isolated envs: the network's own addresses, which
 	// keep serving DNS and DHCP to the env.
@@ -132,177 +129,23 @@ type planned struct {
 	HostAddresses []string
 }
 
-// backendFor returns host h's backend.
+// backendFor returns host h's backend (Incus).
 func (m *Manager) backendFor(h config.Host) backend {
-	if h.IsIncus() {
-		return incusBackend{m: m, h: h}
-	}
-	return pveBackend{m: m, h: h}
+	return incusBackend{m: m, h: h}
 }
 
 // hostOf returns the configured host env md is recorded on, refusing when
-// the host is gone or now has another backend.
+// the host is gone or the env was recorded on another backend.
 func (m *Manager) hostOf(md *Metadata) (config.Host, error) {
 	h, err := m.Cfg.HostByName(md.Host)
 	if err != nil {
 		return config.Host{}, &errs.Error{Kind: errs.Refused, Err: err}
 	}
 	if h.BackendName() != md.backend() {
-		return config.Host{}, errs.Refusedf("env %s was created on %s as a %s guest, but host %s is now configured with backend %s",
+		return config.Host{}, errs.Refusedf("env %s was created on %s as a %s guest, but host %s is configured with backend %s",
 			md.Name, md.Host, md.backend(), h.Name, h.BackendName())
 	}
 	return h, nil
-}
-
-// pveBackend is a standalone Proxmox VE node: the API for reads, tofu
-// (bpg/proxmox) for the container, SSH (pct) for the rest.
-type pveBackend struct {
-	m *Manager
-	h config.Host
-}
-
-func (b pveBackend) check() error {
-	_, err := b.m.Client(b.h)
-	return err
-}
-
-// plan checks template, bridge and storage through the API. A new env gets
-// a VMID free on every Proxmox host, so it can later move to any of them
-// without a clash; once created, its VMID is fixed.
-func (b pveBackend) plan(ctx context.Context, md *Metadata) (planned, error) {
-	c, err := b.m.Client(b.h)
-	if err != nil {
-		return planned{}, err
-	}
-	h, d := b.h, b.m.Cfg.Defaults
-	ok, err := c.TemplateExists(ctx, h.Node, d.Template)
-	if err != nil {
-		return planned{}, &errs.Error{Kind: errs.Preflight, Err: err}
-	}
-	if !ok {
-		return planned{}, errs.Preflightf("template %s not found on %s: download it with `pveam download` on the host", d.Template, h.Name)
-	}
-	bridges, err := c.Bridges(ctx, h.Node)
-	if err != nil {
-		return planned{}, &errs.Error{Kind: errs.Preflight, Err: err}
-	}
-	if !slices.Contains(bridges, d.Bridge) {
-		return planned{}, errs.Preflightf("bridge %s not found on %s (have %s)", d.Bridge, h.Name, strings.Join(bridges, ", "))
-	}
-	storages, err := c.Storages(ctx, h.Node)
-	if err != nil {
-		return planned{}, &errs.Error{Kind: errs.Preflight, Err: err}
-	}
-	i := slices.IndexFunc(storages, func(s proxmox.Storage) bool { return s.Name == d.Storage })
-	if i < 0 {
-		return planned{}, errs.Preflightf("storage %s not found on %s", d.Storage, h.Name)
-	}
-	if s := storages[i]; !s.Active || !s.Has("rootdir") {
-		return planned{}, errs.Preflightf("storage %s on %s is inactive or does not hold container volumes (rootdir)", d.Storage, h.Name)
-	}
-	p := planned{VMID: md.VMID}
-	if p.VMID == 0 {
-		used, w := vmids.Used(ctx, b.m.Cfg.ProxmoxHosts(), b.m.Client)
-		p.Warnings = w
-		// An env whose guest is gone still owns its VMID: its records,
-		// destroy included, act on that number.
-		recorded, err := b.m.recordedVMIDs()
-		if err != nil {
-			return planned{}, err
-		}
-		for id := range recorded {
-			used[id] = true
-		}
-		p.VMID = vmids.LowestFree(used, b.m.Cfg.VMIDStart)
-	}
-	return p, nil
-}
-
-func (b pveBackend) mainTF(md *Metadata, keys []string, p planned) ([]byte, error) {
-	storage := md.Storage
-	if storage == "" {
-		storage = b.m.Cfg.Defaults.Storage
-	}
-	return tfgen.GenerateProxmox(tfgen.Proxmox{
-		Name: md.Name, VMID: p.VMID, Node: b.h.Node, Endpoint: b.h.Endpoint, Insecure: b.h.Insecure,
-		Template: b.m.Cfg.Defaults.Template, Storage: storage, Bridge: b.m.Cfg.Defaults.Bridge,
-		CPU: md.CPU, RAM: md.RAM, Disk: md.Disk, Keys: keys,
-		Docker: md.Docker, TunDevice: md.Tun == config.TunDevice,
-	})
-}
-
-// halt: nothing; tofu destroy stops the container itself.
-func (pveBackend) halt(*Metadata) func(context.Context) error { return nil }
-
-func (pveBackend) lockFile() []byte { return tfgen.ProxmoxLock() }
-
-// adopt reads the VMID tofu gave the container from its outputs.
-func (b pveBackend) adopt(outputs func() (map[string]json.RawMessage, error), md *Metadata) error {
-	out, err := outputs()
-	if err != nil {
-		return err
-	}
-	var vmid int
-	if raw, ok := out["vmid"]; !ok || json.Unmarshal(raw, &vmid) != nil || vmid <= 0 {
-		return fmt.Errorf("tofu output in %s has no numeric vmid", b.m.dir(md.Name))
-	}
-	md.VMID = vmid
-	return nil
-}
-
-// prepare sets keyctl (Docker) and /dev/net/tun over SSH and reboots: an
-// API token may not set them, so tofu cannot.
-func (b pveBackend) prepare(ctx context.Context, md *Metadata) error {
-	var opts []string
-	if md.Docker {
-		opts = append(opts, "--features", "nesting=1,keyctl=1")
-	}
-	if md.Tun == config.TunDevice {
-		opts = append(opts, "--dev0", "/dev/net/tun")
-	}
-	if len(opts) == 0 {
-		return nil
-	}
-	host := b.m.Host(b.h)
-	if err := host.Set(ctx, proxmox.TypeLXC, md.VMID, opts...); err != nil {
-		return err
-	}
-	return host.Reboot(ctx, proxmox.TypeLXC, md.VMID)
-}
-
-func (b pveBackend) guest(md *Metadata) (guest, error) {
-	return pveGuest{host: b.m.Host(b.h), name: b.h.Name, vmid: md.VMID}, nil
-}
-
-// identify finds env md's guest in guests by VMID. It is not the env's
-// unless it is an LXC named after the env (tofu sets the hostname, which
-// PVE reports as the name).
-func (b pveBackend) identify(guests []proxmox.Guest, md *Metadata) found {
-	i := slices.IndexFunc(guests, func(g proxmox.Guest) bool { return g.VMID == md.VMID })
-	if i < 0 {
-		return found{}
-	}
-	g := guests[i]
-	f := found{Present: true, SameType: g.Type == proxmox.TypeLXC, Status: g.Status}
-	if f.SameType && g.Name == md.Name {
-		return f
-	}
-	f.Err = notOurs(md, b.h, fmt.Sprintf("%s %q", g.Type, g.Name), fmt.Sprintf(
-		"if it is %s's container renamed, rename it back (`pct set %d --hostname %s` on %s); if %s's container is gone, remove %s by hand",
-		md.Name, md.VMID, md.Name, b.h.Name, md.Name, b.m.dir(md.Name)))
-	return f
-}
-
-func (b pveBackend) lookup(ctx context.Context) (func(*Metadata) found, error) {
-	c, err := b.m.Client(b.h)
-	if err != nil {
-		return nil, err
-	}
-	guests, err := c.ListGuests(ctx, b.h.Node)
-	if err != nil {
-		return nil, err
-	}
-	return func(md *Metadata) found { return b.identify(guests, md) }, nil
 }
 
 // incusBackend is an Incus server reached through the operator's incus

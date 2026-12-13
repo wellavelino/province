@@ -43,9 +43,9 @@ func TestCreateReportsLifetime(t *testing.T) {
 // output does not.
 func TestCreateShowsStepsWithoutVerbose(t *testing.T) {
 	w := newWorld(t)
-	w.hosts["pve1"].Fail = func(c string) error {
+	w.incus["box1"].Fail = func(c string) error {
 		if strings.HasSuffix(c, " bash -s") {
-			l := w.hostLogs[len(w.hostLogs)-1]
+			l := w.incusLogs[len(w.incusLogs)-1]
 			fmt.Fprint(l, "Get:1 http://deb.debian.org noise\nprovince-bootstrap: installing ")
 			fmt.Fprint(l, "Docker\x1b[2K\nmore noise\nprovince-recipe: done\n")
 		}

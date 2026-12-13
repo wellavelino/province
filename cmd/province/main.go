@@ -1,4 +1,4 @@
-// Command province creates, lists, destroys and moves environments on Proxmox VE.
+// Command province creates, lists, provisions and destroys throwaway Incus environments.
 package main
 
 import (

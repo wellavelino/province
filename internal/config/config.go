@@ -29,8 +29,6 @@ type Config struct {
 	// GuestLocales are generated in each guest so locales forwarded by
 	// ssh clients work. Default [en_US.UTF-8]; [] generates none.
 	GuestLocales []string `yaml:"guest_locales"`
-	// VMIDStart is the lowest VMID env create picks (default 100).
-	VMIDStart int `yaml:"vmid_start"`
 	// Recipes say what an env has inside, by name (see Recipe).
 	Recipes map[string]Recipe `yaml:"recipes"`
 
@@ -55,13 +53,10 @@ func (t Tailscale) SSHEnabled() bool { return t.SSH == nil || *t.SSH }
 
 // Defaults for env create.
 type Defaults struct {
-	Host     string `yaml:"host"`
-	Storage  string `yaml:"storage"`
-	Bridge   string `yaml:"bridge"`
-	Template string `yaml:"template"`
-	CPU      int    `yaml:"cpu"`
-	RAM      int    `yaml:"ram"`  // MiB
-	Disk     int    `yaml:"disk"` // GiB
+	Host string `yaml:"host"`
+	CPU  int    `yaml:"cpu"`
+	RAM  int    `yaml:"ram"`  // MiB
+	Disk int    `yaml:"disk"` // GiB
 	// Recipe applied by env create when --recipe is not given; empty or
 	// "none" applies none.
 	Recipe string `yaml:"recipe"`
@@ -83,25 +78,14 @@ type Recipe struct {
 	Run []string `yaml:"run"`
 }
 
-// Host is one place envs run: a standalone Proxmox VE node (the default)
-// or an Incus server.
+// Host is one Incus server where envs run.
 type Host struct {
 	Name string `yaml:"name"`
-	// Backend is proxmox (default) or incus.
-	Backend  string `yaml:"backend"`
-	Node     string `yaml:"node"`
-	Endpoint string `yaml:"endpoint"`
-	Insecure bool   `yaml:"insecure"`
-	SSH      string `yaml:"ssh"` // ssh destination (an ~/.ssh/config alias works)
-	Sudo     bool   `yaml:"sudo"`
-	DumpDir  string `yaml:"dump_dir"`
-	// TokenEnv names the env var holding this host's API token (standalone
-	// hosts each have their own). Default PROXMOX_VE_API_TOKEN.
-	TokenEnv string `yaml:"token_env"`
+	// Backend is incus (default, optional).
+	Backend string `yaml:"backend"`
 
-	// Incus hosts. Remote names an Incus remote already set up with
-	// `incus remote add`; province, tofu and the incus CLI authenticate
-	// through it, so no secret goes through province.
+	// Remote names an Incus remote already set up with `incus remote add`
+	// (or the built-in "local" remote); province authenticates through it.
 	Remote      string `yaml:"remote"`
 	Project     string `yaml:"project"`      // default: the remote's default project
 	StoragePool string `yaml:"storage_pool"` // root disk pool (default "default")
@@ -184,10 +168,10 @@ func ParseTTL(s string) (time.Duration, error) {
 	return d, nil
 }
 
-// BackendName is h's backend, proxmox when unset.
+// BackendName is h's backend (always incus).
 func (h Host) BackendName() string {
 	if h.Backend == "" {
-		return BackendProxmox
+		return BackendIncus
 	}
 	return h.Backend
 }
@@ -200,22 +184,18 @@ const BakeAuto = "auto"
 func (h Host) AutoBake() bool { return h.Bake == BakeAuto }
 
 // IsIncus reports whether h is an Incus host.
-func (h Host) IsIncus() bool { return h.Backend == BackendIncus }
+func (h Host) IsIncus() bool { return h.BackendName() == BackendIncus }
 
 const (
-	BackendProxmox = "proxmox"
-	BackendIncus   = "incus"
+	BackendIncus = "incus"
 	// RecipeNone on the command line or in defaults.recipe applies no recipe.
 	RecipeNone = "none"
 	// DefaultIncusImage and DefaultIncusPool apply to incus hosts.
 	DefaultIncusImage = "images:debian/13"
 	DefaultIncusPool  = "default"
 
-	TunUserspace   = "userspace"
-	TunDevice      = "device"
-	DefaultDumpDir = "/var/lib/vz/dump"
-	// DefaultTokenEnv is the token variable of hosts without token_env.
-	DefaultTokenEnv = "PROXMOX_VE_API_TOKEN"
+	TunUserspace = "userspace"
+	TunDevice    = "device"
 	// DefaultAuthKeyEnv is the auth key variable of hosts without auth_key_env.
 	DefaultAuthKeyEnv = "TS_AUTHKEY"
 )
@@ -261,9 +241,6 @@ func (c *Config) applyDefaults() error {
 		}
 		c.User, c.userFromOS = u.Username, true
 	}
-	if c.VMIDStart == 0 {
-		c.VMIDStart = 100
-	}
 	if c.GuestLocales == nil {
 		c.GuestLocales = []string{"en_US.UTF-8"}
 	}
@@ -282,24 +259,15 @@ func (c *Config) applyDefaults() error {
 	for i := range c.Hosts {
 		h := &c.Hosts[i]
 		if h.Backend == "" {
-			h.Backend = BackendProxmox
+			h.Backend = BackendIncus
 		}
-		if h.Backend != BackendProxmox {
-			if h.Backend == BackendIncus {
-				if h.Image == "" {
-					h.Image = DefaultIncusImage
-				}
-				if h.StoragePool == "" {
-					h.StoragePool = DefaultIncusPool
-				}
+		if h.Backend == BackendIncus {
+			if h.Image == "" {
+				h.Image = DefaultIncusImage
 			}
-			continue
-		}
-		if h.DumpDir == "" {
-			h.DumpDir = DefaultDumpDir
-		}
-		if h.TokenEnv == "" {
-			h.TokenEnv = DefaultTokenEnv
+			if h.StoragePool == "" {
+				h.StoragePool = DefaultIncusPool
+			}
 		}
 	}
 	return nil
@@ -345,17 +313,6 @@ func (c *Config) DefaultHost() (Host, error) {
 // UserFromOS says user: was not set in the site config, so User is the
 // OS user that ran province.
 func (c *Config) UserFromOS() bool { return c.userFromOS }
-
-// ProxmoxHosts returns the Proxmox hosts, in config order.
-func (c *Config) ProxmoxHosts() []Host {
-	var hs []Host
-	for _, h := range c.Hosts {
-		if !h.IsIncus() {
-			hs = append(hs, h)
-		}
-	}
-	return hs
-}
 
 // RecipeName picks the recipe for an env: the flag, else the recorded one,
 // else defaults.recipe. "none" anywhere first in that order means no recipe

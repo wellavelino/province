@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wellavelino/province/internal/proxmox"
+	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/run"
 	"github.com/wellavelino/province/internal/run/runtest"
 	"github.com/wellavelino/province/internal/tofu"
@@ -35,10 +35,10 @@ func TestVerboseFlagReachesTofuAndHosts(t *testing.T) {
 		if c := w.tofuOpts[0].PluginCacheDir; c != filepath.Join(w.stateDir, ".tofu-plugin-cache") {
 			t.Fatalf("plugin cache dir = %q", c)
 		}
-		if len(w.hostLogs) == 0 {
+		if len(w.incusLogs) == 0 {
 			t.Fatalf("%q: no host built", flag)
 		}
-		for _, l := range w.hostLogs {
+		for _, l := range w.incusLogs {
 			if _, steps := l.(*stepLines); l == nil || steps == verbose {
 				t.Fatalf("%q: host log = %v, want step lines only %v", flag, l, !verbose)
 			}
@@ -63,26 +63,6 @@ func TestIncusHostsQuietByDefault(t *testing.T) {
 			if _, steps := l.(*stepLines); l == nil || steps != (flag == "") {
 				t.Fatalf("%q: incus log = %v", flag, l)
 			}
-		}
-	}
-}
-
-// guest move keeps streaming host stderr: vzdump progress is its only sign
-// of life on a long transfer.
-func TestGuestMoveStreamsHostOutputWithoutVerbose(t *testing.T) {
-	w := newWorld(t)
-	w.api["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: "lxc"}}
-	w.api["pve1"].Configs[105] = map[string]string{"rootfs": "local-lvm:vm-105-disk-0,size=8G", "net0": "name=eth0,bridge=vmbr0"}
-	w.hosts["pve1"].State = "running"
-	if o := w.run("guest", "move", "105", "--from", "pve1", "--to", "pve2", "--yes"); o.code != 0 {
-		t.Fatalf("%+v", o)
-	}
-	if len(w.hostLogs) == 0 {
-		t.Fatal("no host built")
-	}
-	for i, l := range w.hostLogs {
-		if l == nil {
-			t.Fatalf("host %d of the move got no log: %v", i, w.hostLogs)
 		}
 	}
 }
@@ -136,9 +116,9 @@ func TestVerboseFlagAndVersion(t *testing.T) {
 // realTofu swaps the world's fake tofu for the real Exec over the scripted
 // runner, so the CLI's stderr writer handles tofu's own output.
 func realTofu(w *world, d *Deps) {
-	d.NewTofu = func(token string, o tofu.Options) (tofu.Tofu, error) {
+	d.NewTofu = func(o tofu.Options) (tofu.Tofu, error) {
 		w.tofuOpts = append(w.tofuOpts, o)
-		return tofu.New(w.runner, func(string) (string, error) { return "/usr/bin/tofu", nil }, []string{"PATH=/usr/bin"}, token, o)
+		return tofu.New(w.runner, func(string) (string, error) { return "/usr/bin/tofu", nil }, []string{"PATH=/usr/bin"}, "", o)
 	}
 }
 
@@ -149,8 +129,7 @@ func TestQuietApplyStderr(t *testing.T) {
 	d := w.deps()
 	realTofu(w, &d)
 	w.runner.On([]string{tofuBin, "init"}, runtest.Response{Stdout: "Initializing the backend...\nOpenTofu has been successfully initialized!\n"})
-	w.runner.On([]string{tofuBin, "apply"}, runtest.Response{Stdout: "proxmox_virtual_environment_container.env: Creating...\nApply complete! Resources: 1 added.\n"})
-	w.runner.On([]string{tofuBin, "output"}, runtest.Response{Stdout: `{"vmid":{"value":105}}`})
+	w.runner.On([]string{tofuBin, "apply"}, runtest.Response{Stdout: "incus_instance.env: Creating...\nApply complete! Resources: 1 added.\n"})
 	o := runCLI(t, d, "env", "create", "demo", "--apply")
 	if o.code != 0 {
 		t.Fatalf("%+v", o)
@@ -169,7 +148,7 @@ func TestQuietApplyStderr(t *testing.T) {
 }
 
 // A failed apply dumps tofu's whole output through the redacting stderr
-// writer: the token in it never reaches the terminal, and --json still
+// writer: any secret in it never reaches the terminal, and --json still
 // prints exactly one document on stdout.
 func TestQuietApplyFailureDumpIsRedacted(t *testing.T) {
 	for _, json := range []bool{false, true} {
@@ -178,7 +157,7 @@ func TestQuietApplyFailureDumpIsRedacted(t *testing.T) {
 		realTofu(w, &d)
 		w.runner.On([]string{tofuBin, "init"}, runtest.Response{Stdout: "OpenTofu has been successfully initialized!\n"})
 		w.runner.On([]string{tofuBin, "apply"}, runtest.Response{Code: 1,
-			Stdout: "provider config: api_token = \"" + apiToken + "\"\nproxmox_virtual_environment_container.env: Creating...\n",
+			Stdout: "provider config: key = \"" + authKey + "\"\nincus_instance.env: Creating...\n",
 			Stderr: "Error: 596 Broken pipe\n"})
 		args := []string{"env", "create", "demo", "--apply"}
 		if json {
@@ -191,10 +170,10 @@ func TestQuietApplyFailureDumpIsRedacted(t *testing.T) {
 		if !json {
 			t.Logf("stderr of a failing quiet apply:\n%s", o.stderr)
 		}
-		if strings.Contains(o.stderr+o.stdout, apiToken) || strings.Contains(o.stderr+o.stdout, "FAKE-EXAMPLE-0000") {
-			t.Fatalf("json=%v: token leaked:\nstdout=%s\nstderr=%s", json, o.stdout, o.stderr)
+		if strings.Contains(o.stderr+o.stdout, authKey) {
+			t.Fatalf("json=%v: secret leaked:\nstdout=%s\nstderr=%s", json, o.stdout, o.stderr)
 		}
-		dump := "province: tofu apply\u2026 failed (0s)\nprovider config: api_token = \"[redacted]\"\nproxmox_virtual_environment_container.env: Creating...\nError: 596 Broken pipe\n"
+		dump := "province: tofu apply\u2026 failed (0s)\nprovider config: key = \"[redacted]\"\nincus_instance.env: Creating...\nError: 596 Broken pipe\n"
 		if !strings.Contains(o.stderr, dump) {
 			t.Fatalf("json=%v: stderr lacks the dump:\n%s", json, o.stderr)
 		}
@@ -210,13 +189,12 @@ func TestQuietApplyFailureDumpIsRedacted(t *testing.T) {
 	}
 }
 
-// failLogout makes tailscale logout in pve1's guest exit 1 with stderr.
+// failLogout makes tailscale logout in box1's guest exit 1 with stderr.
 func failLogout(w *world, stderr string) {
-	w.hosts["pve1"].State = "running"
-	w.api["pve1"].Guests = []proxmox.Guest{{VMID: 105, Name: "demo", Status: "running", Type: "lxc"}}
-	w.hosts["pve1"].Fail = func(c string) error {
+	w.incus["box1"].List = []incus.Instance{{Name: "demo", Status: "running", Type: incus.TypeContainer, Env: "demo"}}
+	w.incus["box1"].Fail = func(c string) error {
 		if strings.Contains(c, "tailscale logout") {
-			return fmt.Errorf("pct exec 105 on pve1: %w", run.MarkGuest(&run.ExitError{Cmd: "ssh -- pve1 pct exec 105 -- tailscale logout", Code: 1, Stderr: stderr}))
+			return fmt.Errorf("incus exec in demo on remote box1: %w", run.MarkGuest(&run.ExitError{Cmd: "incus exec box1:demo -- tailscale logout", Code: 1, Stderr: stderr}))
 		}
 		return nil
 	}

@@ -14,21 +14,15 @@ import (
 // checks it against the pinned hashes.
 func TestCreateWritesTheProviderLockFile(t *testing.T) {
 	r := newRig(t)
-	withIncus(t, r)
 	if _, err := r.m.Create(ctx, CreateOpts{Name: "demo"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box"}); err != nil {
+	got, err := os.ReadFile(filepath.Join(r.dir("demo"), tfgen.LockFile))
+	if err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string][]byte{"demo": tfgen.ProxmoxLock(), "api": tfgen.IncusLock()} {
-		got, err := os.ReadFile(filepath.Join(r.dir(name), tfgen.LockFile))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Errorf("%s: lock file is not its provider's", name)
-		}
+	if !bytes.Equal(got, tfgen.IncusLock()) {
+		t.Errorf("demo: lock file is not Incus's")
 	}
 }
 

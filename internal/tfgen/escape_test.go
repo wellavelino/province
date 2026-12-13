@@ -58,7 +58,6 @@ func TestNoPlainStrings(t *testing.T) {
 			t.Errorf("%s is an interface; its strings would not be escaped", path)
 		}
 	}
-	walk("file", reflect.TypeFor[file]())
 	walk("incusFile", reflect.TypeFor[incusFile]())
 }
 
@@ -69,18 +68,6 @@ const nasty = "${path.root}%{endif}"
 // TestEscapingGolden feeds template sequences through every config-derived
 // field and checks that none reaches the output unescaped.
 func TestEscapingGolden(t *testing.T) {
-	l := base()
-	l.Node = "pve1" + nasty
-	// The provider checks the endpoint is a URL, where "%{" is not valid.
-	l.Endpoint = "https://pve1.example:8006/${path.root}"
-	l.Template = "local:vztmpl/debian-13-" + nasty + ".tar.zst"
-	l.Storage = "local-lvm" + nasty
-	l.Bridge = "vmbr0" + nasty
-	l.Keys = []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa dev " + nasty}
-	lb, err := GenerateProxmox(l)
-	if err != nil {
-		t.Fatal(err)
-	}
 	i := incusBase()
 	i.Remote, i.Project, i.Image = "box"+nasty, "dev"+nasty, "images:debian/13"+nasty
 	i.Pool, i.Network = "default"+nasty, "incusbr0"+nasty
@@ -88,8 +75,8 @@ func TestEscapingGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fields := map[string]int{"escaping": 6, "incus-escaping": 5}
-	for name, got := range map[string][]byte{"escaping": lb, "incus-escaping": ib} {
+	fields := map[string]int{"incus-escaping": 5}
+	for name, got := range map[string][]byte{"incus-escaping": ib} {
 		path := filepath.Join("testdata", name+".golden.json")
 		if *update {
 			if err := os.WriteFile(path, got, 0o644); err != nil {
