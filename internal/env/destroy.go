@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/wellavelino/province/internal/errs"
@@ -97,32 +98,71 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 		if err != nil {
 			return nil, err
 		}
-		// exec fails on a stopped guest, so only log out a running one.
-		switch {
-		case st == LiveMissing:
-			m.logf("info: %s's %s is gone from %s; skipping tailscale logout", name, md.guestNoun(), md.Host)
-		case st != "running":
-			m.logf("info: %s is %s; skipping tailscale logout", name, st)
-		default:
-			var timedOut bool
-			err := m.timed(timings, "logout", func() (err error) {
-				timedOut, err = m.boundedExec(ctx, g, "tailscale", "logout")
-				return err
-			})
-			switch {
-			case timedOut:
-				warn("%s: guest logout timed out after %s; node will be removed through the API if TS_API_KEY is set", name, guestExecTimeout)
-			case err != nil:
-				warn("tailscale logout in %s failed: %v", name, err)
+		// When TS_API_KEY and the exact TailscaleDeviceID are both known,
+		// delete the device through the API directly and force-stop the
+		// guest in parallel: no in-guest `tailscale logout` needed, avoiding
+		// both the extra RTT and up to a 30s stall on a hung untrusted guest.
+		halt := b.halt(md)
+		canFastRevoke := m.Tailnet != nil && md.TailscaleDeviceID != ""
+		if canFastRevoke {
+			var wg sync.WaitGroup
+			var revokeErr, stopErr error
+			var revokeMs, stopMs int64
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				t0 := m.Now()
+				revokeErr = m.Tailnet.DeleteDevice(ctx, md.TailscaleDeviceID)
+				revokeMs = m.Now().Sub(t0).Milliseconds()
+			}()
+			if halt != nil && st == "running" {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					t0 := m.Now()
+					stopErr = halt(ctx)
+					stopMs = m.Now().Sub(t0).Milliseconds()
+				}()
 			}
-			res.GuestOutput = errs.GuestOutput(err)
-		}
-		m.revokeNode(ctx, md, warn, timings)
-		// Logged out and revoked, the guest verified above as the env's
-		// own is stopped at once; tofu destroy then only deletes it.
-		if halt := b.halt(md); halt != nil && st == "running" {
-			if err := m.timed(timings, "stop", func() error { return halt(ctx) }); err != nil {
-				warn("stopping %s at once failed (tofu destroy stops it): %v", name, err)
+			wg.Wait()
+			timings["revoke"] = revokeMs
+			if revokeErr != nil {
+				warn("tailnet node %s NOT revoked (deleting device %s: %v); delete it in the admin console", name, md.TailscaleDeviceID, revokeErr)
+			}
+			if halt != nil && st == "running" {
+				timings["stop"] = stopMs
+				if stopErr != nil {
+					warn("stopping %s at once failed (tofu destroy stops it): %v", name, stopErr)
+				}
+			}
+		} else {
+			// exec fails on a stopped guest, so only log out a running one.
+			switch {
+			case st == LiveMissing:
+				m.logf("info: %s's %s is gone from %s; skipping tailscale logout", name, md.guestNoun(), md.Host)
+			case st != "running":
+				m.logf("info: %s is %s; skipping tailscale logout", name, st)
+			default:
+				var timedOut bool
+				err := m.timed(timings, "logout", func() (err error) {
+					timedOut, err = m.boundedExec(ctx, g, "tailscale", "logout")
+					return err
+				})
+				switch {
+				case timedOut:
+					warn("%s: guest logout timed out after %s; node will be removed through the API if TS_API_KEY is set", name, guestExecTimeout)
+				case err != nil:
+					warn("tailscale logout in %s failed: %v", name, err)
+				}
+				res.GuestOutput = errs.GuestOutput(err)
+			}
+			m.revokeNode(ctx, md, warn, timings)
+			// Logged out and revoked, the guest verified above as the env's
+			// own is stopped at once; tofu destroy then only deletes it.
+			if halt != nil && st == "running" {
+				if err := m.timed(timings, "stop", func() error { return halt(ctx) }); err != nil {
+					warn("stopping %s at once failed (tofu destroy stops it): %v", name, err)
+				}
 			}
 		}
 	}

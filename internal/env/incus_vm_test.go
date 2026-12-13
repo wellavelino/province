@@ -98,11 +98,20 @@ func TestIncusCreateVMWaitsForTheAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := r.dir("api")
-	want := []string{"box HasStoragePool default", "box Server", "tofu Init " + dir, "tofu Apply " + dir,
+	got := r.j.Entries()
+	if len(got) < 2 {
+		t.Fatalf("calls = %q", got)
+	}
+	pre := slices.Clone(got[:2])
+	slices.Sort(pre)
+	if !slices.Equal(pre, []string{"box HasStoragePool default", "box Server"}) {
+		t.Fatalf("preflight calls = %q", pre)
+	}
+	wantRest := []string{"tofu Init " + dir, "tofu Apply " + dir,
 		"box Exec api true", "box Exec api true", "box Exec api true",
 		"box Exec api bash -s", "box Exec api nproc"}
-	if got := r.j.Entries(); !slices.Equal(got, want) {
-		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	if !slices.Equal(got[2:], wantRest) {
+		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(got[2:], "\n"), strings.Join(wantRest, "\n"))
 	}
 	if len(*sleeps) != 2 {
 		t.Fatalf("sleeps = %v, want 2", *sleeps)
@@ -243,20 +252,24 @@ func TestVMRefusedOnProxmox(t *testing.T) {
 	}
 }
 
-func TestVMRefusesTunDevice(t *testing.T) {
+func TestVMUsesKernelTun(t *testing.T) {
 	r := newRig(t)
 	withIncus(t, r)
-	r.m.Cfg.Tailscale.Tun = config.TunDevice
-	_, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box", Kind: KindVM})
-	if errs.KindOf(err) != errs.Preflight || !strings.Contains(err.Error(), "tailscale.tun is device") || !strings.Contains(err.Error(), "own kernel") {
-		t.Fatalf("err = %v", err)
-	}
-	if r.mutations() != 0 {
-		t.Fatalf("calls: %v", r.j.Entries())
-	}
-	// A container on the same site still takes the device.
-	if _, err := r.m.Create(ctx, CreateOpts{Name: "api", Host: "box"}); err != nil {
-		t.Fatal(err)
+	// Whether the site default is userspace or device, a VM uses its own
+	// kernel /dev/net/tun without host device passthrough.
+	for _, tun := range []string{config.TunUserspace, config.TunDevice} {
+		r.m.Cfg.Tailscale.Tun = tun
+		name := "vm-" + tun
+		if _, err := r.m.Create(ctx, CreateOpts{Name: name, Host: "box", Kind: KindVM}); err != nil {
+			t.Fatalf("tun=%s: %v", tun, err)
+		}
+		if md := r.metadata(t, name); md.Tun != config.TunDevice {
+			t.Fatalf("tun=%s: md.Tun = %q, want %q", tun, md.Tun, config.TunDevice)
+		}
+		tf, _ := os.ReadFile(filepath.Join(r.dir(name), "main.tf.json"))
+		if strings.Contains(string(tf), "/dev/net/tun") {
+			t.Fatalf("tun=%s: VM config passed through host /dev/net/tun:\n%s", tun, tf)
+		}
 	}
 }
 

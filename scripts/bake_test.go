@@ -52,7 +52,7 @@ func TestBakePayloadInstallsOnly(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"wait_network", "install_base", "setup_locales", "install_tailscale", "docker_package",
-		"systemctl disable --now docker.service docker.socket", "P_TUN=userspace", "P_LOCALES=en_US.UTF-8",
+		"systemctl disable --now docker.service docker.socket", "P_TUN=device", "P_LOCALES=en_US.UTF-8",
 		"rm -f /etc/ssh/ssh_host_", "/etc/machine-id", "/var/lib/tailscale", "apt-get clean", "bake() {", "\nbake </dev/null\n"} {
 		if !strings.Contains(steps, want) {
 			t.Errorf("bake steps lack %q:\n%s", want, steps)

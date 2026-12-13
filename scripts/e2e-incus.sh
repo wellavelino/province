@@ -105,8 +105,27 @@ exists() { incus info "local:$1" >/dev/null 2>&1; }
 # probe ENV URL [PROJECT]: exit code of curl in ENV (0 means reached).
 probe() {
   local rc=0
-  timeout 30 incus exec ${3:+--project "$3"} "local:$1" -- curl -sS --connect-timeout 5 --max-time 10 -o /dev/null "$2" || rc=$?
+  local pflag=()
+  [ -n "${3:-}" ] && pflag=(--project "$3")
+  timeout 30 incus exec "${pflag[@]}" "local:$1" -- curl -sS --connect-timeout 5 --max-time 10 -o /dev/null "$2" || rc=$?
   echo "$rc"
+}
+
+# probe_target ENV IP: probe a host-side target from ENV. When probing the
+# host's tailnet-range address from a VM running kernel tailscale0, clear
+# tailscaled's local routes and ts-input anti-spoofing rule (as root inside a
+# compromised guest could) so the packet actually tests the Incus bridge ACL.
+probe_target() {
+  local rc=0
+  if [ -n "$tsaddr" ] && [ "$2" = "$tsaddr" ] && incus exec "local:$1" -- ip link show tailscale0 >/dev/null 2>&1; then
+    incus exec "local:$1" -- systemctl stop tailscaled >/dev/null 2>&1 || true
+    incus exec "local:$1" -- tailscaled --cleanup >/dev/null 2>&1 || true
+    rc=$(probe "$1" "http://$2:$port/")
+    incus exec "local:$1" -- systemctl start tailscaled >/dev/null 2>&1 || true
+    echo "$rc"
+    return
+  fi
+  probe "$1" "http://$2:$port/"
 }
 
 # acl_project_fix: whether the server looks a bridged NIC's ACLs up in the
@@ -304,9 +323,9 @@ if [ -n "${TS_AUTHKEY:-}" ]; then
     sleep 1
   done
   for ip in "${targets[@]}"; do
-    rc=$(probe "$v" "http://$ip:$port/")
+    rc=$(probe_target "$v" "$ip")
     [ "$rc" = 0 ] || fail "control: V could not reach $ip:$port (curl exit $rc), so the probe proves nothing"
-    rc=$(probe "$c" "http://$ip:$port/")
+    rc=$(probe_target "$c" "$ip")
     case "$rc" in
     7 | 28) echo "ok: C cannot reach $ip:$port (curl exit $rc)" ;;
     0) fail "isolated C reached $ip:$port (LAN or tailnet range)" ;;
@@ -364,22 +383,22 @@ YAML
     incus exec "local:$w" -- tailscale ip -4
 
     step "W is isolated: no LAN, no tailnet range through the host, internet works"
-    for ip in "${targets[@]}"; do
-      rc=$(probe "$w" "http://$ip:$port/")
-      case "$rc" in
-      7 | 28) echo "ok: W cannot reach $ip:$port (curl exit $rc)" ;;
-      0) fail "untrusted W reached $ip:$port (LAN or tailnet range)" ;;
-      *) fail "probe of $ip:$port from W failed oddly (exit $rc)" ;;
-      esac
-    done
-    rc=$(probe "$w" "https://www.debian.org/")
-    [ "$rc" = 0 ] || fail "W cannot reach https://www.debian.org (curl exit $rc)"
     # Its own Tailscale still reaches the coordination server (a
     # control-plane check: the CI tag may not see a peer to ping). Closing
     # the tailnet ranges on eth0 leaves tailscaled its public paths.
     incus exec "local:$w" -- tailscale status --json | jq -e '.BackendState == "Running" and .Self.Online' >/dev/null ||
       fail "W's own Tailscale is not connected"
     echo "ok: W's own Tailscale is running and online"
+    rc=$(probe "$w" "https://www.debian.org/")
+    [ "$rc" = 0 ] || fail "W cannot reach https://www.debian.org (curl exit $rc)"
+    for ip in "${targets[@]}"; do
+      rc=$(probe_target "$w" "$ip")
+      case "$rc" in
+      7 | 28) echo "ok: W cannot reach $ip:$port (curl exit $rc)" ;;
+      0) fail "untrusted W reached $ip:$port (LAN or tailnet range)" ;;
+      *) fail "probe of $ip:$port from W failed oddly (exit $rc)" ;;
+      esac
+    done
 
     step "W refuses publishing, protection and a ttl renewal (exit 2), live"
     run 2 pu env expose "$w" --port 3000 --yes --json

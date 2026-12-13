@@ -182,6 +182,35 @@ func TestDestroyCancelledIsNotATimeout(t *testing.T) {
 }
 
 func TestIncusDestroyTimesOutAHangingLogout(t *testing.T) {
+	// Without TS_API_KEY (e.g. an ephemeral agent host), destroy runs
+	// tailscale logout in the guest and bounds a hanging guest to 30s.
+	r := newRig(t)
+	box := withIncus(t, r)
+	seed(t, r, Metadata{Name: "api", Backend: "incus", Kind: KindVM, Host: "box", Instance: "api", Status: StatusBootstrapped,
+		Untrusted: true, TailscaleIP: "100.64.0.9"})
+	box.List = []incus.Instance{{Name: "api", Type: incus.TypeVM, Status: "running", Env: "api"}}
+	h := newHangs()
+	r.m.Sleep = h.clock
+	r.m.Incus = func(config.Host) incus.Client {
+		return hangingIncus{Fake: box, h: h, hang: map[string]bool{"api": true}}
+	}
+	var res *DestroyResult
+	var err error
+	destroyBounded(t, func() { res, err = r.m.Destroy(ctx, "api") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := r.dir("api")
+	want := []string{"box Instances", "box ForceStop api", "tofu Init " + dir, "tofu Destroy " + dir}
+	if got := r.j.Entries(); !slices.Equal(got, want) {
+		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
+	}
+	if !res.Destroyed || len(res.Warnings) != 2 || !strings.Contains(res.Warnings[0], "guest logout timed out after 30s") {
+		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestIncusDestroySkipsLogoutWhenDeviceIDAndAPIKeyKnown(t *testing.T) {
 	r := newRig(t)
 	box := withIncus(t, r)
 	seed(t, r, Metadata{Name: "api", Backend: "incus", Kind: KindVM, Host: "box", Instance: "api", Status: StatusBootstrapped,
@@ -200,12 +229,16 @@ func TestIncusDestroyTimesOutAHangingLogout(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := r.dir("api")
-	// The hung guest is then stopped at once.
-	want := []string{"box Instances", "tailnet delete id nodeAPI", "box ForceStop api", "tofu Init " + dir, "tofu Destroy " + dir}
-	if got := r.j.Entries(); !slices.Equal(got, want) {
+	got := r.j.Entries()
+	if len(got) != 5 || got[0] != "box Instances" || got[3] != "tofu Init "+dir || got[4] != "tofu Destroy "+dir {
 		t.Fatalf("calls:\n%s", strings.Join(got, "\n"))
 	}
-	if !res.Destroyed || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "guest logout timed out after 30s") {
+	mid := slices.Clone(got[1:3])
+	slices.Sort(mid)
+	if !slices.Equal(mid, []string{"box ForceStop api", "tailnet delete id nodeAPI"}) {
+		t.Fatalf("parallel revoke/stop = %q", mid)
+	}
+	if !res.Destroyed || len(res.Warnings) != 0 {
 		t.Fatalf("res = %+v", res)
 	}
 }

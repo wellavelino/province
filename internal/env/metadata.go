@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wellavelino/province/internal/config"
@@ -180,8 +181,11 @@ type Manager struct {
 	// Sleep pauses between tries while waiting; nil sleeps for real,
 	// returning early with ctx's error.
 	Sleep func(ctx context.Context, d time.Duration) error
-	Now   func() time.Time
-	Log   io.Writer // progress and warnings (stderr)
+	// GCConcurrency bounds concurrent destroys in GC (default 4).
+	GCConcurrency int
+	Now           func() time.Time
+	Log           io.Writer // progress and warnings (stderr)
+	logMu         sync.Mutex
 }
 
 // backend returns the env's backend, proxmox for old records.
@@ -255,7 +259,9 @@ func (m *Manager) dir(name string) string { return filepath.Join(m.Cfg.StateDir,
 
 func (m *Manager) logf(format string, a ...any) {
 	if m.Log != nil {
+		m.logMu.Lock()
 		fmt.Fprintf(m.Log, "province: "+format+"\n", a...)
+		m.logMu.Unlock()
 	}
 }
 

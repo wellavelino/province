@@ -319,10 +319,11 @@ func TestCheckDockerSkipsWithoutDockerInit(t *testing.T) {
 	}
 }
 
-// install_docker checks Docker after enabling it and adding the user.
+// install_docker checks Docker after enabling it and adding the user,
+// skipping the container AppArmor probe on VMs (P_VM=1).
 func TestInstallDockerEndsWithCheck(t *testing.T) {
 	body := fnBody(t, "install_docker")
-	if body[len(body)-1] != "check_docker" {
-		t.Fatalf("install_docker does not end with check_docker: %q", body)
+	if !slices.Contains(body, "check_docker") || !slices.Contains(body, `if [ "${P_VM:-0}" != 1 ]; then`) {
+		t.Fatalf("install_docker check missing or unguarded: %q", body)
 	}
 }

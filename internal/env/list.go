@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 )
 
 // Live status values besides the API's own (running, stopped).
@@ -63,29 +64,35 @@ func (m *Manager) List(ctx context.Context) ([]View, error) {
 			byHostBackend[key] = append(byHostBackend[key], len(views)-1)
 		}
 	}
+	var wg sync.WaitGroup
 	for _, idx := range byHostBackend {
-		mds := make([]*Metadata, len(idx))
-		for k, i := range idx {
-			mds[k] = &views[i].Metadata
-		}
-		// Every env in this group has the same Host and backend, so hostOf
-		// checks that the host still exists with that backend.
-		h, err := m.hostOf(mds[0])
-		var lv []live
-		if err == nil {
-			lv, err = statuses(ctx, m.backendFor(h), mds)
-		}
-		for k, i := range idx {
-			if err != nil {
-				views[i].LiveStatus, views[i].Error = LiveUnknown, err.Error()
-				continue
+		wg.Add(1)
+		go func(idx []int) {
+			defer wg.Done()
+			mds := make([]*Metadata, len(idx))
+			for k, i := range idx {
+				mds[k] = &views[i].Metadata
 			}
-			views[i].LiveStatus = lv[k].Status
-			if lv[k].Err != nil {
-				views[i].Error = lv[k].Err.Error()
+			// Every env in this group has the same Host and backend, so hostOf
+			// checks that the host still exists with that backend.
+			h, err := m.hostOf(mds[0])
+			var lv []live
+			if err == nil {
+				lv, err = statuses(ctx, m.backendFor(h), mds)
 			}
-		}
+			for k, i := range idx {
+				if err != nil {
+					views[i].LiveStatus, views[i].Error = LiveUnknown, err.Error()
+					continue
+				}
+				views[i].LiveStatus = lv[k].Status
+				if lv[k].Err != nil {
+					views[i].Error = lv[k].Err.Error()
+				}
+			}
+		}(idx)
 	}
+	wg.Wait()
 	sort.Slice(views, func(i, j int) bool { return views[i].Name < views[j].Name })
 	return views, nil
 }

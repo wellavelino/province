@@ -214,6 +214,7 @@ func TestGCDestroysExpiredAndContinuesPastAFailure(t *testing.T) {
 // destroy ran, is skipped: GC rechecks the record before destroying.
 func TestGCRechecksBeforeEachDestroy(t *testing.T) {
 	r := newRig(t)
+	r.m.GCConcurrency = 1
 	clock(r)
 	expiredEnvs(t, r)
 	seed(t, r, Metadata{Name: "c", Host: "pve1", Node: "pve1", VMID: 109, Status: StatusBootstrapped, ExpiresAt: fixedNow.Add(-time.Minute)})

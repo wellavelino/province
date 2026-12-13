@@ -25,6 +25,7 @@ type Params struct {
 	Tag      string // tag:<name>
 	Tun      string // userspace | device
 	Docker   bool
+	VM       bool     // guest is a VM (own kernel; skips container Docker AppArmor probe)
 	TSSSH    bool     // tailscale up --ssh (Tailscale SSH)
 	Locales  []string // generated in the guest, e.g. en_US.UTF-8
 	AuthKey  string   // Tailscale auth key; travels only on stdin
@@ -78,6 +79,9 @@ func Assignments(p Params) ([]byte, error) {
 		{"TS_AUTHKEY", key},
 	} {
 		fmt.Fprintf(&b, "%s=%s\n", kv[0], sshx.Quote(kv[1]))
+	}
+	if p.VM {
+		b.WriteString("P_VM=1\n")
 	}
 	return []byte(b.String()), nil
 }

@@ -252,7 +252,6 @@ func TestUntrustedHost(t *testing.T) {
 	cases := map[string]struct{ body, want string }{
 		"not isolated":    {strings.Replace(incusSite, "remote: box }", "remote: box, untrusted: true }", 1), "untrusted needs isolated: true"},
 		"proxmox":         {strings.Replace(mustRead(t, "testdata/site.yaml"), "ssh: pve1,", "ssh: pve1, untrusted: true,", 1), "untrusted is not supported on proxmox hosts"},
-		"tun device":      {strings.Replace(untrusted(""), `tag: "tag:dev" }`, `tag: "tag:dev", tun: device }`, 1), "tailscale.tun: device"},
 		"bad tag":         {untrusted(`, tag: agent`), "tag must look like tag:<name>"},
 		"max_ttl trusted": {strings.Replace(incusSite, "remote: box }", "remote: box, max_ttl: 2h }", 1), "max_ttl is for untrusted hosts"},
 		"max_ttl bad":     {untrusted(`, max_ttl: soon`), "max_ttl"},

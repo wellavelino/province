@@ -46,8 +46,9 @@ const (
 	// version changes when what the hash covers changes meaning, or how
 	// the image is published, not when a script changes: the scripts are
 	// hashed themselves. 2: published uncompressed. 3: boots on one
-	// vCPU and env create checks every vCPU is online.
-	version = "province-auto-bake/3"
+	// vCPU and env create checks every vCPU is online. 4: kernel tun on
+	// VMs, ed25519-only host keygen, GRUB timeout 0, boot timers disabled.
+	version = "province-auto-bake/4"
 )
 
 // Spec is what goes into one auto-baked image.
@@ -87,7 +88,7 @@ func (s Spec) Phases() ([]Phase, error) {
 	in.WriteString("# province bake: install\n")
 	in.WriteString(strings.TrimSuffix(boot, mainline) + "\n")
 	in.WriteString("# province bake steps\n")
-	in.WriteString("P_TUN=userspace\n")
+	in.WriteString("P_TUN=device\n")
 	fmt.Fprintf(&in, "P_LOCALES=%s\n", sshx.Quote(strings.Join(s.Locales, "\n")))
 	in.WriteString("bake() {\nwait_network\ninstall_base\nsetup_locales\ninstall_tailscale\n")
 	if s.Docker {
@@ -136,12 +137,13 @@ Before=ssh.service sshd@.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/bin/ssh-keygen -A
+ExecStart=/usr/bin/ssh-keygen -t ed25519 -f /etc/ssh/ssh_host_ed25519_key -N ""
 
 [Install]
 WantedBy=ssh.service ssh.socket
 UNIT
 systemctl enable province-ssh-hostkeys.service
+systemctl disable --now systemd-networkd-wait-online.service apt-daily.timer apt-daily-upgrade.timer man-db.timer e2scrub_all.timer >/dev/null 2>&1 || true
 : >/etc/machine-id
 rm -f /var/lib/dbus/machine-id
 journalctl --rotate >/dev/null 2>&1 || true

@@ -37,6 +37,8 @@ WantedBy=incus-agent.service
 EOF
 systemctl enable province-cpus-online.service
 cat >/etc/default/grub.d/90-province-boot-cpus.cfg <<'EOF'
+GRUB_TIMEOUT=0
+GRUB_TIMEOUT_STYLE=hidden
 GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT maxcpus=1"
 EOF
 update-grub
