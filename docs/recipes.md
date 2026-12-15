@@ -50,7 +50,7 @@ A recipe has five keys, all optional. They are applied in this order:
 | Key | What happens in the guest |
 |---|---|
 | `include` | The named recipes are applied first, in order, then this one. |
-| `packages` | `apt-get install -y` for the packages not installed yet. A name may carry a version: `postgresql-16=16.4-1`. |
+| `packages` | `apt-get install -y` for the packages not installed yet. A name may carry a version: `postgresql-16=16.4-1` (re-applying a recipe checks pinned versions and upgrades or downgrades to match). |
 | `tools` | [mise](https://mise.jdx.dev) is installed once (`/usr/local/bin/mise`), then `mise use --global name@version` runs as your user. Any tool mise knows works: `go`, `node`, `python`, `rust`, `terraform`, `kubectl`, and backends such as `npm:prettier` or `aqua:cli/cli`. Versions are exact (`"1.24.3"`), a prefix (`"1.24"`), `lts` or `latest`. |
 | `dotfiles` | An https git URL, cloned as your user into `~/.dotfiles` (pulled if it is already there). If the repo has an `install.sh`, it runs as your user from that directory. |
 | `run` | Commands run as root with `bash -euo pipefail -c`, after everything above. `P_USER` and `P_HOSTNAME` are set. This is the escape hatch for anything the other keys don't cover. |
@@ -82,7 +82,7 @@ Re-applying adds what is missing. It does not remove packages or tools you dropp
 `env create` and `env provision` pick the recipe in this order:
 
 1. `--recipe <name>`
-2. the recipe recorded for the env (so a plan's choice carries over to `--apply`)
+2. the recipe recorded for the env (used by `env provision` and by `--apply` retries after a failed bootstrap; dry-run plans write nothing, so pass the same flags to `--apply`)
 3. `defaults.recipe`
 
 `--recipe none` (or `defaults.recipe: none`) applies no recipe.
@@ -105,7 +105,7 @@ node = "22"
 
 ## A database per env
 
-Each env is its own container, so a database a recipe installs belongs to that env alone: one per branch, gone on `env destroy`. This recipe installs PostgreSQL, makes your user a database role, and creates an empty `app` database:
+Each env is its own container or VM, so a database a recipe installs belongs to that env alone: one per branch, gone on `env destroy`. This recipe installs PostgreSQL, makes your user a database role, and creates an empty `app` database:
 
 ```yaml
 recipes:
@@ -180,7 +180,7 @@ Recipes only come from your own site config. Province never runs setup from a pr
 
 ## Baking a recipe into an image
 
-On an Incus host, a VM image can carry a recipe's packages and tools, so creating an env does not install them again: see [Bake an image per project](incus.md#bake-an-image-per-project). Only packages and tools are baked, never dotfiles or `run` commands, and the recipe still runs at every create. No secret may go into an image.
+On an Incus host, a VM or container image can carry a recipe's packages and tools, so creating an env does not install them again: see [Bake an image per project](incus.md#bake-an-image-per-project). Only packages and tools are baked, never dotfiles or `run` commands, and the recipe still runs at every create. No secret may go into an image.
 
 ## When a recipe fails
 

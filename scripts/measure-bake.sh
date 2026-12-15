@@ -18,9 +18,9 @@
 # With --bake it first bakes both images, under aliases of their own so
 # the images your envs use now are not replaced (point the two configs'
 # `image:` at them):
-#   1. the base: incus-bake-image.sh --remote R --alias BASE --packages "rsync git"
-#   2. the project: incus-bake-image.sh --remote R --alias WEB --recipe NAME
-#      --config <web-config> --disk 8 --script FILE --input FILE
+#   1. the base: province --config <base-config> image bake --alias BASE --force
+#   2. the project: province --config <web-config> image bake --alias WEB \
+#      --recipe NAME --disk 8 --script FILE --input FILE --force
 #      (--input defaults to <checkout>/pnpm-lock.yaml).
 # --project P is the Incus project, passed to both bakes and to
 # `incus image info`. Without --bake both images must exist already.

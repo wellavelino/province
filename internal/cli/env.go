@@ -139,7 +139,7 @@ func (a *app) envCreateCmd() *cobra.Command {
 	fl.BoolVar(&o.Apply, "apply", false, "apply the plan and bootstrap the guest")
 	fl.StringVar(&ttl, "ttl", "", "time to live, counted from the end of the --apply bootstrap, a `duration` such as 2h, 24h or 7d; env gc --yes destroys the env once it has expired (untrusted hosts: at most, and by default, their max_ttl)")
 	fl.BoolVar(&o.Protect, "protect", false, "protect the env: env destroy and env gc refuse it until env protect --off (refused on untrusted hosts)")
-	fl.BoolVar(&o.Yes, "yes", false, "confirm publishing a port on the public internet (--expose, or a port recorded by an earlier plan)")
+	fl.BoolVar(&o.Yes, "yes", false, "confirm publishing a port on the public internet (--expose, or a port already recorded on the env)")
 	return cmd
 }
 
