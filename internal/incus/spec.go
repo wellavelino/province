@@ -2,6 +2,7 @@ package incus
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -59,7 +60,55 @@ func lastAddrOf(p netip.Prefix) netip.Addr {
 // IsolatedSpecial, and any extra host addresses, formatted as Incus ACL
 // destination entries (single IP or lo-hi range).
 func AllowedDestinations(extraHosts []string) []string {
-	var blocked []ipSpan
+	return allowedDestinations(extraHosts, nil)
+}
+
+// ParseDeny parses one deny entry: an IPv4 or IPv6 address or CIDR, with
+// no host bits set, no zone and no IPv4-mapped IPv6 form (the ACL already
+// closes ::ffff:0:0/96, so such an entry would do nothing). The site config
+// and the ACL builder both use it. Its errors read after the entry, as in
+// `deny[0] "x" is not ...`.
+func ParseDeny(s string) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(s)
+	if err != nil {
+		a, aerr := netip.ParseAddr(s)
+		if aerr != nil || a.Zone() != "" {
+			return netip.Prefix{}, errors.New("is not an IP address or CIDR, such as 203.0.113.7 or 203.0.113.0/24")
+		}
+		p = netip.PrefixFrom(a, a.BitLen())
+	}
+	if m := p.Masked(); m.Addr().Is4In6() && m.Bits() >= 96 {
+		return netip.Prefix{}, errors.New("is an IPv4-mapped IPv6 address: write it as IPv4")
+	}
+	if p != p.Masked() {
+		return netip.Prefix{}, fmt.Errorf("has host bits set: use %s, or the address alone", p.Masked())
+	}
+	return p, nil
+}
+
+// DenyClosesInternet reports whether a valid deny list alone leaves an
+// isolated env no internet destination at all.
+func DenyClosesInternet(deny []string) bool {
+	spans, err := denySpans(deny)
+	return err == nil && len(allowedDestinations(nil, spans)) == 0
+}
+
+// denySpans parses deny entries into spans, refusing any it cannot parse:
+// a skipped entry would leave its destination open.
+func denySpans(deny []string) ([]ipSpan, error) {
+	var out []ipSpan
+	for _, d := range deny {
+		p, err := ParseDeny(d)
+		if err != nil {
+			return nil, fmt.Errorf("incus: deny entry %q %v", d, err)
+		}
+		out = append(out, ipSpan{p.Addr(), lastAddrOf(p)})
+	}
+	return out, nil
+}
+
+func allowedDestinations(extraHosts []string, deny []ipSpan) []string {
+	blocked := slices.Clone(deny)
 	addPrefix := func(s string) {
 		p := netip.MustParsePrefix(s).Masked()
 		blocked = append(blocked, ipSpan{p.Addr(), lastAddrOf(p)})
@@ -147,13 +196,27 @@ type ACLSpec struct {
 // DHCPv4 broadcast). Ingress defaults to drop on the NIC, except DHCPv4
 // replies from the IPv4 gateways: an offer answers a discover sent to
 // 255.255.255.255, so conntrack does not see it as a reply and the default
-// drop would leave the env without an address.
-func BuildIsolatedACL(name string, gateways, hostAddresses []string) (ACLSpec, error) {
+// drop would leave the env without an address. deny (the host's deny:
+// setting, IPs or CIDRs) is carved out of the internet rule like the host's
+// own addresses; the gateway rules do not use it.
+func BuildIsolatedACL(name string, gateways, hostAddresses, deny []string) (ACLSpec, error) {
 	if len(gateways) == 0 {
 		return ACLSpec{}, errors.New("incus: an isolated env needs gateway addresses")
 	}
 	gw := strings.Join(gateways, ",")
-	allowed := AllowedDestinations(hostAddresses)
+	denied, err := denySpans(deny)
+	if err != nil {
+		return ACLSpec{}, err
+	}
+	allowed := allowedDestinations(hostAddresses, denied)
+	if len(allowed) == 0 {
+		// An allow rule without a destination would match everything.
+		return ACLSpec{}, errors.New("incus: deny leaves no internet destination for an isolated env")
+	}
+	internet := "internet: everything outside LAN, special, tailnet and host addresses"
+	if len(deny) > 0 {
+		internet = "internet: everything outside LAN, special, tailnet, host and deny addresses"
+	}
 	var gw4 []string
 	for _, g := range gateways {
 		if a, err := netip.ParseAddr(g); err == nil && a.Is4() {
@@ -177,7 +240,7 @@ func BuildIsolatedACL(name string, gateways, hostAddresses []string) (ACLSpec, e
 		Description: "Managed by province: env " + name + " reaches the internet, not the LAN, host or tailnet through the host",
 		Egress: []ACLRule{
 			{
-				Description: "internet: everything outside LAN, special, tailnet and host addresses",
+				Description: internet,
 				Action:      "allow",
 				State:       "enabled",
 				Destination: strings.Join(allowed, ","),

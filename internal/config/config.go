@@ -111,6 +111,10 @@ type Host struct {
 	// (private and link-local ranges, the host included) or the tailnet
 	// ranges through the host, enforced on the host. Incus hosts only for now; needs network.
 	Isolated bool `yaml:"isolated"`
+	// Deny (isolated hosts) lists more destinations, IPs or CIDRs, that
+	// envs on this host may not reach, such as the home router's public
+	// address, which hairpin NAT would turn back into the LAN.
+	Deny []string `yaml:"deny"`
 
 	// Untrusted: for code nobody vouches for, such as AI agents. Envs on
 	// this host are VMs, isolated, with a TTL of at most MaxTTL, and are

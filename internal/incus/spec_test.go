@@ -44,10 +44,10 @@ func TestAllowedDestinationsExcludesPrivateSpecialTailnetAndHost(t *testing.T) {
 }
 
 func TestBuildIsolatedACL(t *testing.T) {
-	if _, err := BuildIsolatedACL("demo", nil, nil); err == nil {
+	if _, err := BuildIsolatedACL("demo", nil, nil, nil); err == nil {
 		t.Fatal("expected error with no gateways")
 	}
-	acl, err := BuildIsolatedACL("demo", []string{"10.0.100.1"}, []string{"203.0.113.42"})
+	acl, err := BuildIsolatedACL("demo", []string{"10.0.100.1"}, []string{"203.0.113.42"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,14 +71,14 @@ func TestBuildIsolatedACL(t *testing.T) {
 	}
 	// The rule is DHCPv4 only: on a dual-stack network its source is the
 	// IPv4 gateway, and an IPv6-only network gets no ingress rule at all.
-	dual, err := BuildIsolatedACL("demo", []string{"10.0.100.1", "fd42::1"}, nil)
+	dual, err := BuildIsolatedACL("demo", []string{"10.0.100.1", "fd42::1"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(dual.Ingress) != 1 || dual.Ingress[0].Source != "10.0.100.1" {
 		t.Fatalf("dual-stack ingress = %+v", dual.Ingress)
 	}
-	v6, err := BuildIsolatedACL("demo", []string{"fd42::1"}, nil)
+	v6, err := BuildIsolatedACL("demo", []string{"fd42::1"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

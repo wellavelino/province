@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/wellavelino/province/internal/incus"
 )
 
 var (
@@ -110,6 +112,19 @@ func validateIncusHost(h Host, where string, add func(string, ...any)) {
 	}
 	if h.Isolated && h.Network == "" {
 		add("%s: isolated needs network: the Incus bridge network eth0 is attached to (e.g. incusbr0), so the ACL can be set on that NIC", where)
+	}
+	if len(h.Deny) > 0 && !h.Isolated {
+		add("%s: deny needs isolated: true; set it or remove deny", where)
+	}
+	denyOK := true
+	for i, d := range h.Deny {
+		if _, err := incus.ParseDeny(d); err != nil {
+			add("%s: deny[%d] %q %v", where, i, d, err)
+			denyOK = false
+		}
+	}
+	if denyOK && incus.DenyClosesInternet(h.Deny) {
+		add("%s: deny on host %s closes every internet destination for its envs; remove an entry", where, h.Name)
 	}
 	if h.Bake != "" && h.Bake != BakeAuto {
 		add("%s: bake must be %s or unset, got %q", where, BakeAuto, h.Bake)
