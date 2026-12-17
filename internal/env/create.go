@@ -346,7 +346,11 @@ func formatPlan(md *Metadata, host config.Host, recipe *Recipe, img *ImageResult
 	if host.Network != "" {
 		fmt.Fprintf(&b, "  network: %s", host.Network)
 		if md.Isolated {
-			fmt.Fprintf(&b, " (isolated, ACL %s)", incus.ACLName(md.Name))
+			fmt.Fprintf(&b, " (isolated, ACL %s", incus.ACLName(md.Name))
+			if n := len(host.Deny); n > 0 {
+				fmt.Fprintf(&b, ", deny: %d entries", n)
+			}
+			b.WriteByte(')')
 		}
 		b.WriteByte('\n')
 	}

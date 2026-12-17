@@ -113,7 +113,7 @@ func TestAPIInstanceACLandImageLifecycle(t *testing.T) {
 		t.Fatalf("Server = %+v, %v", s, err)
 	}
 
-	acl, err := BuildIsolatedACL("demo", []string{"10.0.100.1"}, nil)
+	acl, err := BuildIsolatedACL("demo", []string{"10.0.100.1"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -261,6 +261,11 @@ func (b incusBackend) plan(ctx context.Context, md *Metadata) (planned, error) {
 	if hostAddrsErr != nil {
 		return planned{}, errs.Preflightf("host %s is isolated, but province could not read incus remote %s's own addresses, which the network ACL must block: %v (see `incus query %s:/1.0/resources`)", h.Name, h.Remote, hostAddrsErr, h.Remote)
 	}
+	// Build the ACL now, so a deny list it cannot use stops the plan, not
+	// the --apply.
+	if _, err := incus.BuildIsolatedACL(md.Name, gws, hostAddrs, h.Deny); err != nil {
+		return planned{}, errs.Preflightf("host %s is isolated, but env %s's network ACL cannot be built: %v; fix or remove the host's deny entries", h.Name, md.Name, err)
+	}
 	return planned{Gateways: gws, HostAddresses: hostAddrs}, nil
 }
 
@@ -311,7 +316,7 @@ func (b incusBackend) provision(ctx context.Context, md *Metadata, p planned, li
 	}
 	var aclName string
 	if md.Isolated {
-		acl, err := incus.BuildIsolatedACL(md.Name, p.Gateways, p.HostAddresses)
+		acl, err := incus.BuildIsolatedACL(md.Name, p.Gateways, p.HostAddresses, b.h.Deny)
 		if err != nil {
 			return err
 		}
