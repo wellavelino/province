@@ -145,7 +145,7 @@ type ACLSpec struct {
 // everything outside the LAN, tailnet, special-purpose ranges and the
 // host's own public IPs, plus DNS and DHCP to the network's gateways (and
 // DHCPv4 broadcast). Ingress defaults to drop on the NIC, except DHCPv4
-// replies from the gateways: an offer answers a discover sent to
+// replies from the IPv4 gateways: an offer answers a discover sent to
 // 255.255.255.255, so conntrack does not see it as a reply and the default
 // drop would leave the env without an address.
 func BuildIsolatedACL(name string, gateways, hostAddresses []string) (ACLSpec, error) {
@@ -154,6 +154,24 @@ func BuildIsolatedACL(name string, gateways, hostAddresses []string) (ACLSpec, e
 	}
 	gw := strings.Join(gateways, ",")
 	allowed := AllowedDestinations(hostAddresses)
+	var gw4 []string
+	for _, g := range gateways {
+		if a, err := netip.ParseAddr(g); err == nil && a.Is4() {
+			gw4 = append(gw4, g)
+		}
+	}
+	ingress := []ACLRule{}
+	if len(gw4) > 0 {
+		ingress = append(ingress, ACLRule{
+			Description:     "DHCPv4 replies from the network's gateway",
+			Action:          "allow",
+			State:           "enabled",
+			Protocol:        "udp",
+			Source:          strings.Join(gw4, ","),
+			SourcePort:      "67",
+			DestinationPort: "68",
+		})
+	}
 	return ACLSpec{
 		Name:        ACLName(name),
 		Description: "Managed by province: env " + name + " reaches the internet, not the LAN, host or tailnet through the host",
@@ -189,17 +207,7 @@ func BuildIsolatedACL(name string, gateways, hostAddresses []string) (ACLSpec, e
 				DestinationPort: "53",
 			},
 		},
-		Ingress: []ACLRule{
-			{
-				Description:     "DHCPv4 replies from the network's gateway",
-				Action:          "allow",
-				State:           "enabled",
-				Protocol:        "udp",
-				Source:          gw,
-				SourcePort:      "67",
-				DestinationPort: "68",
-			},
-		},
+		Ingress: ingress,
 	}, nil
 }
 
