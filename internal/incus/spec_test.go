@@ -57,6 +57,34 @@ func TestBuildIsolatedACL(t *testing.T) {
 	if acl.Egress[1].Destination != "10.0.100.1" || acl.Egress[1].DestinationPort != "53,67,547" {
 		t.Fatalf("dns/dhcp rule = %+v", acl.Egress[1])
 	}
+	// Ingress defaults to drop, and a DHCPv4 offer does not match the
+	// conntrack entry of a discover sent to 255.255.255.255: without this
+	// rule an isolated env never gets an address. Only the gateway's server
+	// port may answer, and only to the client port.
+	if len(acl.Ingress) != 1 {
+		t.Fatalf("ingress = %+v, want one DHCP reply rule", acl.Ingress)
+	}
+	in := acl.Ingress[0]
+	if in.Action != "allow" || in.State != "enabled" || in.Protocol != "udp" ||
+		in.Source != "10.0.100.1" || in.SourcePort != "67" || in.DestinationPort != "68" || in.Destination != "" {
+		t.Fatalf("dhcp reply rule = %+v", in)
+	}
+	// The rule is DHCPv4 only: on a dual-stack network its source is the
+	// IPv4 gateway, and an IPv6-only network gets no ingress rule at all.
+	dual, err := BuildIsolatedACL("demo", []string{"10.0.100.1", "fd42::1"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dual.Ingress) != 1 || dual.Ingress[0].Source != "10.0.100.1" {
+		t.Fatalf("dual-stack ingress = %+v", dual.Ingress)
+	}
+	v6, err := BuildIsolatedACL("demo", []string{"fd42::1"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v6.Ingress == nil || len(v6.Ingress) != 0 {
+		t.Fatalf("IPv6-only ingress = %#v, want an empty, non-nil list", v6.Ingress)
+	}
 }
 
 func TestBuildInstancePost(t *testing.T) {
