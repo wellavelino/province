@@ -369,7 +369,7 @@ YAML
     # allow rule. Without it an IPv4-only runner already fails at the create
     # above (bootstrap timeout); this names the cause where the create got
     # through some other way.
-    lease=$(incus exec "local:$w" -- ip -4 -o addr show scope global | awk '$2 != "tailscale0" { print $4; exit }')
+    lease=$(incus exec "local:$w" -- ip -4 -o addr show scope global | awk '$2 != "tailscale0" && !f { print $4; f = 1 }')
     [ -n "$lease" ] || fail "W has no IPv4 lease on its NIC"
     echo "ok: W got a DHCP lease ($lease)"
     incus exec "local:$w" -- tailscale ip -4
