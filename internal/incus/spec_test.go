@@ -57,6 +57,18 @@ func TestBuildIsolatedACL(t *testing.T) {
 	if acl.Egress[1].Destination != "10.0.100.1" || acl.Egress[1].DestinationPort != "53,67,547" {
 		t.Fatalf("dns/dhcp rule = %+v", acl.Egress[1])
 	}
+	// Ingress defaults to drop, and a DHCPv4 offer does not match the
+	// conntrack entry of a discover sent to 255.255.255.255: without this
+	// rule an isolated env never gets an address. Only the gateway's server
+	// port may answer, and only to the client port.
+	if len(acl.Ingress) != 1 {
+		t.Fatalf("ingress = %+v, want one DHCP reply rule", acl.Ingress)
+	}
+	in := acl.Ingress[0]
+	if in.Action != "allow" || in.State != "enabled" || in.Protocol != "udp" ||
+		in.Source != "10.0.100.1" || in.SourcePort != "67" || in.DestinationPort != "68" || in.Destination != "" {
+		t.Fatalf("dhcp reply rule = %+v", in)
+	}
 }
 
 func TestBuildInstancePost(t *testing.T) {

@@ -365,6 +365,12 @@ YAML
     check ".untrusted and .isolated and .kind == \"vm\" and .ttl == \"24h0m0s\" and .expires_at != null and .tailscale_tag == \"${TS_TAG:-tag:dev}\" and .live_status == \"running\" and .tailscale_device_id != null" "W show"
     [ "$(incus query "local:/1.0/instances/$w" | jq -r .type)" = virtual-machine ] || fail "W is not a VM on the server"
     incus network acl show "local:province-$w" >/dev/null || fail "ACL province-$w is missing"
+    # The ACL's ingress default is drop, so the DHCPv4 offer needs its own
+    # allow rule: without it the VM has no address on eth0 and only the
+    # bootstrap's timeout says so.
+    lease=$(incus exec "local:$w" -- ip -4 -o addr show scope global | awk '$2 != "tailscale0" { print $4; exit }')
+    [ -n "$lease" ] || fail "W has no IPv4 lease on its NIC"
+    echo "ok: W got a DHCP lease ($lease)"
     incus exec "local:$w" -- tailscale ip -4
 
     step "W is isolated: no LAN, no tailnet range through the host, internet works"

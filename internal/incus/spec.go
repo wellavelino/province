@@ -127,6 +127,8 @@ type ACLRule struct {
 	Action          string `json:"action"`
 	State           string `json:"state"`
 	Protocol        string `json:"protocol,omitempty"`
+	Source          string `json:"source,omitempty"`
+	SourcePort      string `json:"source_port,omitempty"`
 	Destination     string `json:"destination,omitempty"`
 	DestinationPort string `json:"destination_port,omitempty"`
 }
@@ -142,7 +144,10 @@ type ACLSpec struct {
 // BuildIsolatedACL returns the egress allowlist ACL for an isolated env:
 // everything outside the LAN, tailnet, special-purpose ranges and the
 // host's own public IPs, plus DNS and DHCP to the network's gateways (and
-// DHCPv4 broadcast). Ingress defaults to drop on the NIC.
+// DHCPv4 broadcast). Ingress defaults to drop on the NIC, except DHCPv4
+// replies from the gateways: an offer answers a discover sent to
+// 255.255.255.255, so conntrack does not see it as a reply and the default
+// drop would leave the env without an address.
 func BuildIsolatedACL(name string, gateways, hostAddresses []string) (ACLSpec, error) {
 	if len(gateways) == 0 {
 		return ACLSpec{}, errors.New("incus: an isolated env needs gateway addresses")
@@ -184,7 +189,17 @@ func BuildIsolatedACL(name string, gateways, hostAddresses []string) (ACLSpec, e
 				DestinationPort: "53",
 			},
 		},
-		Ingress: []ACLRule{},
+		Ingress: []ACLRule{
+			{
+				Description:     "DHCPv4 replies from the network's gateway",
+				Action:          "allow",
+				State:           "enabled",
+				Protocol:        "udp",
+				Source:          gw,
+				SourcePort:      "67",
+				DestinationPort: "68",
+			},
+		},
 	}, nil
 }
 
