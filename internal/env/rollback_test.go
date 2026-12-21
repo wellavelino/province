@@ -133,6 +133,39 @@ func TestRollbackKeepsTheOldMachineOffBesideACopy(t *testing.T) {
 	}
 }
 
+// The record names the new machine before that one can go online, and the old
+// one again if the record or the network fails.
+func TestRollbackRecordsBeforeOpeningTheNetwork(t *testing.T) {
+	r, f := newRollbackRig(t, m1Stopped, nil)
+	at := ""
+	f.OnCall = func(c runtest.Call) {
+		if strings.HasPrefix(c.String(), "vx machine egress") {
+			if md, err := readMetadata(r.dir("demo")); err == nil {
+				at = md.Instance
+			}
+		}
+	}
+	if _, err := r.m.Rollback(ctx, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if at != "m2" {
+		t.Fatalf("recorded instance when the network opened = %q", at)
+	}
+}
+
+func TestDestroyNamesAnotherMachineOfTheEnv(t *testing.T) {
+	r, _ := newRollbackRig(t, virtaxList, func(f *runtest.Fake) {
+		f.Once(vx("machine list --label"), runtest.Response{Stdout: `{"machines":[]}`})
+		f.On(vx("machine list --label"), runtest.Response{Stdout: `{"machines":[{"id":"m9"}]}`})
+	})
+	if _, err := r.m.Destroy(ctx, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.log.String(), "vx machine stop m9") {
+		t.Fatalf("log = %s", r.log)
+	}
+}
+
 func TestRollbackRefusals(t *testing.T) {
 	r, f := newVirtaxRig(t)
 	scriptVirtax(f)

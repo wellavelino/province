@@ -34,6 +34,7 @@ The copy wakes up with `demo`'s Tailscale login. So province starts it with its 
 
 A rollback starts a second machine from the snapshot. That machine holds the same Tailscale login as the one it replaces, so it starts with its internet access blocked. Province opens access only once virtax shows that the old machine is off, and then deletes the old one. If the swap fails before that, province deletes the new machine and starts the old one again, from its disk: its programs were stopped.
 
+- `env protect` guards against destroy, not against a rollback.
 - An env has one snapshot. A new one replaces it, and you can roll back to it more than once.
 - The snapshot holds everything that was in the env's memory and disk, tokens included. `env destroy` deletes it.
 - Connections that were open are gone after a rollback, and so is anything outside the env that its programs relied on since the snapshot.
