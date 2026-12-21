@@ -137,6 +137,8 @@ func (m *Manager) runningGuest(ctx context.Context, md *Metadata, verb string) (
 	switch {
 	case err != nil:
 		return nil, err
+	case st == LiveMissing && len(md.Extra) > 0:
+		return nil, errs.Preflightf("a rollback of env %s was cut off: finish it with `province env rollback %s --yes`", name, name)
 	case st == LiveMissing:
 		return nil, errs.Preflightf("env %s's %s (%s) is not on %s", name, md.guestNoun(), md.guestRef(h), md.Host)
 	}

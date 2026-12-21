@@ -16,8 +16,28 @@ Each environment is an Incus container or VM on your tailnet: your user, your SS
 
 *(Proxmox VE host management and `guest move`/`prune` have moved to a separate tool, `proxmox-transport`. Upgrading from v0.1.x with envs on Proxmox hosts? Destroy them with v0.1.x first: this version refuses their records, and refuses a site config with Proxmox settings, naming each one.)*
 
+## virtax hackathon entry
+
+Fork a running dev environment. On a [virtax](https://virtax.dev) host, `province env fork` copies an env while it runs, with its programs, open files and memory, and gives the copy a host name, Tailscale login and SSH host keys of its own. Break something in one copy, and `province env rollback` takes that copy back to its snapshot while the others keep running.
+
+```sh
+province env create demo --host vt --apply   # a virtax machine on your tailnet
+province env fork demo demo-2                # a live copy: ssh dev@demo-2
+province env snapshot demo-2
+province env rollback demo-2 --yes           # the same name and address, the earlier state
+```
+
+**What makes it hard.** A virtax copy wakes up as an exact twin: it holds the original's Tailscale login and keys in memory, and two machines online with one login break each other. Province starts each copy with its internet access blocked, removes the borrowed identity, and opens access only after the copy confirms that it is gone. A rollback is the opposite case: the new machine keeps the identity, and gets access only once the old one is seen to be off.
+
+**What is new.** Made during the hackathon: the virtax backend (`internal/virtax`, `internal/env/virtax.go`), its setup without systemd (`internal/bootstrap/virtax.sh`), `env fork`, `env snapshot` and `env rollback`, and the hand-run test in `scripts/virtax-lab`. Province itself, with its Incus backend, recipes and Tailscale setup, is older.
+
+**What has been tested.** The copy and its new identity passed on virtax 0.1.16, run by hand with `scripts/virtax-lab` and a Headscale server in place of Tailscale. The `province` commands above have so far run only against a stand-in for `vx`.
+
+**How to run it.** You need a virtax cluster, its `vx` command and a [reusable Tailscale auth key](#tailscale-setup). [virtax hosts](docs/virtax.md) has the setup and the limits: no Docker inside the env, no publishing, and a copy holds every secret that was in the original.
+
 ## Contents
 
+- [virtax hackathon entry](#virtax-hackathon-entry)
 - [How it works](#how-it-works)
 - [What you need](#what-you-need)
 - [Install](#install)
@@ -423,6 +443,8 @@ Every command also takes `-v` / `--verbose`. Without it stderr stays short, with
 | `env expose <name> --port p --yes` | Publishes guest port `p` on the internet through Tailscale Funnel and records `expose_port` and `public_url`. Refuses without `--yes`, on an env of an [untrusted host](#untrusted-hosts), when the guest is not running, or when the tailnet does not allow Funnel for the tag. |
 | `env unexpose <name> --yes` | Turns Funnel off in the guest and clears the record. |
 | `env fork <name> <new-name>` | Experimental, [virtax hosts](docs/virtax.md#fork-a-running-env) only: copies a running env, memory included, to a new env with its own host name, tailnet login, SSH host keys and machine ID. JSON: as `env create --apply`. |
+| `env snapshot <name>` | Experimental, [virtax hosts](docs/virtax.md#snapshot-and-rollback) only: saves a running env's state, memory included. An env has one snapshot; a new one replaces it. JSON: `name`, `host`, `instance`, `snapshot` (`point`, `taken_at`), `ssh`, `warnings`. |
+| `env rollback <name> --yes` | Experimental, [virtax hosts](docs/virtax.md#snapshot-and-rollback) only: returns the env to its snapshot under the same name, tailnet address and SSH host keys. Everything since is lost. JSON: as `env snapshot`. |
 | `env destroy <name> --yes` | Deletes the env's tailnet node (directly by recorded device ID in parallel with force-stopping when `TS_API_KEY` is set, else runs `tailscale logout` in the guest with a 30s timeout), force-stops and deletes the instance (and isolated ACL, if any) verified as the env's own through the Incus API, and removes the state dir. Refuses (exit 2) a protected env. JSON: `timings_ms`, the milliseconds each phase took (`logout`, `revoke` and `stop` when they ran, `delete`, and `total`); the same line goes to stderr as `province: timings of <name>: …`, also on failure. |
 | `env gc [--yes]` | Destroys every expired env through `env destroy`. Without `--yes` it changes nothing: it refuses (exit 2), naming the envs it would destroy, or exits 0 when there is nothing to destroy (expired protected envs are listed as `skipped`). With `--yes` it destroys expired envs in parallel (up to 4 at once), goes on past a failure and returns `{"envs":[{"name","host","expires_at","outcome":"destroyed\|failed\|skipped","error","code","guest_output","warnings"}],"failed":n}` (`guest_output`, data from the guest: a failed destroy's, or a failed logout's); corrupt or legacy Proxmox records are reported `failed` and kept; exit 1 if any destroy failed. Protected envs are `skipped` (`reason: "protected"`); so is an env renewed (or protected) after `env gc` listed it, which it rechecks right before each destroy (`reason: "not expired"` or `"protected"`). |
 | `env protect <name> [--off]` | Sets (or with `--off` clears) `protected`; only the env's record changes. Returns `{"name","protected"}`. |
@@ -440,7 +462,7 @@ An env stays until it is destroyed. For one that should not outlive its task, pa
 
 For one that must not go by mistake, pass `--protect` (or later run `province env protect <name>`): `env destroy`, even with `--yes`, and `env gc` refuse it until `province env protect <name> --off`.
 
-`env create --apply`, `env destroy`, `env gc`, `env expose`, `env unexpose`, `env provision` and `env protect` take a lock on the env (a `flock` on `<state_dir>/.locks/<name>.lock`) and refuse an env another province command holds: exit 2, `env <name> is busy`; `env gc` reports it `skipped` with `reason: "busy"` and goes on. Wait for the other command and retry; never delete the lock files. The kernel drops a lock when its command exits, so a crash leaves none behind. Lock files stay after `env destroy`, and a refused command may leave one for the name it was given; they are empty and change nothing. If your state dir is a git repo, add `.locks/` to its `.gitignore`. `state_dir` must be on a filesystem with `flock`.
+`env create --apply`, `env fork`, `env snapshot`, `env rollback`, `env destroy`, `env gc`, `env expose`, `env unexpose`, `env provision` and `env protect` take a lock on the env (a `flock` on `<state_dir>/.locks/<name>.lock`) and refuse an env another province command holds: exit 2, `env <name> is busy`; `env gc` reports it `skipped` with `reason: "busy"` and goes on. Wait for the other command and retry; never delete the lock files. The kernel drops a lock when its command exits, so a crash leaves none behind. Lock files stay after `env destroy`, and a refused command may leave one for the name it was given; they are empty and change nothing. If your state dir is a git repo, add `.locks/` to its `.gitignore`. `state_dir` must be on a filesystem with `flock`.
 
 ## Secrets
 
