@@ -7,7 +7,6 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/wellavelino/province/internal/bootstrap"
 	"github.com/wellavelino/province/internal/config"
@@ -95,12 +94,6 @@ func (b virtaxBackend) plan(ctx context.Context, md *Metadata) (planned, error) 
 	return p, nil
 }
 
-// cleanupContext outlives a canceled ctx, for a minute, so that a create that
-// failed can still remove or name what it made.
-func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-}
-
 // provision makes the env's boot disk and machine. On a re-run after
 // bootstrap_failed the machine is there already.
 func (b virtaxBackend) provision(ctx context.Context, md *Metadata, _ planned, liveStatus string) error {
@@ -125,7 +118,7 @@ func (b virtaxBackend) provision(ctx context.Context, md *Metadata, _ planned, l
 	}
 	disk, err := c.CreateDisk(ctx, md.Name, b.h.Image, md.Disk)
 	if err != nil {
-		ctx, cancel := cleanupContext(ctx)
+		ctx, cancel := virtax.CleanupContext(ctx)
 		defer cancel()
 		return failed(err, b.checkLeftovers(ctx, c, md))
 	}
@@ -136,7 +129,7 @@ func (b virtaxBackend) provision(ctx context.Context, md *Metadata, _ planned, l
 	if err != nil {
 		// Nothing is recorded yet, so nothing else would remove the disk. If
 		// the machine was made after all, it holds the disk: name both.
-		ctx, cancel := cleanupContext(ctx)
+		ctx, cancel := virtax.CleanupContext(ctx)
 		defer cancel()
 		return failed(err, c.RemoveDisk(ctx, disk), b.checkLeftovers(ctx, c, md))
 	}
@@ -149,11 +142,26 @@ func (b virtaxBackend) destroy(ctx context.Context, md *Metadata) error {
 	if err != nil || !md.created() {
 		return err
 	}
-	if err := c.DeleteMachine(ctx, md.Instance); err != nil || md.Snapshot == nil {
+	if err := c.DeleteMachine(ctx, md.Instance); err != nil {
 		return err
 	}
-	// The snapshot holds the env's memory, its secrets included.
-	return c.RemovePoint(ctx, md.Snapshot.Point)
+	if md.Snapshot != nil {
+		// It holds the env's memory, its secrets included.
+		if err := c.RemovePoint(ctx, md.Snapshot.Point); err != nil {
+			return err
+		}
+	}
+	// A rollback that was cut off can leave a second machine of the env.
+	ids, err := c.EnvMachines(ctx, md.Name)
+	if err != nil {
+		b.m.logf("warning: could not check for other machines of env %s: %v", md.Name, err)
+	}
+	for _, id := range ids {
+		if id != md.Instance {
+			b.m.logf("warning: %s", otherMachine(id, md, b.h))
+		}
+	}
+	return nil
 }
 
 // startCopy starts a copy of the machine point was taken of, under env md's
@@ -168,7 +176,7 @@ func (b virtaxBackend) startCopy(ctx context.Context, c *virtax.Client, point st
 	if err != nil {
 		// The copy may have been made although its id was lost. Only it can
 		// use the disk.
-		ctx, cancel := cleanupContext(ctx)
+		ctx, cancel := virtax.CleanupContext(ctx)
 		defer cancel()
 		ids, lerr := c.DiskMachines(ctx, disk)
 		all := []error{err, lerr}
@@ -189,12 +197,18 @@ func (b virtaxBackend) startCopy(ctx context.Context, c *virtax.Client, point st
 
 // deleteCopy deletes a copy that startCopy made, also after a cancel.
 func (b virtaxBackend) deleteCopy(ctx context.Context, c *virtax.Client, id string) error {
-	ctx, cancel := cleanupContext(ctx)
+	ctx, cancel := virtax.CleanupContext(ctx)
 	defer cancel()
 	if err := c.DeleteMachine(ctx, id); err != nil {
-		return fmt.Errorf("the copy %s is left behind, its internet access blocked; run `vx machine stop %s --force --wait` and `vx machine remove %s --disks boot`: %w", id, id, id, err)
+		return fmt.Errorf("the copy %s may be left behind; run `vx machine stop %s --force --wait` and `vx machine remove %s --disks boot`: %w", id, id, id, err)
 	}
 	return nil
+}
+
+// otherMachine says what to do about machine id, which has env md's label but
+// is not the machine recorded for it.
+func otherMachine(id string, md *Metadata, h config.Host) string {
+	return fmt.Sprintf("machine %s on %s also carries env %s's label: a rollback that was cut off left it, or it is someone else's env. If it is yours and is not the one in use, run `vx machine stop %s --force --wait` and `vx machine remove %s --disks boot`", id, h.Name, md.Name, id, id)
 }
 
 // halt is nil: deleting a machine cuts its power first.

@@ -31,6 +31,8 @@ province env rollback demo-2 --yes           # the same name and address, the ea
 
 **What is new.** Made during the hackathon: the virtax backend (`internal/virtax`, `internal/env/virtax.go`), its setup without systemd (`internal/bootstrap/virtax.sh`), `env fork`, `env snapshot` and `env rollback`, and the hand-run test in `scripts/virtax-lab`. Province itself, with its Incus backend, recipes and Tailscale setup, is older.
 
+**What has been tested.** The copy and its new identity passed on virtax 0.1.16, run by hand with `scripts/virtax-lab` and a Headscale server in place of Tailscale. The `province` commands above have so far run only against a stand-in for `vx`.
+
 **How to run it.** You need a virtax cluster, its `vx` command and a [reusable Tailscale auth key](#tailscale-setup). [virtax hosts](docs/virtax.md) has the setup and the limits: no Docker inside the env, no publishing, and a copy holds every secret that was in the original.
 
 ## Contents
@@ -460,7 +462,7 @@ An env stays until it is destroyed. For one that should not outlive its task, pa
 
 For one that must not go by mistake, pass `--protect` (or later run `province env protect <name>`): `env destroy`, even with `--yes`, and `env gc` refuse it until `province env protect <name> --off`.
 
-`env create --apply`, `env destroy`, `env gc`, `env expose`, `env unexpose`, `env provision` and `env protect` take a lock on the env (a `flock` on `<state_dir>/.locks/<name>.lock`) and refuse an env another province command holds: exit 2, `env <name> is busy`; `env gc` reports it `skipped` with `reason: "busy"` and goes on. Wait for the other command and retry; never delete the lock files. The kernel drops a lock when its command exits, so a crash leaves none behind. Lock files stay after `env destroy`, and a refused command may leave one for the name it was given; they are empty and change nothing. If your state dir is a git repo, add `.locks/` to its `.gitignore`. `state_dir` must be on a filesystem with `flock`.
+`env create --apply`, `env fork`, `env snapshot`, `env rollback`, `env destroy`, `env gc`, `env expose`, `env unexpose`, `env provision` and `env protect` take a lock on the env (a `flock` on `<state_dir>/.locks/<name>.lock`) and refuse an env another province command holds: exit 2, `env <name> is busy`; `env gc` reports it `skipped` with `reason: "busy"` and goes on. Wait for the other command and retry; never delete the lock files. The kernel drops a lock when its command exits, so a crash leaves none behind. Lock files stay after `env destroy`, and a refused command may leave one for the name it was given; they are empty and change nothing. If your state dir is a git repo, add `.locks/` to its `.gitignore`. `state_dir` must be on a filesystem with `flock`.
 
 ## Secrets
 

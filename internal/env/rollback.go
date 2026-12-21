@@ -84,7 +84,7 @@ func (m *Manager) TakeSnapshot(ctx context.Context, name string) (*SnapshotResul
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := cleanupContext(ctx)
+	ctx, cancel := virtax.CleanupContext(ctx)
 	defer cancel()
 	old := md.Snapshot
 	md.Snapshot = &Snapshot{Point: point, TakenAt: taken}
@@ -131,7 +131,7 @@ func (m *Manager) Rollback(ctx context.Context, name string) (*SnapshotResult, e
 	}
 	for _, id := range labeled {
 		if id != md.Instance {
-			return nil, errs.Preflightf("machine %s on %s also carries env %s's label, probably left by a rollback that was cut off: check that %s is the env's machine, then run `vx machine stop %s --force --wait` and `vx machine remove %s --disks boot`", id, md.Host, name, md.Instance, id, id)
+			return nil, errs.Preflightf("%s", otherMachine(id, md, b.h))
 		}
 	}
 
@@ -147,23 +147,30 @@ func (m *Manager) Rollback(ctx context.Context, name string) (*SnapshotResult, e
 	// From here on a cancel is ignored: the swap takes seconds, and stopping
 	// halfway would leave the env off.
 	old := md.Instance
-	swap, cancel := cleanupContext(ctx)
+	swap, cancel := virtax.CleanupContext(ctx)
 	defer cancel()
-	m.logf("stopping the old machine %s", old)
-	if err := swapMachines(swap, c, old, id); err != nil {
-		all := []error{err}
-		if derr := b.deleteCopy(ctx, c, id); derr != nil {
-			// The replacement may be there still: do not start the old one.
-			return nil, failed(err, derr, fmt.Errorf("the old machine %s may be off; once the copy is gone, start it with `vx machine start %s`", old, old))
-		}
-		if serr := b.restart(ctx, c, old); serr != nil {
-			all = append(all, serr)
-		}
-		return nil, failed(all...)
+	record := func(instance string) error {
+		md.Instance = instance
+		return m.writeMetadata(m.dir(name), md)
 	}
-	md.Instance = id
-	if err := m.writeMetadata(m.dir(name), md); err != nil {
-		return nil, &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("env %s now runs on machine %s, but its record still names %s, which is off: %w", name, id, old, err)}
+	m.logf("stopping the old machine %s", old)
+	err = stopOld(swap, c, old)
+	if err == nil {
+		// Recorded before it can go online: a record that names the old
+		// machine would invite starting that one beside it.
+		if err = record(id); err == nil {
+			err = c.OpenEgress(swap, id)
+		}
+	}
+	if err != nil {
+		if derr := b.deleteCopy(ctx, c, id); derr != nil {
+			// The new machine may be there, and online: the old one stays off.
+			return nil, failed(err, derr, fmt.Errorf("the old machine %s may be off. Start it (`vx machine start %s`) only once %s is gone: both hold the same Tailscale login", old, old, id))
+		}
+		if rerr := record(old); rerr != nil {
+			return nil, failed(err, fmt.Errorf("the env's machine is %s, but its record could not be written: %w", old, rerr))
+		}
+		return nil, failed(err, b.restart(ctx, c, old))
 	}
 	res, warn := m.snapshotResult(md)
 	if err := c.DeleteMachine(swap, old); err != nil {
@@ -190,9 +197,9 @@ func (m *Manager) Rollback(ctx context.Context, name string) (*SnapshotResult, e
 	return res, nil
 }
 
-// swapMachines turns machine old off and, only once the cluster shows it is,
-// lets its replacement id reach the internet.
-func swapMachines(ctx context.Context, c *virtax.Client, old, id string) error {
+// stopOld turns machine old off, and fails unless the cluster then shows it
+// stopped or gone.
+func stopOld(ctx context.Context, c *virtax.Client, old string) error {
 	// Stop also fails on a machine that is off or gone; the list decides.
 	stopErr := c.StopMachine(ctx, old)
 	list, err := c.Machines(ctx)
@@ -203,20 +210,23 @@ func swapMachines(ctx context.Context, c *virtax.Client, old, id string) error {
 	if i >= 0 && list[i].Phase != virtax.PhaseStopped {
 		return errors.Join(fmt.Errorf("the old machine %s is %s, not stopped", old, list[i].Phase), stopErr)
 	}
-	return c.OpenEgress(ctx, id)
+	return nil
 }
 
 // restart boots old again, after its replacement is deleted.
 func (b virtaxBackend) restart(ctx context.Context, c *virtax.Client, old string) error {
-	ctx, cancel := cleanupContext(ctx)
+	ctx, cancel := virtax.CleanupContext(ctx)
 	defer cancel()
 	list, err := c.Machines(ctx)
 	if err != nil {
 		return err
 	}
 	i := slices.IndexFunc(list, func(m virtax.Machine) bool { return m.ID == old })
-	if i < 0 || list[i].Phase != virtax.PhaseStopped {
+	switch {
+	case i < 0 || list[i].Phase == virtax.PhaseRunning:
 		return nil
+	case list[i].Phase != virtax.PhaseStopped:
+		return fmt.Errorf("the old machine %s is %s; once it is stopped, start it with `vx machine start %s`", old, list[i].Phase, old)
 	}
 	b.m.logf("starting the old machine %s again", old)
 	return c.StartMachine(ctx, old)

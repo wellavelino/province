@@ -11,6 +11,7 @@ import (
 	"github.com/wellavelino/province/internal/bootstrap"
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
+	"github.com/wellavelino/province/internal/virtax"
 )
 
 // Fork copies running env from, memory included, to a new env name with a
@@ -116,7 +117,7 @@ func (b forkBackend) provision(ctx context.Context, md *Metadata, _ planned, _ s
 		if id != "" {
 			all = append(all, b.deleteCopy(ctx, c, id))
 		}
-		ctx, cancel := cleanupContext(ctx)
+		ctx, cancel := virtax.CleanupContext(ctx)
 		defer cancel()
 		err = &errs.Error{Kind: errs.Failed, Err: errors.Join(append(all, b.checkLeftovers(ctx, c, md))...)}
 	}()
@@ -128,7 +129,7 @@ func (b forkBackend) provision(ctx context.Context, md *Metadata, _ planned, _ s
 	}
 	// What is started from a point keeps what it shares with it.
 	defer func() {
-		ctx, cancel := cleanupContext(ctx)
+		ctx, cancel := virtax.CleanupContext(ctx)
 		defer cancel()
 		if perr := c.RemovePoint(ctx, point); perr != nil {
 			b.m.logf("warning: point %s is left behind (remove it with `vx point remove %s`): %v", point, point, perr)

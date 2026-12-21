@@ -123,6 +123,12 @@ func (c *Client) create(ctx context.Context, args ...string) (string, error) {
 	return made.ID, nil
 }
 
+// CleanupContext outlives a canceled ctx, for a minute, so that a command that
+// failed can still remove or name what it made.
+func CleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+}
+
 // CheckNetwork returns ErrNotFound when the cluster has no network id.
 func (c *Client) CheckNetwork(ctx context.Context, id string) error {
 	return c.vx(ctx, io.Discard, "network", "get", id, "--json")
@@ -194,7 +200,9 @@ func (c *Client) CreateDisk(ctx context.Context, name, image string, gib int) (s
 		err = c.vx(ctx, io.Discard, "disk", "grow", id, strconv.Itoa(gib)+"G")
 	}
 	if err != nil {
-		return "", errors.Join(err, c.RemoveDisk(context.WithoutCancel(ctx), id))
+		ctx, cancel := CleanupContext(ctx)
+		defer cancel()
+		return "", errors.Join(err, c.RemoveDisk(ctx, id))
 	}
 	return id, nil
 }
@@ -228,7 +236,9 @@ func (c *Client) Capture(ctx context.Context, id, name string) (string, error) {
 		return "", fmt.Errorf("%w (if `vx point list` shows a point %s, remove it: it holds the machine's memory)", err, name)
 	}
 	if err := c.vx(ctx, io.Discard, "point", "wait", point); err != nil {
-		return "", errors.Join(err, c.RemovePoint(context.WithoutCancel(ctx), point))
+		ctx, cancel := CleanupContext(ctx)
+		defer cancel()
+		return "", errors.Join(err, c.RemovePoint(ctx, point))
 	}
 	return point, nil
 }
@@ -255,10 +265,12 @@ func (c *Client) CopyBootDisk(ctx context.Context, point, name string) (string, 
 	}
 	id, err := c.create(ctx, "disk", "copy", p.Disks[0].Disk, "--name", name+"-boot", "--label", EnvLabel+"="+name)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w (if `vx disk list --unused` shows a disk %s-boot, remove it: it holds a copy of the machine's data)", err, name)
 	}
 	if err := c.vx(ctx, io.Discard, "disk", "wait", id); err != nil {
-		return "", errors.Join(err, c.RemoveDisk(context.WithoutCancel(ctx), id))
+		ctx, cancel := CleanupContext(ctx)
+		defer cancel()
+		return "", errors.Join(err, c.RemoveDisk(ctx, id))
 	}
 	return id, nil
 }

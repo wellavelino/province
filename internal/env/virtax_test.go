@@ -103,7 +103,7 @@ func TestVirtaxCreateListDestroy(t *testing.T) {
 	if _, err := r.m.Destroy(ctx, "demo"); err != nil {
 		t.Fatal(err)
 	}
-	if got := verbs(f); !slices.Equal(got[len(got)-2:], []string{"machine stop", "machine remove"}) {
+	if got := verbs(f); !slices.Equal(got[len(got)-3:], []string{"machine stop", "machine remove", "machine list"}) {
 		t.Fatalf("calls = %v", got)
 	}
 	if _, err := os.Stat(r.dir("demo")); !errors.Is(err, os.ErrNotExist) {
