@@ -16,8 +16,26 @@ Each environment is an Incus container or VM on your tailnet: your user, your SS
 
 *(Proxmox VE host management and `guest move`/`prune` have moved to a separate tool, `proxmox-transport`. Upgrading from v0.1.x with envs on Proxmox hosts? Destroy them with v0.1.x first: this version refuses their records, and refuses a site config with Proxmox settings, naming each one.)*
 
+## virtax hackathon entry
+
+Fork a running dev environment. On a [virtax](https://virtax.dev) host, `province env fork` copies an env while it runs, with its programs, open files and memory, and gives the copy a host name, Tailscale login and SSH host keys of its own. Break something in one copy, and `province env rollback` takes that copy back to its snapshot while the others keep running.
+
+```sh
+province env create demo --host vt --apply   # a virtax machine on your tailnet
+province env fork demo demo-2                # a live copy: ssh dev@demo-2
+province env snapshot demo-2
+province env rollback demo-2 --yes           # the same name and address, the earlier state
+```
+
+**What makes it hard.** A virtax copy wakes up as an exact twin: it holds the original's Tailscale login and keys in memory, and two machines online with one login break each other. Province starts each copy with its internet access blocked, removes the borrowed identity, and opens access only after the copy confirms that it is gone. A rollback is the opposite case: the new machine keeps the identity, and gets access only once the old one is seen to be off.
+
+**What is new.** Made during the hackathon: the virtax backend (`internal/virtax`, `internal/env/virtax.go`), its setup without systemd (`internal/bootstrap/virtax.sh`), `env fork`, `env snapshot` and `env rollback`, and the hand-run test in `scripts/virtax-lab`. Province itself, with its Incus backend, recipes and Tailscale setup, is older.
+
+**How to run it.** You need a virtax cluster, its `vx` command and a [reusable Tailscale auth key](#tailscale-setup). [virtax hosts](docs/virtax.md) has the setup and the limits: no Docker inside the env, no publishing, and a copy holds every secret that was in the original.
+
 ## Contents
 
+- [virtax hackathon entry](#virtax-hackathon-entry)
 - [How it works](#how-it-works)
 - [What you need](#what-you-need)
 - [Install](#install)
