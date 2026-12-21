@@ -149,7 +149,52 @@ func (b virtaxBackend) destroy(ctx context.Context, md *Metadata) error {
 	if err != nil || !md.created() {
 		return err
 	}
-	return c.DeleteMachine(ctx, md.Instance)
+	if err := c.DeleteMachine(ctx, md.Instance); err != nil || md.Snapshot == nil {
+		return err
+	}
+	// The snapshot holds the env's memory, its secrets included.
+	return c.RemovePoint(ctx, md.Snapshot.Point)
+}
+
+// startCopy starts a copy of the machine point was taken of, under env md's
+// name, with its internet access blocked, and waits until it runs commands. On
+// failure it removes what it made.
+func (b virtaxBackend) startCopy(ctx context.Context, c *virtax.Client, point string, md *Metadata) (id string, err error) {
+	disk, err := c.CopyBootDisk(ctx, point, md.Name)
+	if err != nil {
+		return "", err
+	}
+	id, err = c.StartCopy(ctx, point, virtax.MachineSpec{Name: md.Name, Disk: disk, Network: b.h.Network})
+	if err != nil {
+		// The copy may have been made although its id was lost. Only it can
+		// use the disk.
+		ctx, cancel := cleanupContext(ctx)
+		defer cancel()
+		ids, lerr := c.DiskMachines(ctx, disk)
+		all := []error{err, lerr}
+		for _, id := range ids {
+			if id != md.Instance {
+				all = append(all, c.DeleteMachine(ctx, id))
+			}
+		}
+		return "", errors.Join(append(all, c.RemoveDisk(ctx, disk))...)
+	}
+	copied := *md
+	copied.Instance = id
+	if err := b.prepare(ctx, &copied); err != nil {
+		return "", errors.Join(err, b.deleteCopy(ctx, c, id))
+	}
+	return id, nil
+}
+
+// deleteCopy deletes a copy that startCopy made, also after a cancel.
+func (b virtaxBackend) deleteCopy(ctx context.Context, c *virtax.Client, id string) error {
+	ctx, cancel := cleanupContext(ctx)
+	defer cancel()
+	if err := c.DeleteMachine(ctx, id); err != nil {
+		return fmt.Errorf("the copy %s is left behind, its internet access blocked; run `vx machine stop %s --force --wait` and `vx machine remove %s --disks boot`: %w", id, id, id, err)
+	}
+	return nil
 }
 
 // halt is nil: deleting a machine cuts its power first.

@@ -27,8 +27,11 @@ const NetDevice = "eth0"
 // MinDiskGiB is the size of a disk made from an image. Disks never shrink.
 const MinDiskGiB = 10
 
-// PhaseRunning is the phase of a machine that runs.
-const PhaseRunning = "running"
+// Phases of a machine that province tells apart.
+const (
+	PhaseRunning = "running"
+	PhaseStopped = "stopped"
+)
 
 // ErrNotFound is returned for a machine, disk or network that does not exist.
 var ErrNotFound = errors.New("not found")
@@ -63,14 +66,11 @@ type Client struct {
 	Log    io.Writer // vx's own messages and the guest's stderr
 }
 
-// vx runs one vx command. A thing that does not exist is ErrNotFound.
+// vx runs one vx command. A thing that does not exist is ErrNotFound. A
+// terminal's Ctrl-C does not reach it, so that a cleanup is not cut off;
+// canceling ctx ends it.
 func (c *Client) vx(ctx context.Context, stdout io.Writer, args ...string) error {
-	return c.do(ctx, run.Cmd{Name: "vx", Args: args, Stdout: stdout, Stderr: c.Log})
-}
-
-func (c *Client) do(ctx context.Context, cmd run.Cmd) error {
-	args := cmd.Args
-	err := c.Runner.Run(ctx, cmd)
+	err := c.Runner.Run(ctx, run.Cmd{Name: "vx", Args: args, Stdout: stdout, Stderr: c.Log, OwnGroup: true})
 	if err == nil {
 		return nil
 	}
@@ -88,18 +88,12 @@ func (c *Client) do(ctx context.Context, cmd run.Cmd) error {
 // query runs a vx command with --json, before any "--", and decodes its
 // answer into v.
 func (c *Client) query(ctx context.Context, v any, args ...string) error {
-	return c.queryCmd(ctx, v, run.Cmd{}, args)
-}
-
-func (c *Client) queryCmd(ctx context.Context, v any, cmd run.Cmd, args []string) error {
 	i := slices.Index(args, "--")
 	if i < 0 {
 		i = len(args)
 	}
 	var out bytes.Buffer
-	cmd.Name, cmd.Args = "vx", slices.Insert(slices.Clone(args), i, "--json")
-	cmd.Stdout, cmd.Stderr = &out, c.Log
-	if err := c.do(ctx, cmd); err != nil {
+	if err := c.vx(ctx, &out, slices.Insert(slices.Clone(args), i, "--json")...); err != nil {
 		return err
 	}
 	if err := json.Unmarshal(out.Bytes(), v); err != nil {
@@ -112,7 +106,7 @@ func (c *Client) queryCmd(ctx context.Context, v any, cmd run.Cmd, args []string
 const createTimeout = 2 * time.Minute
 
 // create runs a vx command that makes something, and returns its id. It does
-// not stop when ctx is canceled or on Ctrl-C: that would lose the id of a
+// not stop when ctx is canceled: that would lose the id of a
 // thing that the cluster is making already.
 func (c *Client) create(ctx context.Context, args ...string) (string, error) {
 	var made struct {
@@ -120,7 +114,7 @@ func (c *Client) create(ctx context.Context, args ...string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
 	defer cancel()
-	if err := c.queryCmd(ctx, &made, run.Cmd{OwnGroup: true}, args); err != nil {
+	if err := c.query(ctx, &made, args...); err != nil {
 		return "", err
 	}
 	if made.ID == "" {
@@ -287,13 +281,23 @@ func (c *Client) OpenEgress(ctx context.Context, id string) error {
 	return c.vx(ctx, io.Discard, "machine", "egress", id, NetDevice, "--all")
 }
 
+// StopMachine cuts machine id's power and waits until it is off.
+func (c *Client) StopMachine(ctx context.Context, id string) error {
+	return c.vx(ctx, io.Discard, "machine", "stop", id, "--force", "--wait")
+}
+
+// StartMachine boots a stopped machine from its disk.
+func (c *Client) StartMachine(ctx context.Context, id string) error {
+	return c.vx(ctx, io.Discard, "machine", "start", id, "--wait")
+}
+
 // DeleteMachine cuts machine id's power and removes it with its boot disk. Any
 // other disk was not made by province, and stays. A machine already gone is
 // fine.
 func (c *Client) DeleteMachine(ctx context.Context, id string) error {
 	// Stop fails on a machine that is stopped already; remove then tells
 	// whether anything is really wrong.
-	stopErr := c.vx(ctx, io.Discard, "machine", "stop", id, "--force", "--wait")
+	stopErr := c.StopMachine(ctx, id)
 	err := ignoreNotFound(c.vx(ctx, io.Discard, "machine", "remove", id, "--disks", "boot"))
 	if err != nil {
 		return errors.Join(err, stopErr)

@@ -31,6 +31,13 @@ func IdentityReset(stdout string) bool {
 	return strings.TrimSpace(stdout) == "PROVINCE_IDENTITY_RESET=1"
 }
 
+//go:embed reconnect.sh
+var reconnectScript []byte
+
+// ReconnectScript is the script, for `bash -s`, that brings a rolled back env
+// back onto the tailnet under the login it had; see ParseResult.
+func ReconnectScript() []byte { return append([]byte(nil), reconnectScript...) }
+
 // VirtaxCommand is the main command of a virtax machine: it waits for the
 // bootstrap to install province-init, then becomes it.
 func VirtaxCommand() []string {

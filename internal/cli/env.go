@@ -17,7 +17,7 @@ import (
 
 func (a *app) envCmd() *cobra.Command {
 	c := &cobra.Command{Use: "env", Short: "Manage throwaway environments (containers and VMs on Incus)"}
-	c.AddCommand(a.envCreateCmd(), a.envListCmd(), a.envShowCmd(), a.envDestroyCmd(), a.envForkCmd(), a.envExposeCmd(), a.envUnexposeCmd(), a.envProvisionCmd(), a.envProtectCmd(), a.envGCCmd())
+	c.AddCommand(a.envCreateCmd(), a.envListCmd(), a.envShowCmd(), a.envDestroyCmd(), a.envForkCmd(), a.envSnapshotCmd(), a.envRollbackCmd(), a.envExposeCmd(), a.envUnexposeCmd(), a.envProvisionCmd(), a.envProtectCmd(), a.envGCCmd())
 	return c
 }
 
@@ -272,6 +272,9 @@ func (a *app) envShowCmd() *cobra.Command {
 				} else if v.TTL != "" {
 					fmt.Fprintf(w, "ttl:          %s (counted from the end of the --apply bootstrap)\n", v.TTL)
 				}
+				if v.Snapshot != nil {
+					fmt.Fprintf(w, "snapshot:     %s\n", v.Snapshot.TakenAt.Format(time.RFC3339))
+				}
 				if v.Protected {
 					fmt.Fprintf(w, "protected:    yes (env destroy and env gc refuse it)\n")
 				}
@@ -302,6 +305,54 @@ func (a *app) envForkCmd() *cobra.Command {
 			})
 		}),
 	}
+}
+
+func (a *app) envSnapshotCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "snapshot <name>",
+		Short: "Save a running environment's state, memory included, for env rollback (virtax hosts)",
+		Args:  exactArgs(1, "name"),
+		RunE: a.action(func(cmd *cobra.Command, args []string) error {
+			m, err := a.manager()
+			if err != nil {
+				return err
+			}
+			res, err := m.TakeSnapshot(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			return a.emit(res, func(w io.Writer) {
+				fmt.Fprintf(w, "Saved %s; return to this state with `province env rollback %s --yes`\n", res.Name, res.Name)
+			})
+		}),
+	}
+}
+
+func (a *app) envRollbackCmd() *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "rollback <name> --yes",
+		Short: "Return an environment to its last env snapshot, under the same name and tailnet address (virtax hosts)",
+		Args:  exactArgs(1, "name"),
+		RunE: a.action(func(cmd *cobra.Command, args []string) error {
+			if !yes {
+				return errs.Refusedf("env rollback %s drops everything since its last snapshot: pass --yes", args[0])
+			}
+			m, err := a.manager()
+			if err != nil {
+				return err
+			}
+			res, err := m.Rollback(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			return a.emit(res, func(w io.Writer) {
+				fmt.Fprintf(w, "Rolled back %s to %s\n%s\n", res.Name, res.Snapshot.TakenAt.Format(time.RFC3339), res.SSH)
+			})
+		}),
+	}
+	cmd.Flags().BoolVar(&yes, "yes", false, "confirm losing everything since the last snapshot")
+	return cmd
 }
 
 func (a *app) envDestroyCmd() *cobra.Command {
