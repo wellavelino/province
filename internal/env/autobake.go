@@ -233,6 +233,10 @@ func (m *Manager) BakeImage(ctx context.Context, o BakeOpts) (*BakeResult, error
 		return nil, errs.Refusedf("%v", err)
 	}
 
+	if !h.IsIncus() {
+		return nil, errs.Refusedf("host %s is a %s host: only Incus hosts have baked images", h.Name, h.BackendName())
+	}
+
 	var resolved config.Recipe
 	recipeName := o.Recipe
 	if recipeName == config.RecipeNone {
