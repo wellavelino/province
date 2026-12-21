@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -251,5 +253,18 @@ func TestStderrTailCollapsesCarriageReturns(t *testing.T) {
 	want := "installing mise\n################ 100.0%\nmise: installed"
 	if got := e.GuestOutput(); got != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// A terminal's Ctrl-C goes to its foreground process group.
+func TestOwnGroup(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		var out strings.Builder
+		if err := (Local{}).Run(context.Background(), Cmd{Name: "sh", Args: []string{"-c", "ps -o pgid= -p $$ 2>/dev/null || cut -d' ' -f5 /proc/$$/stat"}, Stdout: &out, OwnGroup: own}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(out.String()) != strconv.Itoa(syscall.Getpgrp()); got != own {
+			t.Errorf("OwnGroup %v: own group = %v (pgid %q)", own, got, out.String())
+		}
 	}
 }

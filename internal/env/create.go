@@ -192,25 +192,31 @@ func (m *Manager) Create(ctx context.Context, o CreateOpts) (*CreateResult, erro
 		return nil, err
 	}
 	perr := m.postBootstrap(ctx, b, host, md, recipe, o.Name, dir, ip, timings)
-	if devCh != nil {
-		dl := <-devCh
-		if dl.warn != "" {
-			m.logf("warning: %s", dl.warn)
-			res.Warnings = append(res.Warnings, dl.warn)
-		}
-		if dl.id != "" {
-			md.TailscaleDeviceID = dl.id
-			if werr := m.writeMetadata(dir, md); werr != nil {
-				perr = errors.Join(perr, werr)
-			}
-		}
-	}
+	perr = errors.Join(perr, m.recordDevice(devCh, dir, md, res))
 	res.Status, res.Instance, res.TailscaleIP, res.PublicURL, res.Changes = md.Status, md.Instance, ip, md.PublicURL, true
 	res.SSH = m.sshHintFor(md)
 	res.options(md)
 	// A failed publish or recipe leaves a bootstrapped, usable env: the
 	// result comes with the error.
 	return res, perr
+}
+
+// recordDevice records the tailnet device that the lookup started by
+// applyAndBootstrap finds, if it started one.
+func (m *Manager) recordDevice(devCh <-chan deviceLookup, dir string, md *Metadata, res *CreateResult) error {
+	if devCh == nil {
+		return nil
+	}
+	dl := <-devCh
+	if dl.warn != "" {
+		m.logf("warning: %s", dl.warn)
+		res.Warnings = append(res.Warnings, dl.warn)
+	}
+	if dl.id == "" {
+		return nil
+	}
+	md.TailscaleDeviceID = dl.id
+	return m.writeMetadata(dir, md)
 }
 
 // options copies env md's docker, ttl, expiry and protection to res.
@@ -396,9 +402,13 @@ func (m *Manager) applyAndBootstrap(ctx context.Context, b backend, host config.
 	// A fresh env's guest comes from this provision: province never
 	// bootstrapped it, so it has not joined the tailnet.
 	fresh := md.Status == StatusPlanned
+	retry := "province env create " + name + " --apply"
+	if f, ok := b.(forkBackend); ok {
+		retry = "province env fork " + f.from.Name + " " + name
+	}
 	m.logf("provisioning %s on %s", name, host.Name)
 	if err := m.timed(timings, "provision", func() error { return b.provision(ctx, md, p, liveStatus) }); err != nil {
-		return "", nil, fmt.Errorf("%w; fix the cause and re-run `province env create %s --apply`", err, name)
+		return "", nil, fmt.Errorf("%w; fix the cause and re-run `%s`", err, retry)
 	}
 	if err := mkdirAll(dir); err != nil {
 		return "", nil, err

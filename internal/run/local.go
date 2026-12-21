@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -32,6 +33,9 @@ func (Local) command(ctx context.Context, c Cmd) (*exec.Cmd, *Tail) {
 		cmd.Stderr = t
 	}
 	cmd.WaitDelay = waitDelay
+	if c.OwnGroup {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
 	return cmd, t
 }
 

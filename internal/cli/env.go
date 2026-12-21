@@ -17,7 +17,7 @@ import (
 
 func (a *app) envCmd() *cobra.Command {
 	c := &cobra.Command{Use: "env", Short: "Manage throwaway environments (containers and VMs on Incus)"}
-	c.AddCommand(a.envCreateCmd(), a.envListCmd(), a.envShowCmd(), a.envDestroyCmd(), a.envExposeCmd(), a.envUnexposeCmd(), a.envProvisionCmd(), a.envProtectCmd(), a.envGCCmd())
+	c.AddCommand(a.envCreateCmd(), a.envListCmd(), a.envShowCmd(), a.envDestroyCmd(), a.envForkCmd(), a.envExposeCmd(), a.envUnexposeCmd(), a.envProvisionCmd(), a.envProtectCmd(), a.envGCCmd())
 	return c
 }
 
@@ -278,6 +278,27 @@ func (a *app) envShowCmd() *cobra.Command {
 				if v.Error != "" {
 					fmt.Fprintf(w, "error:        %s\n", v.Error)
 				}
+			})
+		}),
+	}
+}
+
+func (a *app) envForkCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "fork <name> <new-name>",
+		Short: "Copy a running environment, memory included, under a new name (virtax hosts)",
+		Args:  exactArgs(2, "name", "new-name"),
+		RunE: a.action(func(cmd *cobra.Command, args []string) error {
+			m, err := a.manager()
+			if err != nil {
+				return err
+			}
+			res, err := m.Fork(cmd.Context(), args[0], args[1])
+			if err != nil {
+				return err
+			}
+			return a.emit(res, func(w io.Writer) {
+				fmt.Fprintf(w, "Forked %s to %s on %s (%s), tailnet IP %s\n%s\n", args[0], res.Name, res.Host, env.GuestRef(res.Instance), res.TailscaleIP, res.SSH)
 			})
 		}),
 	}

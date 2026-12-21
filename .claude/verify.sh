@@ -36,7 +36,7 @@ step "go test -race"
 CGO_ENABLED=1 go test -race -count=1 ./...
 
 step "shellcheck"
-for f in internal/bootstrap/bootstrap.sh internal/bootstrap/recipe.sh internal/bootstrap/virtax.sh scripts/e2e-incus.sh scripts/measure-bake.sh scripts/virtax-lab/guest.sh scripts/virtax-lab/identity.sh .claude/verify.sh; do
+for f in internal/bootstrap/bootstrap.sh internal/bootstrap/recipe.sh internal/bootstrap/virtax.sh internal/bootstrap/identity.sh scripts/e2e-incus.sh scripts/measure-bake.sh scripts/virtax-lab/guest.sh scripts/virtax-lab/identity.sh .claude/verify.sh; do
   if [ -f "$f" ]; then
     shellcheck -s bash "$f"
   elif [ "$f" = internal/bootstrap/bootstrap.sh ] && [ -d internal/bootstrap ]; then
