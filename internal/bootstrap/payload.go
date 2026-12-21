@@ -19,6 +19,18 @@ var script []byte
 //go:embed virtax.sh
 var virtaxPrelude []byte
 
+//go:embed identity.sh
+var identityScript []byte
+
+// IdentityScript is the script, for `bash -s`, that removes the original's
+// identity from a copy of a running env. The bootstrap then gives it its own.
+func IdentityScript() []byte { return append([]byte(nil), identityScript...) }
+
+// IdentityReset reports whether the script's stdout confirms the reset.
+func IdentityReset(stdout string) bool {
+	return strings.TrimSpace(stdout) == "PROVINCE_IDENTITY_RESET=1"
+}
+
 // VirtaxCommand is the main command of a virtax machine: it waits for the
 // bootstrap to install province-init, then becomes it.
 func VirtaxCommand() []string {

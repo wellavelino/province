@@ -65,7 +65,12 @@ type Client struct {
 
 // vx runs one vx command. A thing that does not exist is ErrNotFound.
 func (c *Client) vx(ctx context.Context, stdout io.Writer, args ...string) error {
-	err := c.Runner.Run(ctx, run.Cmd{Name: "vx", Args: args, Stdout: stdout, Stderr: c.Log})
+	return c.do(ctx, run.Cmd{Name: "vx", Args: args, Stdout: stdout, Stderr: c.Log})
+}
+
+func (c *Client) do(ctx context.Context, cmd run.Cmd) error {
+	args := cmd.Args
+	err := c.Runner.Run(ctx, cmd)
 	if err == nil {
 		return nil
 	}
@@ -83,12 +88,18 @@ func (c *Client) vx(ctx context.Context, stdout io.Writer, args ...string) error
 // query runs a vx command with --json, before any "--", and decodes its
 // answer into v.
 func (c *Client) query(ctx context.Context, v any, args ...string) error {
+	return c.queryCmd(ctx, v, run.Cmd{}, args)
+}
+
+func (c *Client) queryCmd(ctx context.Context, v any, cmd run.Cmd, args []string) error {
 	i := slices.Index(args, "--")
 	if i < 0 {
 		i = len(args)
 	}
 	var out bytes.Buffer
-	if err := c.vx(ctx, &out, slices.Insert(slices.Clone(args), i, "--json")...); err != nil {
+	cmd.Name, cmd.Args = "vx", slices.Insert(slices.Clone(args), i, "--json")
+	cmd.Stdout, cmd.Stderr = &out, c.Log
+	if err := c.do(ctx, cmd); err != nil {
 		return err
 	}
 	if err := json.Unmarshal(out.Bytes(), v); err != nil {
@@ -101,15 +112,15 @@ func (c *Client) query(ctx context.Context, v any, args ...string) error {
 const createTimeout = 2 * time.Minute
 
 // create runs a vx command that makes something, and returns its id. It does
-// not stop when ctx is canceled: that would lose the id of a thing that the
-// cluster is making already.
+// not stop when ctx is canceled or on Ctrl-C: that would lose the id of a
+// thing that the cluster is making already.
 func (c *Client) create(ctx context.Context, args ...string) (string, error) {
 	var made struct {
 		ID string `json:"id"`
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
 	defer cancel()
-	if err := c.query(ctx, &made, args...); err != nil {
+	if err := c.queryCmd(ctx, &made, run.Cmd{OwnGroup: true}, args); err != nil {
 		return "", err
 	}
 	if made.ID == "" {
@@ -137,10 +148,19 @@ func (c *Client) Machines(ctx context.Context) ([]Machine, error) {
 // EnvMachines returns the ids of the machines that carry env name's label. The
 // cluster filters, so it does not depend on the list showing labels.
 func (c *Client) EnvMachines(ctx context.Context, name string) ([]string, error) {
+	return c.machineIDs(ctx, "--label", EnvLabel+"="+name)
+}
+
+// DiskMachines returns the ids of the machines that use disk id.
+func (c *Client) DiskMachines(ctx context.Context, id string) ([]string, error) {
+	return c.machineIDs(ctx, "--disk", id)
+}
+
+func (c *Client) machineIDs(ctx context.Context, filter, value string) ([]string, error) {
 	var out struct {
 		Machines []Machine `json:"machines"`
 	}
-	if err := c.query(ctx, &out, "machine", "list", "--label", EnvLabel+"="+name); err != nil {
+	if err := c.query(ctx, &out, "machine", "list", filter, value); err != nil {
 		return nil, err
 	}
 	var ids []string
@@ -203,6 +223,68 @@ func (c *Client) CreateMachine(ctx context.Context, s MachineSpec) (string, erro
 		"--",
 	}
 	return c.create(ctx, append(args, s.Command...)...)
+}
+
+// Capture takes a point of running machine id, its memory and disks at one
+// instant, and waits until a machine can start from it. A point that fails on
+// the way is removed.
+func (c *Client) Capture(ctx context.Context, id, name string) (string, error) {
+	point, err := c.create(ctx, "machine", "capture", id, "--name", name)
+	if err != nil {
+		return "", fmt.Errorf("%w (if `vx point list` shows a point %s, remove it: it holds the machine's memory)", err, name)
+	}
+	if err := c.vx(ctx, io.Discard, "point", "wait", point); err != nil {
+		return "", errors.Join(err, c.RemovePoint(context.WithoutCancel(ctx), point))
+	}
+	return point, nil
+}
+
+// RemovePoint removes a point. Machines started from it keep running. A point
+// already gone is fine.
+func (c *Client) RemovePoint(ctx context.Context, id string) error {
+	return ignoreNotFound(c.vx(ctx, io.Discard, "point", "remove", id))
+}
+
+// CopyBootDisk copies point's boot disk for env name.
+func (c *Client) CopyBootDisk(ctx context.Context, point, name string) (string, error) {
+	var p struct {
+		Disks []struct {
+			Name string `json:"name"`
+			Disk string `json:"disk"`
+		} `json:"disks"`
+	}
+	if err := c.query(ctx, &p, "point", "get", point); err != nil {
+		return "", err
+	}
+	if len(p.Disks) != 1 || p.Disks[0].Name != "boot" || p.Disks[0].Disk == "" {
+		return "", fmt.Errorf("point %s has %d disks: only a machine with just its boot disk can be copied", point, len(p.Disks))
+	}
+	id, err := c.create(ctx, "disk", "copy", p.Disks[0].Disk, "--name", name+"-boot", "--label", EnvLabel+"="+name)
+	if err != nil {
+		return "", err
+	}
+	if err := c.vx(ctx, io.Discard, "disk", "wait", id); err != nil {
+		return "", errors.Join(err, c.RemoveDisk(context.WithoutCancel(ctx), id))
+	}
+	return id, nil
+}
+
+// StartCopy starts a copy of the machine point was taken of, on s's disk,
+// under s's name and label and on its network. The copy has the point's size,
+// command and memory, and cannot send anything to the internet until
+// OpenEgress.
+func (c *Client) StartCopy(ctx context.Context, point string, s MachineSpec) (string, error) {
+	return c.create(ctx, "machine", "create", s.Disk, "--point", point,
+		"--name", s.Name,
+		// Without a label of its own the copy would keep the original's.
+		"--label", EnvLabel+"="+s.Name,
+		"--net", NetDevice+"="+s.Network,
+		"--egress", NetDevice+"=none")
+}
+
+// OpenEgress lets machine id reach the internet.
+func (c *Client) OpenEgress(ctx context.Context, id string) error {
+	return c.vx(ctx, io.Discard, "machine", "egress", id, NetDevice, "--all")
 }
 
 // DeleteMachine cuts machine id's power and removes it with its boot disk. Any

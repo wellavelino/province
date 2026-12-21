@@ -19,6 +19,9 @@ type Cmd struct {
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
+	// OwnGroup keeps a terminal's Ctrl-C from reaching the command: only a
+	// canceled context ends it.
+	OwnGroup bool
 }
 
 // Argv returns Name followed by Args.
