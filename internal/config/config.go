@@ -78,10 +78,12 @@ type Recipe struct {
 	Run []string `yaml:"run"`
 }
 
-// Host is one Incus server where envs run.
+// Host is one Incus server or virtax cluster where envs run.
 type Host struct {
 	Name string `yaml:"name"`
-	// Backend is incus (default, optional).
+	// Backend is incus (the default) or virtax. A virtax host takes only
+	// name, network (a network id), image (an OCI image), tag and
+	// auth_key_env; vx finds the cluster by itself.
 	Backend string `yaml:"backend"`
 
 	// Remote names an Incus remote already set up with `incus remote add`
@@ -174,7 +176,7 @@ func ParseTTL(s string) (time.Duration, error) {
 	return d, nil
 }
 
-// BackendName is h's backend (always incus).
+// BackendName is h's backend, incus unless set.
 func (h Host) BackendName() string {
 	if h.Backend == "" {
 		return BackendIncus
@@ -212,13 +214,19 @@ func (h Host) BakeRAMMiB() int {
 // IsIncus reports whether h is an Incus host.
 func (h Host) IsIncus() bool { return h.BackendName() == BackendIncus }
 
+// IsVirtax reports whether h is a virtax cluster.
+func (h Host) IsVirtax() bool { return h.BackendName() == BackendVirtax }
+
 const (
-	BackendIncus = "incus"
+	BackendIncus  = "incus"
+	BackendVirtax = "virtax"
 	// RecipeNone on the command line or in defaults.recipe applies no recipe.
 	RecipeNone = "none"
 	// DefaultIncusImage and DefaultIncusPool apply to incus hosts.
 	DefaultIncusImage = "images:debian/13"
 	DefaultIncusPool  = "default"
+	// DefaultVirtaxImage is the OCI image virtax envs start from.
+	DefaultVirtaxImage = "docker.io/library/debian:13"
 
 	TunUserspace = "userspace"
 	TunDevice    = "device"
@@ -298,6 +306,9 @@ func (c *Config) applyDefaults() error {
 			if h.StoragePool == "" {
 				h.StoragePool = DefaultIncusPool
 			}
+		}
+		if h.Backend == BackendVirtax && h.Image == "" {
+			h.Image = DefaultVirtaxImage
 		}
 	}
 	return nil

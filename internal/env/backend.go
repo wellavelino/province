@@ -126,8 +126,11 @@ type planned struct {
 	HostAddresses []string
 }
 
-// backendFor returns host h's backend (Incus).
+// backendFor returns host h's backend.
 func (m *Manager) backendFor(h config.Host) backend {
+	if h.IsVirtax() {
+		return virtaxBackend{m: m, h: h}
+	}
 	return incusBackend{m: m, h: h}
 }
 
