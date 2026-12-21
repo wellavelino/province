@@ -11,8 +11,13 @@ export LC_ALL=C.UTF-8 HOME=/root
 main() {
   local pid status='' ip
   pid=$(cat /run/province/tailscaled.pid 2>/dev/null || true)
-  # province-init starts it again.
+  # province-init starts it again. Until the old one has exited, it can still
+  # answer as online.
   if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+  for _ in $(seq 10); do
+    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then break; fi
+    sleep 1
+  done
   for _ in $(seq 60); do
     sleep 1
     # With --peers=false, Online is this machine's own.

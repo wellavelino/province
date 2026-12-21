@@ -126,61 +126,68 @@ func (m *Manager) Rollback(ctx context.Context, name string) (*SnapshotResult, e
 	if err != nil {
 		return nil, err
 	}
-	labeled, err := c.EnvMachines(ctx, name)
+	others, err := b.others(ctx, md)
 	if err != nil {
 		return nil, &errs.Error{Kind: errs.Preflight, Err: err}
 	}
-	for _, id := range labeled {
-		if !slices.Contains(md.machines(), id) {
-			return nil, errs.Preflightf("%s", otherMachine(id, md, b.h))
-		}
+	if len(others) > 0 {
+		return nil, errs.Preflightf("%s", otherMachine(others[0], md, b.h))
 	}
 
 	failed := func(all ...error) error {
 		return &errs.Error{Kind: errs.Failed, Err: fmt.Errorf("env %s was not rolled back: %w", name, errors.Join(all...))}
 	}
 	m.logf("starting %s from its snapshot of %s with its internet access blocked", name, md.Snapshot.TakenAt.Format(time.RFC3339))
-	id, err := b.startCopy(ctx, c, md.Snapshot.Point, md)
+	// Every step is recorded before the next, so that a re-run or a destroy
+	// after a cut-off knows both machines, and which one may be online.
+	old := *md
+	record := func(instance string, extra ...string) error {
+		md.Instance, md.Extra = instance, extra
+		return m.writeMetadata(m.dir(name), md)
+	}
+	id, err := b.startCopy(ctx, c, md.Snapshot.Point, md, func(id string) error {
+		return record(old.Instance, append([]string{id}, old.Extra...)...)
+	})
 	if err != nil {
+		if id == "" {
+			err = errors.Join(err, record(old.Instance, old.Extra...))
+		}
 		return nil, failed(err)
 	}
 
 	// From here on a cancel is ignored: the swap takes seconds, and stopping
 	// halfway would leave the env off.
-	old := *md
 	swap, cancel := virtax.CleanupContext(ctx)
 	defer cancel()
 	m.logf("stopping the old machine %s", strings.Join(old.machines(), " and "))
-	opened := false
 	err = stopOld(swap, c, old.machines())
 	if err == nil {
-		// Recorded before it can go online, with the machine it replaces, so
-		// that whatever happens next a re-run knows both.
-		md.Instance, md.Replaces = id, old.machines()
-		if err = m.writeMetadata(m.dir(name), md); err == nil {
-			opened = true
-			err = c.OpenEgress(swap, id)
-		}
+		err = record(id, old.machines()...)
+	}
+	if err == nil {
+		err = c.OpenEgress(swap, id)
 	}
 	if err != nil {
+		again := fmt.Errorf("the env may be off: re-run `province env rollback %s --yes` to finish. Do not start one of its machines by hand: they hold the same Tailscale login", name)
 		if derr := b.deleteCopy(ctx, c, id); derr != nil {
-			if opened {
-				return nil, failed(err, derr, fmt.Errorf("re-run `province env rollback %s --yes` to finish; until then do not start %s: it holds the same Tailscale login", name, strings.Join(old.machines(), " or ")))
-			}
-			return nil, failed(err, derr, fmt.Errorf("the env may be off; once %s is gone, re-run `province env rollback %s --yes`", id, name))
+			return nil, failed(err, derr, again)
 		}
-		*md = old
-		werr := m.writeMetadata(m.dir(name), md)
-		if before != virtax.PhaseRunning {
-			return nil, failed(err, werr)
+		err = errors.Join(err, record(old.Instance, old.Extra...))
+		switch {
+		case len(old.Extra) > 0:
+			// Cut off before: the old machine may never have had internet
+			// access.
+			return nil, failed(err, again)
+		case before != virtax.PhaseRunning:
+			return nil, failed(err)
 		}
-		return nil, failed(err, werr, b.restart(ctx, c, old.Instance))
+		return nil, failed(err, b.restart(ctx, c, old.Instance))
 	}
 	res, warn := m.snapshotResult(md)
-	md.Replaces = nil
+	md.Extra = nil
 	for _, o := range old.machines() {
 		if err := c.DeleteMachine(swap, o); err != nil {
-			md.Replaces = append(md.Replaces, o)
+			md.Extra = append(md.Extra, o)
 			warn("the old machine %s is off but was not deleted; run `vx machine remove %s --disks boot`: %v", o, o, err)
 		}
 	}

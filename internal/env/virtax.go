@@ -153,23 +153,24 @@ func (b virtaxBackend) destroy(ctx context.Context, md *Metadata) error {
 			return err
 		}
 	}
-	// A rollback that was cut off can leave a second machine of the env.
-	ids, err := c.EnvMachines(ctx, md.Name)
-	if err != nil {
-		b.m.logf("warning: could not check for other machines of env %s: %v", md.Name, err)
-	}
-	for _, id := range ids {
-		if !slices.Contains(md.machines(), id) {
-			b.m.logf("warning: %s", otherMachine(id, md, b.h))
-		}
-	}
 	return nil
 }
 
+// others lists the machines with env md's label that are not recorded for it.
+func (b virtaxBackend) others(ctx context.Context, md *Metadata) ([]string, error) {
+	c, err := b.client()
+	if err != nil {
+		return nil, err
+	}
+	ids, err := c.EnvMachines(ctx, md.Name)
+	return slices.DeleteFunc(ids, func(id string) bool { return slices.Contains(md.machines(), id) }), err
+}
+
 // startCopy starts a copy of the machine point was taken of, under env md's
-// name, with its internet access blocked, and waits until it runs commands. On
-// failure it removes what it made.
-func (b virtaxBackend) startCopy(ctx context.Context, c *virtax.Client, point string, md *Metadata) (id string, err error) {
+// name, with its internet access blocked, and waits until it runs commands.
+// made, if not nil, is called with its id first, to record it. On failure it
+// removes what it made; the id is returned with the error if that failed too.
+func (b virtaxBackend) startCopy(ctx context.Context, c *virtax.Client, point string, md *Metadata, made func(id string) error) (id string, err error) {
 	disk, err := c.CopyBootDisk(ctx, point, md.Name)
 	if err != nil {
 		return "", err
@@ -191,10 +192,19 @@ func (b virtaxBackend) startCopy(ctx context.Context, c *virtax.Client, point st
 	}
 	copied := *md
 	copied.Instance = id
-	if err := b.prepare(ctx, &copied); err != nil {
-		return "", errors.Join(err, b.deleteCopy(ctx, c, id))
+	if made != nil {
+		err = made(id)
 	}
-	return id, nil
+	if err == nil {
+		err = b.prepare(ctx, &copied)
+	}
+	if err == nil {
+		return id, nil
+	}
+	if derr := b.deleteCopy(ctx, c, id); derr != nil {
+		return id, errors.Join(err, derr)
+	}
+	return "", err
 }
 
 // deleteCopy deletes a copy that startCopy made, also after a cancel.
@@ -209,7 +219,7 @@ func (b virtaxBackend) deleteCopy(ctx context.Context, c *virtax.Client, id stri
 
 // machines is every machine recorded for the env.
 func (md *Metadata) machines() []string {
-	return append([]string{md.Instance}, md.Replaces...)
+	return append([]string{md.Instance}, md.Extra...)
 }
 
 // otherMachine says what to do about machine id, which has env md's label but

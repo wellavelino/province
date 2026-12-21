@@ -1,6 +1,6 @@
 # virtax hosts
 
-Experimental. Province can create envs as machines on a [virtax](https://docs.virtax.dev) cluster instead of an Incus server. So far this has been tested only against a stand-in for `vx`, not on a real cluster.
+Experimental. Province can create envs as machines on a [virtax](https://docs.virtax.dev) cluster instead of an Incus server. So far these commands have been tested only against a stand-in for `vx`, not on a real cluster.
 
 ## Setup
 
