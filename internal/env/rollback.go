@@ -122,7 +122,8 @@ func (m *Manager) Rollback(ctx context.Context, name string) (*SnapshotResult, e
 		return nil, errs.Refusedf("env %s has no snapshot: take one with `province env snapshot %s`", name, name)
 	}
 	// The env's machine may be stopped or gone, but not someone else's.
-	if _, err := verify(ctx, b, md); err != nil {
+	before, err := verify(ctx, b, md)
+	if err != nil {
 		return nil, err
 	}
 	labeled, err := c.EnvMachines(ctx, name)
@@ -130,7 +131,7 @@ func (m *Manager) Rollback(ctx context.Context, name string) (*SnapshotResult, e
 		return nil, &errs.Error{Kind: errs.Preflight, Err: err}
 	}
 	for _, id := range labeled {
-		if id != md.Instance {
+		if !slices.Contains(md.machines(), id) {
 			return nil, errs.Preflightf("%s", otherMachine(id, md, b.h))
 		}
 	}
@@ -146,35 +147,45 @@ func (m *Manager) Rollback(ctx context.Context, name string) (*SnapshotResult, e
 
 	// From here on a cancel is ignored: the swap takes seconds, and stopping
 	// halfway would leave the env off.
-	old := md.Instance
+	old := *md
 	swap, cancel := virtax.CleanupContext(ctx)
 	defer cancel()
-	record := func(instance string) error {
-		md.Instance = instance
-		return m.writeMetadata(m.dir(name), md)
-	}
-	m.logf("stopping the old machine %s", old)
-	err = stopOld(swap, c, old)
+	m.logf("stopping the old machine %s", strings.Join(old.machines(), " and "))
+	opened := false
+	err = stopOld(swap, c, old.machines())
 	if err == nil {
-		// Recorded before it can go online: a record that names the old
-		// machine would invite starting that one beside it.
-		if err = record(id); err == nil {
+		// Recorded before it can go online, with the machine it replaces, so
+		// that whatever happens next a re-run knows both.
+		md.Instance, md.Replaces = id, old.machines()
+		if err = m.writeMetadata(m.dir(name), md); err == nil {
+			opened = true
 			err = c.OpenEgress(swap, id)
 		}
 	}
 	if err != nil {
 		if derr := b.deleteCopy(ctx, c, id); derr != nil {
-			// The new machine may be there, and online: the old one stays off.
-			return nil, failed(err, derr, fmt.Errorf("the old machine %s may be off. Start it (`vx machine start %s`) only once %s is gone: both hold the same Tailscale login", old, old, id))
+			if opened {
+				return nil, failed(err, derr, fmt.Errorf("re-run `province env rollback %s --yes` to finish; until then do not start %s: it holds the same Tailscale login", name, strings.Join(old.machines(), " or ")))
+			}
+			return nil, failed(err, derr, fmt.Errorf("the env may be off; once %s is gone, re-run `province env rollback %s --yes`", id, name))
 		}
-		if rerr := record(old); rerr != nil {
-			return nil, failed(err, fmt.Errorf("the env's machine is %s, but its record could not be written: %w", old, rerr))
+		*md = old
+		werr := m.writeMetadata(m.dir(name), md)
+		if before != virtax.PhaseRunning {
+			return nil, failed(err, werr)
 		}
-		return nil, failed(err, b.restart(ctx, c, old))
+		return nil, failed(err, werr, b.restart(ctx, c, old.Instance))
 	}
 	res, warn := m.snapshotResult(md)
-	if err := c.DeleteMachine(swap, old); err != nil {
-		warn("the old machine %s is off but was not deleted; run `vx machine remove %s --disks boot`: %v", old, old, err)
+	md.Replaces = nil
+	for _, o := range old.machines() {
+		if err := c.DeleteMachine(swap, o); err != nil {
+			md.Replaces = append(md.Replaces, o)
+			warn("the old machine %s is off but was not deleted; run `vx machine remove %s --disks boot`: %v", o, o, err)
+		}
+	}
+	if err := m.writeMetadata(m.dir(name), md); err != nil {
+		warn("%v", err)
 	}
 
 	m.logf("waiting for %s to come back on the tailnet", name)
@@ -197,18 +208,22 @@ func (m *Manager) Rollback(ctx context.Context, name string) (*SnapshotResult, e
 	return res, nil
 }
 
-// stopOld turns machine old off, and fails unless the cluster then shows it
-// stopped or gone.
-func stopOld(ctx context.Context, c *virtax.Client, old string) error {
+// stopOld turns the machines off, and fails unless the cluster then shows each
+// one stopped or gone.
+func stopOld(ctx context.Context, c *virtax.Client, machines []string) error {
 	// Stop also fails on a machine that is off or gone; the list decides.
-	stopErr := c.StopMachine(ctx, old)
+	var stopErrs []error
+	for _, id := range machines {
+		stopErrs = append(stopErrs, c.StopMachine(ctx, id))
+	}
 	list, err := c.Machines(ctx)
 	if err != nil {
-		return errors.Join(stopErr, err)
+		return errors.Join(append(stopErrs, err)...)
 	}
-	i := slices.IndexFunc(list, func(m virtax.Machine) bool { return m.ID == old })
-	if i >= 0 && list[i].Phase != virtax.PhaseStopped {
-		return errors.Join(fmt.Errorf("the old machine %s is %s, not stopped", old, list[i].Phase), stopErr)
+	for _, m := range list {
+		if slices.Contains(machines, m.ID) && m.Phase != virtax.PhaseStopped {
+			return errors.Join(append(stopErrs, fmt.Errorf("the old machine %s is %s, not stopped", m.ID, m.Phase))...)
+		}
 	}
 	return nil
 }

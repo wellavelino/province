@@ -86,6 +86,10 @@ type Metadata struct {
 	FreePageReporting bool `json:"free_page_reporting,omitempty"`
 	// Snapshot is the state env rollback returns to (virtax only).
 	Snapshot *Snapshot `json:"snapshot,omitempty"`
+	// Replaces lists the machines that a rollback replaced with Instance, until
+	// they are deleted. They are off and hold the same Tailscale login. env
+	// rollback and env destroy finish a rollback that was cut off.
+	Replaces []string `json:"replaces,omitempty"`
 	// TTL (a Go duration) is how long the env lives once it is ready
 	// (bootstrapped); ExpiresAt is when `env gc --yes` may destroy it.
 	TTL       string    `json:"ttl,omitempty"`

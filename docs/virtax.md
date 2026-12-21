@@ -32,7 +32,7 @@ The copy wakes up with `demo`'s Tailscale login. So province starts it with its 
 
 `province env snapshot demo` saves the state of a running env, memory included. `province env rollback demo --yes` returns to it, under the same name, tailnet address and SSH host keys. Everything since the snapshot is lost.
 
-A rollback starts a second machine from the snapshot. That machine holds the same Tailscale login as the one it replaces, so it starts with its internet access blocked. Province opens access only once virtax shows that the old machine is off, and then deletes the old one. If the swap fails before that, province deletes the new machine and starts the old one again, from its disk: its programs were stopped.
+A rollback starts a second machine from the snapshot. That machine holds the same Tailscale login as the one it replaces, so it starts with its internet access blocked. Province opens access only once virtax shows that the old machine is off, and then deletes the old one. If the swap fails before that, province deletes the new machine and starts the old one again, from its disk: its programs were stopped. If the cluster stops answering in the middle, the env can stay off: run the same rollback again to finish it, or `env destroy` to remove all of it.
 
 - `env protect` guards against destroy, not against a rollback.
 - An env has one snapshot. A new one replaces it, and you can roll back to it more than once.

@@ -1,6 +1,7 @@
 package env
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -10,9 +11,10 @@ import (
 )
 
 const (
-	onlyM1    = `{"machines":[{"id":"m1","phase":"running"}]}`
-	m1Stopped = `{"machines":[{"id":"m1","phase":"stopped","labels":{"province-env":"demo"}},{"id":"m2","phase":"running","labels":{"province-env":"demo"}}]}`
-	m1Running = `{"machines":[{"id":"m1","phase":"running","labels":{"province-env":"demo"}},{"id":"m2","phase":"running","labels":{"province-env":"demo"}}]}`
+	onlyM1      = `{"machines":[{"id":"m1","phase":"running"}]}`
+	m1Stopped   = `{"machines":[{"id":"m1","phase":"stopped","labels":{"province-env":"demo"}},{"id":"m2","phase":"running","labels":{"province-env":"demo"}}]}`
+	bothStopped = `{"machines":[{"id":"m1","phase":"stopped","labels":{"province-env":"demo"}},{"id":"m2","phase":"stopped","labels":{"province-env":"demo"}}]}`
+	m1Running   = `{"machines":[{"id":"m1","phase":"running","labels":{"province-env":"demo"}},{"id":"m2","phase":"running","labels":{"province-env":"demo"}}]}`
 )
 
 // newRollbackRig is a virtax rig with env demo on machine m1 and a snapshot,
@@ -116,25 +118,73 @@ func TestRollbackStartsTheOldMachineAgain(t *testing.T) {
 	}
 }
 
-// If the replacement cannot be deleted it may be online: the old machine
-// stays off.
-func TestRollbackKeepsTheOldMachineOffBesideACopy(t *testing.T) {
-	r, f := newRollbackRig(t, m1Stopped, func(f *runtest.Fake) {
-		f.On(vx("machine egress m2"), runtest.Response{Code: 7})
-		f.On(vx("machine remove m2"), runtest.Response{Code: 7})
-	})
-	if _, err := r.m.Rollback(ctx, "demo"); err == nil || !strings.Contains(err.Error(), "vx machine start m1") {
-		t.Fatalf("err = %v", err)
-	}
-	for _, c := range f.Commands() {
-		if strings.HasPrefix(c, "vx machine start") {
-			t.Fatalf("ran %s", c)
+// The cluster goes away in the middle: the new machine may be online, so the
+// old one stays off. The record knows both, and a re-run or a destroy cleans
+// up without touching a machine by hand.
+func TestRollbackCutOffIsFinishedByARerun(t *testing.T) {
+	for _, finish := range []string{"rollback", "destroy"} {
+		r, f := newRollbackRig(t, bothStopped, func(f *runtest.Fake) {
+			f.Once(vx("machine create d2"), runtest.Response{Stdout: `{"id":"m2"}`})
+			f.On(vx("machine create d2"), runtest.Response{Stdout: `{"id":"m3"}`})
+			f.Once(vx("machine egress m2"), runtest.Response{Code: 7})
+			f.Once(vx("machine remove m2"), runtest.Response{Code: 7})
+			f.On(vx("machine exec m3"), runtest.Response{Stdout: "PROVINCE_TS_IP=100.64.0.7\n"})
+			f.On(vx("machine egress m3"), runtest.Response{})
+		})
+		_, err := r.m.Rollback(ctx, "demo")
+		if err == nil || !strings.Contains(err.Error(), "do not start m1") {
+			t.Fatalf("err = %v", err)
 		}
+		if md := r.metadata(t, "demo"); md.Instance != "m2" || !slices.Equal(md.Replaces, []string{"m1"}) {
+			t.Fatalf("record = %+v", md)
+		}
+		for _, c := range f.Commands() {
+			if strings.HasPrefix(c, "vx machine start") || strings.HasPrefix(c, "vx machine remove m1") {
+				t.Fatalf("ran %s", c)
+			}
+		}
+		n := len(f.Commands())
+		if finish == "destroy" {
+			if _, err := r.m.Destroy(ctx, "demo"); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if _, err := r.m.Rollback(ctx, "demo"); err != nil {
+				t.Fatal(err)
+			}
+			if md := r.metadata(t, "demo"); md.Instance != "m3" || len(md.Replaces) != 0 {
+				t.Fatalf("record = %+v", md)
+			}
+		}
+		cmds := f.Commands()[n:]
+		index(t, cmds, "vx machine remove m1 --disks boot")
+		index(t, cmds, "vx machine remove m2 --disks boot")
 	}
 }
 
-// The record names the new machine before that one can go online, and the old
-// one again if the record or the network fails.
+// Without a record of the new machine the old one stays the env's.
+func TestRollbackFailedWriteKeepsTheOldMachine(t *testing.T) {
+	r, f := newRollbackRig(t, m1Stopped, nil)
+	dir := r.dir("demo")
+	f.OnCall = func(c runtest.Call) {
+		if strings.HasPrefix(c.String(), "vx machine stop m1") {
+			if err := os.Rename(dir, dir+".away"); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if _, err := r.m.Rollback(ctx, "demo"); errs.KindOf(err) != errs.Failed {
+		t.Fatalf("err = %v", err)
+	}
+	cmds := f.Commands()
+	index(t, cmds, "vx machine remove m2")
+	index(t, cmds, "vx machine start m1")
+	if slices.Contains(cmds, "vx machine egress m2 eth0 --all") {
+		t.Fatal("opened the network of an unrecorded machine")
+	}
+}
+
+// The record names the new machine before that one can go online.
 func TestRollbackRecordsBeforeOpeningTheNetwork(t *testing.T) {
 	r, f := newRollbackRig(t, m1Stopped, nil)
 	at := ""
