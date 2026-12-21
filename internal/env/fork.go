@@ -108,27 +108,17 @@ func (b forkBackend) provision(ctx context.Context, md *Metadata, _ planned, _ s
 	if err != nil {
 		return err
 	}
-	var disk, id string
+	var id string
 	defer func() {
 		if err == nil {
 			return
 		}
-		ctx, cancel := cleanupContext(ctx)
-		defer cancel()
 		all := []error{err}
-		switch {
-		case id != "":
-			all = append(all, c.DeleteMachine(ctx, id))
-		case disk != "":
-			// The copy may have been made although its id was lost. Only a
-			// machine of this fork can use the disk.
-			ids, lerr := c.DiskMachines(ctx, disk)
-			all = append(all, lerr)
-			for _, id := range ids {
-				all = append(all, c.DeleteMachine(ctx, id))
-			}
-			all = append(all, c.RemoveDisk(ctx, disk))
+		if id != "" {
+			all = append(all, b.deleteCopy(ctx, c, id))
 		}
+		ctx, cancel := virtax.CleanupContext(ctx)
+		defer cancel()
 		err = &errs.Error{Kind: errs.Failed, Err: errors.Join(append(all, b.checkLeftovers(ctx, c, md))...)}
 	}()
 
@@ -139,22 +129,14 @@ func (b forkBackend) provision(ctx context.Context, md *Metadata, _ planned, _ s
 	}
 	// What is started from a point keeps what it shares with it.
 	defer func() {
-		ctx, cancel := cleanupContext(ctx)
+		ctx, cancel := virtax.CleanupContext(ctx)
 		defer cancel()
 		if perr := c.RemovePoint(ctx, point); perr != nil {
 			b.m.logf("warning: point %s is left behind (remove it with `vx point remove %s`): %v", point, point, perr)
 		}
 	}()
-	if disk, err = c.CopyBootDisk(ctx, point, md.Name); err != nil {
-		return err
-	}
 	b.m.logf("starting the copy %s with its internet access blocked", md.Name)
-	if id, err = c.StartCopy(ctx, point, virtax.MachineSpec{Name: md.Name, Disk: disk, Network: b.h.Network}); err != nil {
-		return err
-	}
-	copied := *md
-	copied.Instance = id
-	if err = b.prepare(ctx, &copied); err != nil {
+	if id, err = b.startCopy(ctx, c, point, md, nil); err != nil {
 		return err
 	}
 	var out strings.Builder

@@ -175,6 +175,15 @@ func (m *Manager) destroy(ctx context.Context, name string, check func(*Metadata
 		if err := m.timed(timings, "delete", func() error { return b.destroy(ctx, md) }); err != nil {
 			return nil, keep(fmt.Errorf("%w; %s is kept, re-run `province env destroy %s --yes`", err, dir, name))
 		}
+		if v, ok := b.(virtaxBackend); ok {
+			ids, err := v.others(ctx, md)
+			if err != nil {
+				warn("could not check for other machines of env %s: %v", name, err)
+			}
+			for _, id := range ids {
+				warn("%s", otherMachine(id, md, h))
+			}
+		}
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return nil, errs.GuestGone(keep(fmt.Errorf("guest destroyed but %s could not be removed: %w", dir, err)))

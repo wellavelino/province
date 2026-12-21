@@ -7,7 +7,6 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/wellavelino/province/internal/bootstrap"
 	"github.com/wellavelino/province/internal/config"
@@ -95,12 +94,6 @@ func (b virtaxBackend) plan(ctx context.Context, md *Metadata) (planned, error) 
 	return p, nil
 }
 
-// cleanupContext outlives a canceled ctx, for a minute, so that a create that
-// failed can still remove or name what it made.
-func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-}
-
 // provision makes the env's boot disk and machine. On a re-run after
 // bootstrap_failed the machine is there already.
 func (b virtaxBackend) provision(ctx context.Context, md *Metadata, _ planned, liveStatus string) error {
@@ -125,7 +118,7 @@ func (b virtaxBackend) provision(ctx context.Context, md *Metadata, _ planned, l
 	}
 	disk, err := c.CreateDisk(ctx, md.Name, b.h.Image, md.Disk)
 	if err != nil {
-		ctx, cancel := cleanupContext(ctx)
+		ctx, cancel := virtax.CleanupContext(ctx)
 		defer cancel()
 		return failed(err, b.checkLeftovers(ctx, c, md))
 	}
@@ -136,7 +129,7 @@ func (b virtaxBackend) provision(ctx context.Context, md *Metadata, _ planned, l
 	if err != nil {
 		// Nothing is recorded yet, so nothing else would remove the disk. If
 		// the machine was made after all, it holds the disk: name both.
-		ctx, cancel := cleanupContext(ctx)
+		ctx, cancel := virtax.CleanupContext(ctx)
 		defer cancel()
 		return failed(err, c.RemoveDisk(ctx, disk), b.checkLeftovers(ctx, c, md))
 	}
@@ -149,7 +142,90 @@ func (b virtaxBackend) destroy(ctx context.Context, md *Metadata) error {
 	if err != nil || !md.created() {
 		return err
 	}
-	return c.DeleteMachine(ctx, md.Instance)
+	for _, id := range md.machines() {
+		if err := c.DeleteMachine(ctx, id); err != nil {
+			return err
+		}
+	}
+	if md.Snapshot != nil {
+		// It holds the env's memory, its secrets included.
+		if err := c.RemovePoint(ctx, md.Snapshot.Point); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// others lists the machines with env md's label that are not recorded for it.
+func (b virtaxBackend) others(ctx context.Context, md *Metadata) ([]string, error) {
+	c, err := b.client()
+	if err != nil {
+		return nil, err
+	}
+	ids, err := c.EnvMachines(ctx, md.Name)
+	return slices.DeleteFunc(ids, func(id string) bool { return slices.Contains(md.machines(), id) }), err
+}
+
+// startCopy starts a copy of the machine point was taken of, under env md's
+// name, with its internet access blocked, and waits until it runs commands.
+// made, if not nil, is called with its id first, to record it. On failure it
+// removes what it made; the id is returned with the error if that failed too.
+func (b virtaxBackend) startCopy(ctx context.Context, c *virtax.Client, point string, md *Metadata, made func(id string) error) (id string, err error) {
+	disk, err := c.CopyBootDisk(ctx, point, md.Name)
+	if err != nil {
+		return "", err
+	}
+	id, err = c.StartCopy(ctx, point, virtax.MachineSpec{Name: md.Name, Disk: disk, Network: b.h.Network})
+	if err != nil {
+		// The copy may have been made although its id was lost. Only it can
+		// use the disk.
+		ctx, cancel := virtax.CleanupContext(ctx)
+		defer cancel()
+		ids, lerr := c.DiskMachines(ctx, disk)
+		all := []error{err, lerr}
+		for _, id := range ids {
+			if !slices.Contains(md.machines(), id) {
+				all = append(all, c.DeleteMachine(ctx, id))
+			}
+		}
+		return "", errors.Join(append(all, c.RemoveDisk(ctx, disk))...)
+	}
+	copied := *md
+	copied.Instance = id
+	if made != nil {
+		err = made(id)
+	}
+	if err == nil {
+		err = b.prepare(ctx, &copied)
+	}
+	if err == nil {
+		return id, nil
+	}
+	if derr := b.deleteCopy(ctx, c, id); derr != nil {
+		return id, errors.Join(err, derr)
+	}
+	return "", err
+}
+
+// deleteCopy deletes a copy that startCopy made, also after a cancel.
+func (b virtaxBackend) deleteCopy(ctx context.Context, c *virtax.Client, id string) error {
+	ctx, cancel := virtax.CleanupContext(ctx)
+	defer cancel()
+	if err := c.DeleteMachine(ctx, id); err != nil {
+		return fmt.Errorf("the copy %s may be left behind; run `vx machine stop %s --force --wait` and `vx machine remove %s --disks boot`: %w", id, id, id, err)
+	}
+	return nil
+}
+
+// machines is every machine recorded for the env.
+func (md *Metadata) machines() []string {
+	return append([]string{md.Instance}, md.Extra...)
+}
+
+// otherMachine says what to do about machine id, which has env md's label but
+// is not the machine recorded for it.
+func otherMachine(id string, md *Metadata, h config.Host) string {
+	return fmt.Sprintf("machine %s on %s also carries env %s's label: a rollback that was cut off left it, or it is someone else's env. If it is yours and is not the one in use, run `vx machine stop %s --force --wait` and `vx machine remove %s --disks boot`", id, h.Name, md.Name, id, id)
 }
 
 // halt is nil: deleting a machine cuts its power first.

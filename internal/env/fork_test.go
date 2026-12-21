@@ -3,6 +3,7 @@ package env
 import (
 	"errors"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -79,7 +80,7 @@ func TestForkOpensTheNetworkOnlyAfterTheReset(t *testing.T) {
 	if md.Instance != "m2" || md.Status != StatusBootstrapped || md.CPU != before.CPU || md.Protected {
 		t.Fatalf("copy = %+v", md)
 	}
-	if after := *r.metadata(t, "demo"); after != before {
+	if after := *r.metadata(t, "demo"); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the original's record changed: %+v", after)
 	}
 }
