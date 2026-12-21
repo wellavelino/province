@@ -32,7 +32,7 @@ Each environment is an Incus container or VM on your tailnet: your user, your SS
 - [Recovery](#recovery)
 - [Development](#development)
 
-Guides: [Recipes](docs/recipes.md), [Incus hosts](docs/incus.md). Roadmap: [docs/todo.md](docs/todo.md). Agent instructions: [skills/province/SKILL.md](skills/province/SKILL.md); for throwaway untrusted VMs on an [agent host](docs/incus.md#agent-host), [skills/province-agent-envs/SKILL.md](skills/province-agent-envs/SKILL.md).
+Guides: [Recipes](docs/recipes.md), [Incus hosts](docs/incus.md), [virtax hosts](docs/virtax.md) (experimental). Roadmap: [docs/todo.md](docs/todo.md). Agent instructions: [skills/province/SKILL.md](skills/province/SKILL.md); for throwaway untrusted VMs on an [agent host](docs/incus.md#agent-host), [skills/province-agent-envs/SKILL.md](skills/province-agent-envs/SKILL.md).
 
 ## How it works
 
@@ -316,6 +316,8 @@ recipes:  # see docs/recipes.md
 export TS_AUTHKEY='tskey-auth-…'                  # tagged tag:dev: box
 export TS_AUTHKEY_AGENT='tskey-auth-…'            # tagged tag:agent: agents
 ```
+
+**virtax host fields** (experimental): `backend: virtax`, `network` (required), `image`; see [virtax hosts](docs/virtax.md).
 
 **Incus host fields:** `name` (what you pass to `--host`), `backend: incus` (optional; Incus is the default), `remote` (required), `project`, `storage_pool`, `network`, `image`, `isolated` (envs reach the internet but not the LAN, nor the tailnet through the host; their own Tailscale still works; needs `network`, and with `project`, Incus 6.0.6 or later, 6.22 or later outside the 6.0 LTS), `untrusted` and `max_ttl` (see below), `free_page_reporting` (VMs hand freed memory back to the host; see [docs/incus.md](docs/incus.md#free-page-reporting)), `bake: auto` (VM and container envs are created from an image baked for their recipe, baked the first time and invalidated when the recipe or cached base image changes; see [docs/incus.md](docs/incus.md#automatic-bake-bake-auto)), `bake_disk` (builder root disk in GiB, default 4), `bake_ram` (builder memory in MiB, default 2048). See [Incus hosts](docs/incus.md#isolated-envs).
 

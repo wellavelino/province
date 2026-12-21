@@ -246,8 +246,8 @@ func (a *app) envShowCmd() *cobra.Command {
 				return err
 			}
 			return a.emit(v, func(w io.Writer) {
-				fmt.Fprintf(w, "name:         %s\nkind:         %s\nhost:         %s (incus)\ninstance:     %s\nstatus:       %s\nlive:         %s\n",
-					v.Name, v.Kind, v.Host, guestColumn(v.Instance), v.Status, v.LiveStatus)
+				fmt.Fprintf(w, "name:         %s\nkind:         %s\nhost:         %s (%s)\ninstance:     %s\nstatus:       %s\nlive:         %s\n",
+					v.Name, v.Kind, v.Host, v.Backend, guestColumn(v.Instance), v.Status, v.LiveStatus)
 				if v.Recipe != "" {
 					fmt.Fprintf(w, "recipe:       %s\n", v.Recipe)
 				}

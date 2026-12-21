@@ -353,4 +353,4 @@ The cost: that setting lets every client trusted for the project set any raw QEM
 ## Limits
 
 - Turning `untrusted` on for a host applies to envs created after. An existing env is refused `env expose` and `env protect`, and its next `env create` is refused when its kind, ttl, recorded tailnet tag, `expose_port` or `protected` breaks the host's rules: destroy it and create it again. An env protected before the host turned untrusted stays protected, and `env gc` skips it, until someone runs `env protect --off`.
-- Incus is the only backend. Legacy Proxmox records from v0.1.x (with `backend: proxmox`, a `vmid`, or a Proxmox `node`) are refused rather than misread as Incus, pointing to `proxmox-transport`.
+- Incus is the default backend; [virtax](virtax.md) is experimental. Legacy Proxmox records from v0.1.x (with `backend: proxmox`, a `vmid`, or a Proxmox `node`) are refused rather than misread as Incus, pointing to `proxmox-transport`.

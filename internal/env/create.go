@@ -271,8 +271,16 @@ func (m *Manager) resolve(o CreateOpts) (*Metadata, config.Host, *Recipe, error)
 	md.Disk = pick(o.Disk, md.Disk, m.Cfg.Defaults.Disk)
 	md.Docker = o.Docker || md.Docker
 	md.ExposePort = pick(o.Expose, md.ExposePort)
+	if host.IsVirtax() {
+		switch {
+		case md.Docker:
+			return nil, config.Host{}, nil, errs.Refusedf("host %s is a virtax host, where --docker is not supported yet", host.Name)
+		case md.ExposePort != 0:
+			return nil, config.Host{}, nil, errs.Refusedf("host %s is a virtax host, where --expose is not supported yet", host.Name)
+		}
+	}
 	md.Tun = m.Cfg.Tailscale.Tun
-	if md.vm() {
+	if md.vm() && host.IsIncus() {
 		// VMs have their own kernel and native /dev/net/tun; no host
 		// passthrough is needed and kernel TUN is faster than userspace.
 		md.Tun = config.TunDevice
@@ -332,7 +340,11 @@ func formatPlan(md *Metadata, host config.Host, recipe *Recipe, img *ImageResult
 	if md.Image != "" {
 		image = md.Image
 	}
-	fmt.Fprintf(&b, "Create %s %s on %s (remote %s", md.guestNoun(), md.Name, host.Name, host.Remote)
+	where, pool := "remote "+host.Remote, " (pool "+host.StoragePool+")"
+	if host.IsVirtax() {
+		where, pool = "virtax", ""
+	}
+	fmt.Fprintf(&b, "Create %s %s on %s (%s", md.guestNoun(), md.Name, host.Name, where)
 	if host.Project != "" && host.Project != "default" {
 		fmt.Fprintf(&b, ", project %s", host.Project)
 	}
@@ -342,7 +354,7 @@ func formatPlan(md *Metadata, host config.Host, recipe *Recipe, img *ImageResult
 		fmt.Fprintf(&b, " (%s)", img.Action)
 	}
 	b.WriteByte('\n')
-	fmt.Fprintf(&b, "  size:    %d vCPU, %d MiB RAM, %d GiB disk (pool %s)\n", md.CPU, md.RAM, md.Disk, host.StoragePool)
+	fmt.Fprintf(&b, "  size:    %d vCPU, %d MiB RAM, %d GiB disk%s\n", md.CPU, md.RAM, md.Disk, pool)
 	if host.Network != "" {
 		fmt.Fprintf(&b, "  network: %s", host.Network)
 		if md.Isolated {
@@ -489,6 +501,12 @@ func (m *Manager) lookupDevice(ctx context.Context, name, ip, tag string) (strin
 // one, else lxc. A VM needs an Incus host and kernel tun in the guest.
 func (m *Manager) createKind(o CreateOpts, md *Metadata, h config.Host) (string, error) {
 	kind := o.Kind
+	if h.IsVirtax() {
+		if kind == KindLXC {
+			return "", errs.Refusedf("virtax host %s creates VMs only: drop --kind lxc", h.Name)
+		}
+		return KindVM, nil
+	}
 	if h.Untrusted && kind == KindLXC {
 		return "", errs.Refusedf("untrusted host %s creates VMs only: drop --kind lxc", h.Name)
 	}
@@ -596,7 +614,7 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 	}
 	payload, err := bootstrap.Payload(bootstrap.Params{
 		User: m.Cfg.User, Keys: keys, Hostname: md.Name, Tag: m.tagOf(md),
-		Tun: md.Tun, Docker: md.Docker, VM: md.vm(), TSSSH: m.Cfg.Tailscale.SSHEnabled(), Locales: m.Cfg.GuestLocales,
+		Tun: md.Tun, Docker: md.Docker, VM: md.vm(), Virtax: h.IsVirtax(), TSSSH: m.Cfg.Tailscale.SSHEnabled(), Locales: m.Cfg.GuestLocales,
 		AuthKey: authKey, Joined: joined,
 	})
 	if err != nil {
@@ -679,7 +697,11 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 			left = deadline.Sub(m.Now())
 		}
 		if left <= 0 {
-			return fmt.Errorf("the guest agent in VM %s did not answer within %s (is it running? see `incus info %s:%s`): %w", md.Name, timeout, h.Remote, md.Name, err)
+			see := fmt.Sprintf("incus info %s:%s", h.Remote, md.Name)
+			if h.IsVirtax() {
+				see = "vx machine get " + md.Instance
+			}
+			return fmt.Errorf("the guest agent in VM %s did not answer within %s (is it running? see `%s`): %w", md.Name, timeout, see, err)
 		}
 	}
 }

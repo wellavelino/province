@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/errs"
 )
 
@@ -65,6 +66,9 @@ func (m *Manager) Expose(ctx context.Context, name string, port int) (*ExposeRes
 	}
 	if m.untrusted(md) {
 		return nil, errs.Refusedf("env %s is on an untrusted host (%s): untrusted envs are never published to the internet", name, md.Host)
+	}
+	if md.backend() == config.BackendVirtax {
+		return nil, errs.Refusedf("env %s is on a virtax host (%s), where publishing is not supported yet", name, md.Host)
 	}
 	g, err := m.runningGuest(ctx, md, "expose")
 	if err != nil {

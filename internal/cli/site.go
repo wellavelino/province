@@ -10,6 +10,7 @@ import (
 	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/secrets"
+	"github.com/wellavelino/province/internal/virtax"
 )
 
 // site is the loaded config and secrets of one invocation.
@@ -79,12 +80,16 @@ func (a *app) manager() (*env.Manager, error) {
 }
 
 func (a *app) managerFor(s *site) *env.Manager {
+	log := a.guestLog()
 	m := &env.Manager{
 		Cfg:     s.cfg,
 		Secrets: s.secrets,
-		Incus:   a.incus(a.guestLog()),
-		Now:     a.deps.Now,
-		Log:     a.stderr,
+		Incus:   a.incus(log),
+		Virtax: func(config.Host) *virtax.Client {
+			return &virtax.Client{Runner: a.deps.Runner, Log: log}
+		},
+		Now: a.deps.Now,
+		Log: a.stderr,
 	}
 	if s.secrets.APIKey != "" {
 		m.Tailnet = a.deps.NewTailnet(s.secrets.APIKey, s.secrets.Tailnet)
