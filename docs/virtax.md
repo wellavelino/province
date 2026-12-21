@@ -17,6 +17,17 @@ Experimental. Province can create envs as machines on a [virtax](https://docs.vi
 
 Then use `env create`, `list`, `show`, `provision` and `destroy` as usual.
 
+## Fork a running env
+
+`province env fork demo demo-2` copies `demo` while it runs, programs and memory included, to a new env `demo-2`. It needs `TS_AUTHKEY`, because the copy joins the tailnet as a machine of its own.
+
+The copy wakes up with `demo`'s Tailscale login. So province starts it with its internet access blocked, removes the login, the SSH host keys and the machine ID, and opens access only once the copy confirms they are gone. If any of that fails, province deletes the copy, or names what it could not delete. `demo` pauses for a moment while virtax captures it.
+
+- Anything else in `demo`'s memory and disk is in the copy too, tokens and sessions included. Fork for yourself, not to hand an env to someone else.
+- The copy has a new address, so connections that were open in `demo` are dead in the copy.
+- The block covers the internet, not the virtax network: until its reset, the copy can reach other machines on that network.
+- The copy keeps the size, recipe and ttl of `demo`, and is not protected. The recipe is not run again, except when a copy failed to join the tailnet and you finish it with `env create demo-2 --apply`.
+
 ## How it differs from Incus
 
 - Every env is a VM: `--kind lxc` is refused.
