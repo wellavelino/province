@@ -19,6 +19,8 @@ var (
 	versionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_-]*$`)
 	// Incus remote, project, pool and network names.
 	incusNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	// virtax network ids, such as net_0123456789ab.
+	virtaxNetRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 	recipeRE    = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 )
 
@@ -80,10 +82,12 @@ func (c *Config) Validate() error {
 		switch h.Backend {
 		case BackendIncus:
 			validateIncusHost(h, where, add)
+		case BackendVirtax:
+			validateVirtaxHost(h, where, add)
 		case "proxmox":
 			add("%s: proxmox support moved to proxmox-transport; province manages Incus hosts only", where)
 		default:
-			add("%s: backend must be %s, got %q", where, BackendIncus, h.Backend)
+			add("%s: backend must be %s or %s, got %q", where, BackendIncus, BackendVirtax, h.Backend)
 		}
 	}
 	if c.Defaults.Host != "" && !seen[c.Defaults.Host] {
@@ -122,6 +126,37 @@ func validateIncusHost(h Host, where string, add func(string, ...any)) {
 	}
 	if strings.ContainsAny(h.Image, " \t\n") {
 		add("%s: image %q must not contain spaces", where, h.Image)
+	}
+}
+
+// validateVirtaxHost refuses the settings only Incus hosts have, so that none
+// is silently ignored: isolated and untrusted promise a protection that the
+// virtax backend does not give.
+func validateVirtaxHost(h Host, where string, add func(string, ...any)) {
+	if !virtaxNetRE.MatchString(h.Network) {
+		add("%s: a virtax host needs network, the id of a virtax network (see `vx network list`), got %q", where, h.Network)
+	}
+	if h.Image == "" || strings.HasPrefix(h.Image, "-") || strings.ContainsAny(h.Image, " \t\n") {
+		add("%s: image %q is not an OCI image name", where, h.Image)
+	}
+	for _, f := range []struct {
+		key string
+		set bool
+	}{
+		{"remote", h.Remote != ""},
+		{"project", h.Project != ""},
+		{"storage_pool", h.StoragePool != ""},
+		{"free_page_reporting", h.FreePageReporting},
+		{"bake", h.Bake != ""},
+		{"bake_disk", h.BakeDisk != 0},
+		{"bake_ram", h.BakeRAM != 0},
+		{"isolated", h.Isolated},
+		{"untrusted", h.Untrusted},
+		{"max_ttl", h.MaxTTL != ""},
+	} {
+		if f.set {
+			add("%s: %s is for Incus hosts only, not virtax", where, f.key)
+		}
 	}
 }
 

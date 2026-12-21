@@ -17,6 +17,7 @@ import (
 	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/incus"
 	"github.com/wellavelino/province/internal/secrets"
+	"github.com/wellavelino/province/internal/virtax"
 )
 
 // Status of an environment, as recorded in province.json.
@@ -42,10 +43,10 @@ const (
 type Metadata struct {
 	Name string `json:"name"`
 	Kind string `json:"kind"` // lxc or vm; see KindLXC, KindVM
-	// Backend of the env's host (incus).
+	// Backend of the env's host (incus or virtax).
 	Backend     string `json:"backend,omitempty"`
 	Host        string `json:"host"`
-	Instance    string `json:"instance,omitempty"` // Incus guest name, once created
+	Instance    string `json:"instance,omitempty"` // Incus guest name or virtax machine id, once created
 	Status      Status `json:"status"`
 	CPU         int    `json:"cpu"`
 	RAM         int    `json:"ram"`
@@ -156,7 +157,9 @@ type Manager struct {
 	Cfg     *config.Config
 	Secrets secrets.Secrets
 	// Incus returns the client of an Incus host.
-	Incus   func(config.Host) incus.Client
+	Incus func(config.Host) incus.Client
+	// Virtax returns the client of a virtax host.
+	Virtax  func(config.Host) *virtax.Client
 	Tailnet Tailnet // nil when TS_API_KEY is not set
 	// AgentTimeout bounds how long create waits for a new VM's guest agent
 	// to answer before bootstrapping it (default DefaultAgentTimeout).
@@ -214,6 +217,9 @@ func (md *Metadata) guestLabel() string {
 
 // guestRef names the env's guest for messages: "instance api on remote box".
 func (md *Metadata) guestRef(h config.Host) string {
+	if h.IsVirtax() {
+		return fmt.Sprintf("machine %s on %s", md.Instance, h.Name)
+	}
 	return fmt.Sprintf("instance %s on remote %s", md.Name, h.Remote)
 }
 

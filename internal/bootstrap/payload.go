@@ -14,6 +14,17 @@ import (
 //go:embed bootstrap.sh
 var script []byte
 
+// virtaxPrelude stands in for systemd in a virtax machine.
+//
+//go:embed virtax.sh
+var virtaxPrelude []byte
+
+// VirtaxCommand is the main command of a virtax machine: it waits for the
+// bootstrap to install province-init, then becomes it.
+func VirtaxCommand() []string {
+	return []string{"/bin/bash", "-c", "until [ -x /usr/local/sbin/province-init ]; do sleep 0.5; done; exec /usr/local/sbin/province-init"}
+}
+
 // Script returns the embedded bootstrap script.
 func Script() []byte { return append([]byte(nil), script...) }
 
@@ -26,6 +37,7 @@ type Params struct {
 	Tun      string // userspace | device
 	Docker   bool
 	VM       bool     // guest is a VM (own kernel; skips container Docker AppArmor probe)
+	Virtax   bool     // guest is a virtax machine: no systemd (see virtax.sh)
 	TSSSH    bool     // tailscale up --ssh (Tailscale SSH)
 	Locales  []string // generated in the guest, e.g. en_US.UTF-8
 	AuthKey  string   // Tailscale auth key; travels only on stdin
@@ -86,11 +98,15 @@ func Assignments(p Params) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-// Payload is Assignments followed by the script, for `bash -s` on stdin.
+// Payload is Assignments, on virtax the prelude, and the script, for `bash -s`
+// on stdin.
 func Payload(p Params) ([]byte, error) {
 	a, err := Assignments(p)
 	if err != nil {
 		return nil, err
+	}
+	if p.Virtax {
+		a = append(a, virtaxPrelude...)
 	}
 	return append(a, script...), nil
 }
