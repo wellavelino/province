@@ -28,6 +28,17 @@ The copy wakes up with `demo`'s Tailscale login. So province starts it with its 
 - The block covers the internet, not the virtax network: until its reset, the copy can reach other machines on that network.
 - The copy keeps the size, recipe and ttl of `demo`, and is not protected. The recipe is not run again, except when a copy failed to join the tailnet and you finish it with `env create demo-2 --apply`.
 
+## Snapshot and rollback
+
+`province env snapshot demo` saves the state of a running env, memory included. `province env rollback demo --yes` returns to it, under the same name, tailnet address and SSH host keys. Everything since the snapshot is lost.
+
+A rollback starts a second machine from the snapshot. That machine holds the same Tailscale login as the one it replaces, so it starts with its internet access blocked. Province opens access only once virtax shows that the old machine is off, and then deletes the old one. If the swap fails before that, province deletes the new machine and starts the old one again, from its disk: its programs were stopped.
+
+- An env has one snapshot. A new one replaces it, and you can roll back to it more than once.
+- The snapshot holds everything that was in the env's memory and disk, tokens included. `env destroy` deletes it.
+- Connections that were open are gone after a rollback, and so is anything outside the env that its programs relied on since the snapshot.
+- A fork does not get the original's snapshot.
+
 ## How it differs from Incus
 
 - Every env is a VM: `--kind lxc` is refused.

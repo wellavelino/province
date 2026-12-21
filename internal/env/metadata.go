@@ -84,6 +84,8 @@ type Metadata struct {
 	// while the env was planned; kept once applied, so turning the host
 	// setting on or off never changes a running VM's QEMU config.
 	FreePageReporting bool `json:"free_page_reporting,omitempty"`
+	// Snapshot is the state env rollback returns to (virtax only).
+	Snapshot *Snapshot `json:"snapshot,omitempty"`
 	// TTL (a Go duration) is how long the env lives once it is ready
 	// (bootstrapped); ExpiresAt is when `env gc --yes` may destroy it.
 	TTL       string    `json:"ttl,omitempty"`
