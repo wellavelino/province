@@ -142,8 +142,10 @@ func (b virtaxBackend) destroy(ctx context.Context, md *Metadata) error {
 	if err != nil || !md.created() {
 		return err
 	}
-	if err := c.DeleteMachine(ctx, md.Instance); err != nil {
-		return err
+	for _, id := range md.machines() {
+		if err := c.DeleteMachine(ctx, id); err != nil {
+			return err
+		}
 	}
 	if md.Snapshot != nil {
 		// It holds the env's memory, its secrets included.
@@ -157,7 +159,7 @@ func (b virtaxBackend) destroy(ctx context.Context, md *Metadata) error {
 		b.m.logf("warning: could not check for other machines of env %s: %v", md.Name, err)
 	}
 	for _, id := range ids {
-		if id != md.Instance {
+		if !slices.Contains(md.machines(), id) {
 			b.m.logf("warning: %s", otherMachine(id, md, b.h))
 		}
 	}
@@ -181,7 +183,7 @@ func (b virtaxBackend) startCopy(ctx context.Context, c *virtax.Client, point st
 		ids, lerr := c.DiskMachines(ctx, disk)
 		all := []error{err, lerr}
 		for _, id := range ids {
-			if id != md.Instance {
+			if !slices.Contains(md.machines(), id) {
 				all = append(all, c.DeleteMachine(ctx, id))
 			}
 		}
@@ -203,6 +205,11 @@ func (b virtaxBackend) deleteCopy(ctx context.Context, c *virtax.Client, id stri
 		return fmt.Errorf("the copy %s may be left behind; run `vx machine stop %s --force --wait` and `vx machine remove %s --disks boot`: %w", id, id, id, err)
 	}
 	return nil
+}
+
+// machines is every machine recorded for the env.
+func (md *Metadata) machines() []string {
+	return append([]string{md.Instance}, md.Replaces...)
 }
 
 // otherMachine says what to do about machine id, which has env md's label but
