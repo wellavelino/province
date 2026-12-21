@@ -132,10 +132,10 @@ func TestRollbackCutOffIsFinishedByARerun(t *testing.T) {
 			f.On(vx("machine egress m3"), runtest.Response{})
 		})
 		_, err := r.m.Rollback(ctx, "demo")
-		if err == nil || !strings.Contains(err.Error(), "do not start m1") {
+		if err == nil || !strings.Contains(err.Error(), "re-run `province env rollback demo --yes`") {
 			t.Fatalf("err = %v", err)
 		}
-		if md := r.metadata(t, "demo"); md.Instance != "m2" || !slices.Equal(md.Replaces, []string{"m1"}) {
+		if md := r.metadata(t, "demo"); md.Instance != "m2" || !slices.Equal(md.Extra, []string{"m1"}) {
 			t.Fatalf("record = %+v", md)
 		}
 		for _, c := range f.Commands() {
@@ -152,7 +152,7 @@ func TestRollbackCutOffIsFinishedByARerun(t *testing.T) {
 			if _, err := r.m.Rollback(ctx, "demo"); err != nil {
 				t.Fatal(err)
 			}
-			if md := r.metadata(t, "demo"); md.Instance != "m3" || len(md.Replaces) != 0 {
+			if md := r.metadata(t, "demo"); md.Instance != "m3" || len(md.Extra) != 0 {
 				t.Fatalf("record = %+v", md)
 			}
 		}
@@ -160,6 +160,27 @@ func TestRollbackCutOffIsFinishedByARerun(t *testing.T) {
 		index(t, cmds, "vx machine remove m1 --disks boot")
 		index(t, cmds, "vx machine remove m2 --disks boot")
 	}
+}
+
+// The cluster goes away before the old machine is seen off: that one stays the
+// env's, and the copy is recorded, so a destroy removes both.
+func TestRollbackCutOffBeforeTheSwap(t *testing.T) {
+	r, f := newRollbackRig(t, m1Running, func(f *runtest.Fake) {
+		f.Once(vx("machine remove m2"), runtest.Response{Code: 7})
+	})
+	if _, err := r.m.Rollback(ctx, "demo"); errs.KindOf(err) != errs.Failed {
+		t.Fatalf("err = %v", err)
+	}
+	if md := r.metadata(t, "demo"); md.Instance != "m1" || !slices.Equal(md.Extra, []string{"m2"}) {
+		t.Fatalf("record = %+v", md)
+	}
+	n := len(f.Commands())
+	if _, err := r.m.Destroy(ctx, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	cmds := f.Commands()[n:]
+	index(t, cmds, "vx machine remove m1 --disks boot")
+	index(t, cmds, "vx machine remove m2 --disks boot")
 }
 
 // Without a record of the new machine the old one stays the env's.
@@ -208,11 +229,12 @@ func TestDestroyNamesAnotherMachineOfTheEnv(t *testing.T) {
 		f.Once(vx("machine list --label"), runtest.Response{Stdout: `{"machines":[]}`})
 		f.On(vx("machine list --label"), runtest.Response{Stdout: `{"machines":[{"id":"m9"}]}`})
 	})
-	if _, err := r.m.Destroy(ctx, "demo"); err != nil {
+	res, err := r.m.Destroy(ctx, "demo")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(r.log.String(), "vx machine stop m9") {
-		t.Fatalf("log = %s", r.log)
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, "vx machine stop m9") }) {
+		t.Fatalf("warnings = %q", res.Warnings)
 	}
 }
 
