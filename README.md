@@ -41,7 +41,7 @@ province env rollback demo-2 --yes           # the same name and address, the ea
 | Later snapshot of a fork | 4 s | none over 0.5 s |
 | Roll that fork back | 17 s | none over 0.5 s |
 
-Around the first snapshot, the original did not answer over Tailscale for 50 s. The other envs kept running during the rollback, and each kept its own counter in memory.
+The original paused several times per step: 29 s in all around the first snapshot, and 10 s, 13 s and 3 s during the forks. Around the first snapshot it did not answer over Tailscale for 50 s. During the rollback the other envs kept running, though one did not answer over Tailscale for 3.5 s.
 
 **How to run it.** You need a virtax cluster, its `vx` command and a [reusable Tailscale auth key](#tailscale-setup). [virtax hosts](docs/virtax.md) has the setup and the limits: no Docker inside the env, no publishing, and a copy holds every secret that was in the original.
 
