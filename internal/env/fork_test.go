@@ -62,7 +62,7 @@ func TestForkOpensTheNetworkOnlyAfterTheReset(t *testing.T) {
 	}
 	cmds := f.Commands()
 	create := index(t, cmds, "vx machine create d2")
-	if want := "vx machine create d2 --point p1 --name copy --label province-env=copy --net eth0=n1 --egress eth0=none --json"; cmds[create] != want {
+	if want := "vx machine create d2 --point p1 --name copy --label province-env=copy --net eth0=n1 --known-as eth0=copy --egress eth0=none --json"; cmds[create] != want {
 		t.Fatalf("create = %s\nwant %s", cmds[create], want)
 	}
 	reset := index(t, cmds, "vx machine exec m2 --no-terminal --input")

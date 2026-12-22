@@ -56,7 +56,7 @@ func (m *Manager) Fork(ctx context.Context, from, name string) (*CreateResult, e
 	if v := host.AuthKeyVar(); m.Secrets.AuthKeyFor(v) == "" {
 		return nil, errs.Refusedf("%s is not set: env fork needs a Tailscale auth key for the copy (host %s's auth_key_env)", v, host.Name)
 	}
-	if _, err := m.runningGuest(ctx, src, "fork"); err != nil {
+	if _, err := m.runningGuest(ctx, src, "env fork"); err != nil {
 		return nil, err
 	}
 
@@ -136,7 +136,7 @@ func (b forkBackend) provision(ctx context.Context, md *Metadata, _ planned, _ s
 		}
 	}()
 	b.m.logf("starting the copy %s with its internet access blocked", md.Name)
-	if id, err = b.startCopy(ctx, c, point, md, nil); err != nil {
+	if id, err = b.startCopy(ctx, c, point, b.spec(md.Name), nil); err != nil {
 		return err
 	}
 	var out strings.Builder

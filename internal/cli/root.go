@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/signal"
@@ -47,6 +48,9 @@ func Run(ctx context.Context, d Deps, args []string, stdout, stderr io.Writer) i
 	err := root.ExecuteContext(ctx)
 	if err != nil && !a.started {
 		err = &errs.Error{Kind: errs.Refused, Err: err}
+	}
+	if g := (guestExit{}); errors.As(err, &g) {
+		return g.code
 	}
 	if err != nil {
 		a.writeError(err)
@@ -98,7 +102,7 @@ func (a *app) rootCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&a.configPath, "config", "", "site config file (default $PROVINCE_CONFIG, else $XDG_CONFIG_HOME/province/province.yaml or ~/.config/province/province.yaml if it exists)")
 	root.PersistentFlags().BoolVarP(&a.verbose, "verbose", "v", false, "stream the guests' output to stderr (default: step lines only)")
 
-	root.AddCommand(a.envCmd(), a.recipeCmd(), a.imageCmd(), a.initCmd())
+	root.AddCommand(a.envCmd(), a.groupCmd(), a.recipeCmd(), a.imageCmd(), a.initCmd())
 	return root
 }
 

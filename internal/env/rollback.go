@@ -41,7 +41,7 @@ func (m *Manager) virtaxEnv(name, verb string) (*Metadata, virtaxBackend, *virta
 		return fail(err)
 	}
 	if md.backend() != config.BackendVirtax {
-		return fail(errs.Refusedf("env %s is on %s (%s): env %s works only on virtax hosts", name, md.Host, md.backend(), verb))
+		return fail(errs.Refusedf("env %s is on %s (%s): %s works only on virtax hosts", name, md.Host, md.backend(), verb))
 	}
 	h, err := m.hostOf(md)
 	if err != nil {
@@ -72,11 +72,11 @@ func (m *Manager) TakeSnapshot(ctx context.Context, name string) (*SnapshotResul
 		return nil, err
 	}
 	defer unlock()
-	md, _, c, err := m.virtaxEnv(name, "snapshot")
+	md, _, c, err := m.virtaxEnv(name, "env snapshot")
 	if err != nil {
 		return nil, err
 	}
-	if _, err := m.runningGuest(ctx, md, "snapshot"); err != nil {
+	if _, err := m.runningGuest(ctx, md, "env snapshot"); err != nil {
 		return nil, err
 	}
 	taken := m.Now().UTC()
@@ -111,7 +111,7 @@ func (m *Manager) Rollback(ctx context.Context, name string) (*SnapshotResult, e
 		return nil, err
 	}
 	defer unlock()
-	md, b, c, err := m.virtaxEnv(name, "rollback")
+	md, b, c, err := m.virtaxEnv(name, "env rollback")
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +145,7 @@ func (m *Manager) Rollback(ctx context.Context, name string) (*SnapshotResult, e
 		md.Instance, md.Extra = instance, extra
 		return m.writeMetadata(m.dir(name), md)
 	}
-	id, err := b.startCopy(ctx, c, md.Snapshot.Point, md, func(id string) error {
+	id, err := b.startCopy(ctx, c, md.Snapshot.Point, b.spec(name), func(id string) error {
 		return record(old.Instance, append([]string{id}, old.Extra...)...)
 	})
 	if err != nil {
