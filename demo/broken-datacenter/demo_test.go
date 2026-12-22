@@ -281,3 +281,34 @@ func TestStockCountBeforeTheFirstOrder(t *testing.T) {
 		t.Errorf("got %+v", v)
 	}
 }
+
+func TestRestartingOnlyTheShopIsNotHealthy(t *testing.T) {
+	s := brokenSystem(t)
+	s.stopShop()
+	s.startShop(t)
+	v := s.grade(7 * time.Second)
+	if v.Checks[0].Pass || v.Checks[1].Pass || v.Checks[2].Pass {
+		t.Errorf("the database is still locked, got %+v", v)
+	}
+}
+
+func TestHealthIsCheckedWhenNoOrderIsAccepted(t *testing.T) {
+	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			http.Error(w, "no", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, health{Healthy: true})
+	}))
+	defer healthy.Close()
+	v := grader{shopURL: healthy.URL, dsn: "host=127.0.0.1 port=1", wait: time.Second}.grade(context.Background(), nil)
+	if !v.Checks[0].Pass || v.Checks[1].Pass {
+		t.Errorf("a healthy shop that refuses orders: got %+v", v)
+	}
+
+	healthy.Close()
+	v = grader{shopURL: healthy.URL, dsn: "host=127.0.0.1 port=1", wait: time.Second}.grade(context.Background(), nil)
+	if v.Checks[0].Pass || !strings.Contains(v.Checks[0].Detail, "refused") {
+		t.Errorf("a stopped shop: got %+v", v)
+	}
+}
