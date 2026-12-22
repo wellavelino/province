@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -43,7 +44,13 @@ func (g grader) grade(ctx context.Context, receipts []receipt) verdict {
 	defer cancel()
 	probe := order{ID: probePrefix + rand.Text(), Item: "probe", Qty: 1}
 
-	checks := []check{g.checkHealth(ctx), g.checkNewOrder(ctx, probe)}
+	// At the same time, so that a shop that never recovers uses up one wait, not
+	// the new order's as well.
+	checks := make([]check, 2)
+	var wg sync.WaitGroup
+	wg.Go(func() { checks[0] = g.checkHealth(ctx) })
+	wg.Go(func() { checks[1] = g.checkNewOrder(ctx, probe) })
+	wg.Wait()
 	// The wait above may have used up ctx; reading the database gets its own time.
 	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancelRead()
