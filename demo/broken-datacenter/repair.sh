@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Lets an AI agent repair one copy of the broken shop, then has the referee
-# judge the result. Exits as `shopdemo grade` does. Run one per copy, side by side.
+# Repairs one copy of the broken shop, with an AI agent (a brief, *.md) or with a
+# script (*.sh), then has the referee judge the result. Exits as `shopdemo grade` does. Run one per copy, side by side.
 set -euo pipefail
 
 die() {
@@ -9,20 +9,28 @@ die() {
 }
 
 if [ $# -ne 3 ]; then
-  echo "usage: BEFORE=<taken_at> $0 <copy> <brief> <port>   (uses <port> and the next one)" >&2
+  echo "usage: BEFORE=<taken_at> $0 <copy> <brief.md|script.sh> <port>   (uses <port> and the next one)" >&2
   exit 2
 fi
-copy=$1 brief=$2 port=$3
+copy=$1 repair=$2 port=$3
 : "${BEFORE:?set it to the taken_at that province group fork printed}"
 here=$(cd "$(dirname "$0")" && pwd)
+for tool in ss jq; do command -v "$tool" >/dev/null || die "$tool is not on PATH"; done
 province=$(command -v "${PROVINCE:-province}") || die "province is not on PATH"
 province=$(realpath "$province") # the agent's tool starts it from another directory
 receipts=${RECEIPTS:-receipts.jsonl}
 [ -s "$receipts" ] || die "no receipts in $receipts"
 out=${OUT:-results}/$copy
-prompt=$(cat "$here/briefs/system.md" "$brief") || die "can't read the brief"
+[ -r "$repair" ] || die "can't read $repair"
+case $repair in
+  *.md) prompt=$(cat "$here/briefs/system.md" "$repair") ;;
+  *.sh) prompt="" ;;
+  *) die "$repair is neither a brief (.md) nor a script (.sh)" ;;
+esac
+unset TS_AUTHKEY TS_API_KEY # no repair needs the tailnet keys
 
-listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+# Looks without connecting: a connection would go through to the machine.
+listening() { [ -n "$(ss -Hltn "sport = :$1")" ]; }
 ports_free() {
   local p
   for p in "$port" "$((port + 1))"; do
@@ -49,33 +57,47 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# No built-in tools, no settings or MCP servers of the user, an empty directory:
-# the agent has `shopdemo agent-tool` for this copy and nothing else. It doesn't
-# need the tailnet keys, so it doesn't get them.
-jq -n --arg cmd "$here/shopdemo" --arg province "$province" --arg copy "$copy" \
-  '{mcpServers: {copy: {command: $cmd, args: ["agent-tool", "--province", $province, "--copy", $copy]}}}' >"$work/mcp.json"
-mkdir "$work/empty"
-start=$SECONDS
-(
-  cd "$work/empty"
-  unset TS_AUTHKEY TS_API_KEY
-  exec timeout "${AGENT_TIMEOUT:-10m}" claude --print --restricted \
-    --tools "" --strict-mcp-config --mcp-config "$work/mcp.json" \
-    --allowedTools mcp__copy__run --permission-mode dontAsk \
-    --no-session-persistence --max-budget-usd "${MAX_USD:-2}" ${MODEL:+--model "$MODEL"} \
-    --verbose --output-format stream-json <<<"$prompt"
-) >"$out/agent.jsonl" 2>"$out/agent.err" &
-agent=$!
-pids+=("$agent")
-agent_status=0
+# An AI agent repairs the copy, as the brief asks.
+agent_repair() {
+  # No built-in tools, no settings or MCP servers of the user, an empty directory:
+  # the agent has `shopdemo agent-tool` for this copy and nothing else.
+  jq -n --arg cmd "$here/shopdemo" --arg province "$province" --arg copy "$copy" \
+    '{mcpServers: {copy: {command: $cmd, args: ["agent-tool", "--province", $province, "--copy", $copy]}}}' >"$work/mcp.json"
+  mkdir "$work/empty"
+  (
+    cd "$work/empty"
+    exec timeout "${AGENT_TIMEOUT:-10m}" claude --print --restricted \
+      --tools "" --strict-mcp-config --mcp-config "$work/mcp.json" \
+      --allowedTools mcp__copy__run --permission-mode dontAsk \
+      --no-session-persistence --max-budget-usd "${MAX_USD:-2}" ${MODEL:+--model "$MODEL"} \
+      --verbose --output-format stream-json <<<"$prompt"
+  ) >"$out/agent.jsonl" 2>"$out/agent.err" &
+  wait_for_repair $!
+  # A transcript cut off by the timeout can end in half a line.
+  jq -rR 'fromjson? | select(.type == "result") | .result // empty' "$out/agent.jsonl" >"$out/report.md"
+  sed "s/^/$copy: /" "$out/report.md"
+  grep -q '"type":"tool_use"' "$out/agent.jsonl" || die "the agent never used its tool, see $out"
+}
+
+# A script repairs the copy, always in the same way.
+script_repair() {
+  COPY=$copy PROVINCE=$province timeout "${AGENT_TIMEOUT:-10m}" bash "$repair" >"$out/report.md" 2>&1 &
+  wait_for_repair $!
+  sed "s/^/$copy: /" "$out/report.md"
+  [ "$repair_status" -eq 0 ] || die "the script failed, see $out"
+}
+
 # In the background, so that a signal ends the wait at once and cleanup runs.
-wait "$agent" || agent_status=$?
-pids=()
-echo "$copy: the agent stopped after $((SECONDS - start)) s (exit $agent_status)"
-# A transcript cut off by the timeout can end in half a line.
-jq -rR 'fromjson? | select(.type == "result") | .result // empty' "$out/agent.jsonl" >"$out/report.md"
-sed "s/^/$copy: /" "$out/report.md"
-grep -q '"type":"tool_use"' "$out/agent.jsonl" || die "the agent never used its tool, see $out"
+wait_for_repair() {
+  pids=("$1")
+  repair_status=0
+  wait "$1" || repair_status=$?
+  pids=()
+  echo "$copy: the repair took $((SECONDS - start)) s (exit $repair_status)"
+}
+
+start=$SECONDS
+if [ -n "$prompt" ]; then agent_repair; else script_repair; fi
 
 ports_free # again: another run may have taken them meanwhile
 "$province" group tunnel "$copy" app 8000 --listen "$port" 2>"$out/tunnel-app.err" &
