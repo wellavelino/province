@@ -31,8 +31,9 @@ EOF
 echo "== $db: Postgres"
 run "$db_id" <<'EOF'
 set -euo pipefail
+pkill -x shopdemo || true # a stock count of an earlier run
 export DEBIAN_FRONTEND=noninteractive
-{ apt-get update -q && apt-get install -y -q postgresql; } </dev/null >/tmp/setup.log 2>&1 || { tail -20 /tmp/setup.log >&2; exit 1; }
+{ apt-get update -q && apt-get install -y -q postgresql procps; } </dev/null >/tmp/setup.log 2>&1 || { tail -20 /tmp/setup.log >&2; exit 1; }
 read -r version cluster _ < <(pg_lsclusters -h)
 conf=/etc/postgresql/$version/$cluster
 cat > "$conf/conf.d/shop.conf" <<'CONF'
