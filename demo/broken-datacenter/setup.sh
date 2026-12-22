@@ -4,14 +4,15 @@
 #
 #   ./setup.sh [app-env] [db-env]        (default: app db)
 #
-# Needs province, vx and jq here, and ./shopdemo built for linux.
+# Needs province, vx and jq here, and ./shopdemo-machines, built for Linux as the
+# README says.
 # Run it again to repair a half-finished setup or to start over. It deletes the
 # stored orders, so stop `shopdemo load` first and delete its receipts.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 app=${1:-app} db=${2:-db}
-province=${PROVINCE:-province} shopdemo=${SHOPDEMO:-./shopdemo}
+province=${PROVINCE:-province} shopdemo=${SHOPDEMO:-./shopdemo-machines}
 
 app_id=$("$province" env show "$app" --json | jq -er .instance)
 db_id=$("$province" env show "$db" --json | jq -er .instance)
