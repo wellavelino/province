@@ -14,7 +14,7 @@ export LC_ALL=C.UTF-8 HOME=/root
 greet_peers() {
   local peer
   while read -r peer; do
-    tailscale ping -c 1 --timeout 5s "$peer" >/dev/null 2>&1 &
+    timeout 10 tailscale ping -c 1 --timeout 5s "$peer" </dev/null >/dev/null 2>&1 &
   done < <(tailscale status 2>/dev/null | awk -v self="$1" \
     '$1 ~ /^100\./ && $1 != self && !/ offline/ && n++ < 50 { print $1 }')
   wait

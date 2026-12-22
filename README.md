@@ -31,7 +31,7 @@ province env rollback demo-2 --yes           # the same name and address, the ea
 
 **What is new.** Made during the hackathon: the virtax backend (`internal/virtax`, `internal/env/virtax.go`), its setup without systemd (`internal/bootstrap/virtax.sh`), `env fork`, `env snapshot` and `env rollback`, and the hand-run test in `scripts/virtax-lab`. Province itself, with its Incus backend, recipes and Tailscale setup, is older.
 
-**What has been tested.** The copy and its new identity passed on virtax 0.1.16, run by hand with `scripts/virtax-lab` and a Headscale server in place of Tailscale. The `province` commands above ran on the same virtax, in a small test VM with real Tailscale.
+**What has been tested.** The copy and its new identity passed on virtax 0.1.16, run by hand with `scripts/virtax-lab` and a Headscale server in place of Tailscale. The `province` commands above ran on the same virtax, in a small test VM with real Tailscale. An SSH login over Tailscale was not part of that test.
 
 **How to run it.** You need a virtax cluster, its `vx` command and a [reusable Tailscale auth key](#tailscale-setup). [virtax hosts](docs/virtax.md) has the setup and the limits: no Docker inside the env, no publishing, and a copy holds every secret that was in the original.
 
