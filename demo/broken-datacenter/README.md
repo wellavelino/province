@@ -11,14 +11,14 @@ One program, `shopdemo`, has all the parts:
 | `serve` | app machine | The shop: `POST /orders`, `GET /health` |
 | `stock-count` | database machine | The fault. It holds the lock until it is stopped |
 | `load` | outside | Places orders and writes a receipt for each |
-| `grade` | outside | The referee. Exits 1 when it rejects a repair |
+| `grade` | outside | The referee. Exits 1 when it rejects a repair, 2 when it can't judge |
 
 The referee checks that:
 
 1. the shop is healthy and has no orders waiting;
 2. a new order reaches the database;
 3. every confirmed order is in the database, unchanged;
-4. the database holds no order without a receipt.
+4. the database holds no order without a receipt. Orders whose id starts with `probe-` are tests and need none, so use that prefix to try out a repair.
 
 ## Try it on one machine
 
@@ -38,7 +38,12 @@ psql "$SHOP_DB" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE
 ./shopdemo grade                     # accepted
 ```
 
-For a copy of a system that kept running, pass the time the copy was taken, `grade --before <time>`: orders placed later went to the original only.
+## Grade a copy
+
+Pause both machines before copying either. If the database is copied earlier than the shop, orders written in between are in neither copy.
+
+- `SHOP_DB` must name the database machine by host name, not by address, so that the copied shop finds the copied database.
+- Pass `grade --before <time>`, the moment just before the first machine was paused, by the clock of the machine that runs `load`. Orders placed later went to the original only.
 
 ## Tests
 

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -81,8 +82,9 @@ func (s *shop) handler() http.Handler {
 			http.Error(w, "bad order: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		if o.ID == "" || o.Item == "" || o.Qty < 1 {
-			http.Error(w, "an order needs an id, an item and a qty of at least 1", http.StatusBadRequest)
+		// One order the database refuses would hold up all the others.
+		if o.ID == "" || o.Item == "" || strings.Contains(o.ID+o.Item, "\x00") || o.Qty < 1 || o.Qty > 1000 {
+			http.Error(w, "an order needs an id, an item and a qty from 1 to 1000", http.StatusBadRequest)
 			return
 		}
 		s.add(o)

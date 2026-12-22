@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -42,6 +43,9 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "shopdemo:", err)
-		os.Exit(1)
+		if errors.Is(err, errRejected) {
+			os.Exit(1)
+		}
+		os.Exit(2)
 	}
 }
