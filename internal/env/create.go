@@ -653,10 +653,12 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 }
 
 // DefaultAgentTimeout is how long create waits, by default, for a new VM's
-// guest agent; agentPoll is the pause between tries.
+// guest agent; agentPoll is the pause between tries. Why the agent does not
+// answer is logged only after agentQuiet.
 const (
 	DefaultAgentTimeout = 2 * time.Minute
 	agentPoll           = 250 * time.Millisecond
+	agentQuiet          = 5 * time.Second
 )
 
 // waitAgent runs `true` in g until it succeeds: a VM's agent, which every
@@ -674,7 +676,8 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 	if p, ok := g.(agentPinger); ok {
 		probe = p.ping
 	}
-	deadline := m.Now().Add(timeout)
+	start := m.Now()
+	deadline := start.Add(timeout)
 	m.logf("waiting for the guest agent in %s (%s)", md.Name, md.guestRef(h))
 	// No exec starts at or after the deadline, and each one may run only
 	// for the time left, so the wait ends within timeout.
@@ -690,12 +693,13 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 			return ctx.Err()
 		}
 		// The probe is quiet, so say why once, and again when it changes
-		// (a VM that stopped, a certificate the remote refuses).
+		// (a VM that stopped, a certificate the remote refuses). In the first
+		// seconds a VM is just booting.
 		why := errs.GuestOutput(err)
 		if why == "" {
 			why = err.Error()
 		}
-		if why != last {
+		if why != last && m.Now().Sub(start) >= agentQuiet {
 			m.logf("the guest agent in %s does not answer yet: %s", md.Name, why)
 			last = why
 		}

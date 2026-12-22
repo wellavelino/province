@@ -359,8 +359,8 @@ func (g *seqPinger) ping(context.Context) error {
 	return err
 }
 
-// The quiet probe still says why the agent does not answer: once on the
-// first failure and again only when the reason changes.
+// The quiet probe still says why the agent does not answer: not while a VM is
+// just booting, then once, and again only when the reason changes.
 func TestWaitAgentLogsEachNewProbeError(t *testing.T) {
 	r := newRig(t)
 	withSleeps(t, r)
@@ -371,13 +371,20 @@ func TestWaitAgentLogsEachNewProbeError(t *testing.T) {
 		return fmt.Errorf("incus exec in api on remote box: %w", run.MarkGuest(&run.ExitError{Cmd: "incus exec", Code: 1, Stderr: stderr}))
 	}
 	booting := guestErr("Error: VM agent isn't currently running")
-	g := &seqPinger{errs: []error{booting, booting, booting, guestErr("Error: Instance is not running"), booting}}
+	boot := slices.Repeat([]error{booting}, int(agentQuiet/agentPoll))
+	if err := r.m.waitAgent(ctx, &seqPinger{errs: boot}, &Metadata{Name: "api"}, config.Host{Remote: "box"}); err != nil {
+		t.Fatal(err)
+	}
+	if log := r.log.String(); strings.Contains(log, "does not answer yet") {
+		t.Errorf("logged a normal boot:\n%s", log)
+	}
+	g := &seqPinger{errs: append(boot, booting, booting, guestErr("Error: Instance is not running"), booting)}
 	if err := r.m.waitAgent(ctx, g, &Metadata{Name: "api"}, config.Host{Remote: "box"}); err != nil {
 		t.Fatal(err)
 	}
 	log := r.log.String()
 	if n := strings.Count(log, "VM agent isn't currently running"); n != 2 {
-		t.Errorf("booting error logged %d times, want 2 (first try, and after the change):\n%s", n, log)
+		t.Errorf("booting error logged %d times, want 2 (after the boot, and after the change):\n%s", n, log)
 	}
 	if n := strings.Count(log, "Instance is not running"); n != 1 {
 		t.Errorf("new error logged %d times, want 1:\n%s", n, log)
