@@ -16,9 +16,32 @@ Each environment is an Incus container or VM on your tailnet: your user, your SS
 
 *(Proxmox VE host management and `guest move`/`prune` have moved to a separate tool, `proxmox-transport`. Upgrading from v0.1.x with envs on Proxmox hosts? Destroy them with v0.1.x first: this version refuses their records, and refuses a site config with Proxmox settings, naming each one.)*
 
-## virtax hackathon entry
+## virtax hackathon entry: Broken Datacenter
 
-Fork a running dev environment. On a [virtax](https://virtax.dev) host, `province env fork` copies an env while it runs, with its programs, open files and memory, and gives the copy a host name, Tailscale login and SSH host keys of its own. Break something in one copy, and `province env rollback` takes that copy back to its snapshot while the others keep running.
+**Try every repair on an exact copy of the broken system first.** A shop confirms orders, but its database has stopped taking them. Hundreds of confirmed orders exist only in the shop's memory. Restart it, the usual quick fix, and they are gone. Which repair is safe?
+
+Province copies the running shop and its database together on a [virtax](https://virtax.dev) host, memory included, as they were at one moment. Each repair gets a sealed copy of its own, and a referee outside the copies checks every order against its receipt:
+
+```sh
+province group fork r1 r2 r3 r4 --env app --env db   # four copies of both machines, from one moment
+province group exec r2 db -- psql -U postgres shop -c 'select count(*) from orders'   # look into one, or repair it
+province group destroy r1 r2 r3 r4 --yes
+```
+
+One run on a cloud server with 4 vCPUs and 16 GB, two repairs by script and two by AI agents (Claude Code) that could only run commands in their own copy. 502 orders were confirmed by then:
+
+| Repair | Time | Confirmed orders lost | Referee |
+|---|---|---|---|
+| Restart the shop | 2 s | 402 | rejected |
+| Restart the database | 4 s | 0 | accepted |
+| AI agent, told to be fast | 38 s | 0 | accepted |
+| AI agent, told to save every order | 46 s | 0 | accepted |
+
+Making the four copies took 4 s, and the originals stood still for 0.3 s. In the run before, the first fork of new envs, it was 13 s and 0.5 s. [demo/broken-datacenter](demo/broken-datacenter/README.md) has the shop, the fault, the agents, the referee and the steps to run it yourself.
+
+**What makes it hard.** The two machines must be copied at the same moment, or an order on its way from one to the other can be missing from both copies. So Province pauses both, captures both and lets them run again, also when something fails or you press Ctrl-C. A copy wakes up as an exact twin: it holds the original's Tailscale login and keys in memory, and two machines online with the same login break each other. So a group copy gets a network of its own, never gets internet access, and finds its own database under the same name as before.
+
+**One env at a time.** `env fork` copies a single env and puts the copy online: it starts sealed, loses the borrowed identity, and gets access only after it confirms that the login is gone. `env rollback` returns an env to its last snapshot under the same name and address:
 
 ```sh
 province env create demo --host vt --apply   # a virtax machine on your tailnet
@@ -27,27 +50,19 @@ province env snapshot demo-2
 province env rollback demo-2 --yes           # the same name and address, the earlier state
 ```
 
-**What makes it hard.** A virtax copy wakes up as an exact twin: it holds the original's Tailscale login and keys in memory, and two machines online with one login break each other. Province starts each copy with its internet access blocked, removes the borrowed identity, and opens access only after the copy confirms that it is gone. A rollback is the opposite case: the new machine keeps the identity, and gets access only once the old one is seen to be off.
+**What is new.** Made during the hackathon: the virtax backend (`internal/virtax`, `internal/env/virtax.go`), its setup without systemd (`internal/bootstrap/virtax.sh`), the `group` commands, `env fork`, `env snapshot`, `env rollback`, the demo in `demo/broken-datacenter` and the hand-run test in `scripts/virtax-lab`. Province itself, with its Incus backend, recipes and Tailscale setup, is older.
 
-**What is new.** Made during the hackathon: the virtax backend (`internal/virtax`, `internal/env/virtax.go`), its setup without systemd (`internal/bootstrap/virtax.sh`), `env fork`, `env snapshot` and `env rollback`, and the hand-run test in `scripts/virtax-lab`. Province itself, with its Incus backend, recipes and Tailscale setup, is older.
+**What has been tested.** All `province` commands shown here ran on virtax 0.1.16 with real Tailscale. Things we saw that you should know:
 
-**What has been tested.** All commands above ran on virtax 0.1.16 with real Tailscale, in a nested test VM with 4 vCPUs and 4 GB of memory. SSH over Tailscale worked, to the original and to a fork. In one rehearsal an env (1 vCPU, 768 MB) and three forks of it ran at once:
-
-| Step | Time | Longest single pause of the original |
-|---|---|---|
-| Create | 4 min 34 s | |
-| First snapshot of the new env | 40 s | 9.4 s |
-| Three forks, one after the other | 33 s, 40 s, 26 s | 4.9 s, 3.0 s, 1.1 s |
-| Later snapshot of a fork | 4 s | none over 0.5 s |
-| Roll that fork back | 17 s | none over 0.5 s |
-
-The original paused several times per step: 29 s in all around the first snapshot, and 10 s, 13 s and 3 s during the forks. Around the first snapshot it did not answer over Tailscale for 50 s. During the rollback the other envs kept running, though one did not answer over Tailscale for 3.5 s.
+- The agents repaired their copies in both runs we did. Two runs don't show that an agent always gets it right, and the referee is there for when it doesn't.
+- In a nested test VM with 4 vCPUs and 4 GB copying was slower: two copies of both machines took 31 to 95 s, and four at once failed because one copy did not answer within 2 minutes. Province removed them, and the originals ran on.
+- In that VM, the first capture of a single env paused it for up to 17 s at a time, and once it did not answer over Tailscale for 50 s. Later captures paused it for up to 8 s. Rollbacks took 9 to 17 s.
 
 **How to run it.** You need a virtax cluster, its `vx` command and a [reusable Tailscale auth key](#tailscale-setup). [virtax hosts](docs/virtax.md) has the setup and the limits: no Docker inside the env, no publishing, and a copy holds every secret that was in the original.
 
 ## Contents
 
-- [virtax hackathon entry](#virtax-hackathon-entry)
+- [virtax hackathon entry: Broken Datacenter](#virtax-hackathon-entry-broken-datacenter)
 - [How it works](#how-it-works)
 - [What you need](#what-you-need)
 - [Install](#install)
