@@ -1,6 +1,6 @@
 # virtax hosts
 
-Experimental. Province can create envs as machines on a [virtax](https://docs.virtax.dev) cluster instead of an Incus server. So far these commands have been tested only against a stand-in for `vx`, not on a real cluster.
+Experimental. Province can create envs as machines on a [virtax](https://docs.virtax.dev) cluster instead of an Incus server. So far these commands have run on one real cluster, a single server with virtax 0.1.16.
 
 ## Setup
 
@@ -21,7 +21,7 @@ Then use `env create`, `list`, `show`, `provision` and `destroy` as usual.
 
 `province env fork demo demo-2` copies `demo` while it runs, programs and memory included, to a new env `demo-2`. It needs `TS_AUTHKEY`, because the copy joins the tailnet as a machine of its own.
 
-The copy wakes up with `demo`'s Tailscale login. So province starts it with its internet access blocked, removes the login, the SSH host keys and the machine ID, and opens access only once the copy confirms they are gone. If any of that fails, province deletes the copy, or names what it could not delete. `demo` pauses for a moment while virtax captures it.
+The copy wakes up with `demo`'s Tailscale login. So province starts it with its internet access blocked, removes the login, the SSH host keys and the machine ID, and opens access only once the copy confirms they are gone. If any of that fails, province deletes the copy, or names what it could not delete. `demo` is paused while virtax writes its memory to disk: a few seconds as a rule, 17 s in our slowest run, on a small VM with slow storage. A capture soon after an earlier one is shorter, because virtax writes less.
 
 - Anything else in `demo`'s memory and disk is in the copy too, tokens and sessions included. Fork for yourself, not to hand an env to someone else.
 - The copy has a new address, so connections that were open in `demo` are dead in the copy.
