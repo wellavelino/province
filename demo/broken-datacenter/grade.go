@@ -54,12 +54,24 @@ func (g grader) grade(ctx context.Context, receipts []receipt) verdict {
 	defer cancel()
 	probe := order{ID: probePrefix + rand.Text(), Item: "probe", Qty: 1}
 
+	// The order goes in first: a shop that was just restarted has an empty queue
+	// and looks healthy until it has something to write. The shop may still be
+	// starting; a repeat of the same id is stored once.
+	placed := poll(ctx, func() error { return placeOrder(ctx, g.shopURL, probe) })
 	// At the same time, so that a shop that never recovers uses up one wait, not
 	// the new order's as well.
 	checks := make([]check, 2)
 	var wg sync.WaitGroup
-	wg.Go(func() { checks[0] = g.checkHealth(ctx) })
-	wg.Go(func() { checks[1] = g.checkNewOrder(ctx, probe) })
+	wg.Go(func() {
+		healthCtx := ctx
+		if placed != nil { // that used up ctx
+			var cancel context.CancelFunc
+			healthCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+		}
+		checks[0] = g.checkHealth(healthCtx)
+	})
+	wg.Go(func() { checks[1] = g.checkNewOrder(ctx, probe, placed) })
 	wg.Wait()
 	// The wait above may have used up ctx; reading the database gets its own time.
 	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -98,10 +110,9 @@ func (g grader) checkHealth(ctx context.Context) check {
 	return c
 }
 
-func (g grader) checkNewOrder(ctx context.Context, probe order) check {
+func (g grader) checkNewOrder(ctx context.Context, probe order, placed error) check {
 	c := check{Name: "a new order is stored"}
-	// The shop may still be starting. A repeat of the same id is stored once.
-	err := poll(ctx, func() error { return placeOrder(ctx, g.shopURL, probe) })
+	err := placed
 	if err == nil {
 		err = poll(ctx, func() error {
 			stored, err := g.storedOrders(ctx)
