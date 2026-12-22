@@ -18,7 +18,13 @@ Each environment is an Incus container or VM on your tailnet: your user, your SS
 
 ## virtax hackathon entry: Broken Datacenter
 
-**Try every repair on an exact copy of the broken system first.** A shop confirms orders, but its database has stopped taking them. Hundreds of confirmed orders exist only in the shop's memory. Restart it, the usual quick fix, and they are gone. Which repair is safe?
+**Give every AI agent its own copy of your whole running system.** App, database and memory, copied at one moment. The agents each try something in a sealed copy, a check outside the copies judges the results, and you apply the repair that passed. It suits:
+
+- **Several agents on one ticket**, each with a warm copy of the test system instead of a turn on shared staging.
+- **A stuck system**: try the repair on a copy before you touch the original.
+- **A bug that is gone after a restart**: copy the machines while it happens, and look into it more than once.
+
+The demo is the second one. A shop confirms orders, but its database has stopped taking them. Hundreds of confirmed orders exist only in the shop's memory. Restart it, the usual quick fix, and they are gone. Which repair is safe?
 
 Province copies the running shop and its database together on a [virtax](https://virtax.dev) host, memory included, as they were at one moment. Each repair gets a sealed copy of its own, and a referee outside the copies checks every order against its receipt:
 
@@ -28,16 +34,16 @@ province group exec r2 db -- psql -U postgres shop -c 'select count(*) from orde
 province group destroy r1 r2 r3 r4 --yes
 ```
 
-One run on a cloud server with 4 vCPUs and 16 GB, two repairs by script and two by AI agents (Claude Code) that could only run commands in their own copy. 502 orders were confirmed by then:
+One run on a cloud server with 4 vCPUs and 16 GB, two repairs by script and two by AI agents (Claude Code) that could only run commands in their own copy. 843 orders were confirmed by then. It is the run in the video:
 
 | Repair | Time | Confirmed orders lost | Referee |
 |---|---|---|---|
-| Restart the shop | 2 s | 402 | rejected |
+| Restart the shop | 2 s | 746 | rejected |
 | Restart the database | 4 s | 0 | accepted |
-| AI agent, told to be fast | 38 s | 0 | accepted |
-| AI agent, told to save every order | 46 s | 0 | accepted |
+| AI agent, told to be fast | 34 s | 0 | accepted |
+| AI agent, told to save every order | 54 s | 0 | accepted |
 
-Making the four copies took 4 s, and the originals stood still for 0.3 s. In the run before, the first fork of new envs, it was 13 s and 0.5 s. [demo/broken-datacenter](demo/broken-datacenter/README.md) has the shop, the fault, the agents, the referee and the steps to run it yourself.
+Making the four copies took about 3 s, and the originals stood still for 0.2 s. The first fork of new envs is slower: 13 s and 0.5 s in an earlier run. Two earlier runs with agents gave the same verdict on each repair they tried. [demo/broken-datacenter](demo/broken-datacenter/README.md) has the shop, the fault, the agents, the referee and the steps to run it yourself.
 
 **What makes it hard.** The two machines must be copied at the same moment, or an order on its way from one to the other can be missing from both copies. So Province pauses both, captures both and lets them run again, also when something fails or you press Ctrl-C. A copy wakes up as an exact twin: it holds the original's Tailscale login and keys in memory, and two machines online with the same login break each other. So a group copy gets a network of its own, never gets internet access, and finds its own database under the same name as before.
 
@@ -52,11 +58,13 @@ province env snapshot demo-2
 province env rollback demo-2 --yes           # the same name and address, the earlier state
 ```
 
+**What it is not.** The system must already run as Province envs, all on one virtax host. Province does not apply the winning repair to the original; you do. Copies hold the originals' data and passwords. And a check has to know what "right" means: the referee here is made for this shop.
+
 **What is new.** Made during the hackathon: the virtax backend (`internal/virtax`, `internal/env/virtax.go`), its setup without systemd (`internal/bootstrap/virtax.sh`), the `group` commands, `env fork`, `env snapshot`, `env rollback`, the demo in `demo/broken-datacenter` and the hand-run test in `scripts/virtax-lab`. Province itself, with its Incus backend, recipes and Tailscale setup, is older.
 
 **What has been tested.** All `province` commands shown here ran on virtax 0.1.16 with real Tailscale. Things we saw that you should know:
 
-- The agents repaired their copies in both runs we did. Two runs don't show that an agent always gets it right, and the referee is there for when it doesn't.
+- The agents repaired their copies in all three runs we did. Three runs don't show that an agent always gets it right, and the referee is there for when it doesn't.
 - In a nested test VM with 4 vCPUs and 4 GB copying was slower: two copies of both machines took 31 to 95 s, and four at once failed because one copy did not answer within 2 minutes. Province removed them, and the originals ran on.
 - In that VM, the first capture of a single env paused it for up to 17 s at a time, and once it did not answer over Tailscale for 50 s. Later captures paused it for up to 8 s. Rollbacks took 9 to 17 s.
 

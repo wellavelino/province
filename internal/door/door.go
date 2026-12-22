@@ -55,7 +55,7 @@ func Parse(arg string) (Service, error) {
 	if err == nil && !validHost(name) {
 		err = fmt.Errorf("%q is not a host name", name)
 	}
-	if err == nil && name == "localhost" {
+	if n := strings.TrimSuffix(name, "."); err == nil && (n == "localhost" || n == "ip6-localhost" || n == "ip6-loopback") {
 		err = errors.New("localhost is the copy itself")
 	}
 	host := name
@@ -222,6 +222,7 @@ func (d *Door) Run(ctx context.Context) error {
 		case err := <-ended:
 			return err
 		case <-time.After(closeTimeout):
+			d.Logf("warning: the machine did not end the session in %s: its /etc/hosts may still name the services", closeTimeout)
 			kill()
 			return <-ended
 		}
@@ -263,13 +264,17 @@ func (d *Door) Run(ctx context.Context) error {
 		wg.Go(func() { d.serve(serving, l, s, slots) })
 	}
 	stop()
+	closed := false
 	if err == nil {
 		gone := make(chan error, 1)
 		go func() { gone <- client.Wait() }()
 		select {
 		case <-ctx.Done():
 		case err = <-gone:
-			err = fmt.Errorf("the door closed: %w", err)
+			if errors.Is(err, io.EOF) {
+				err = nil // says nothing: serr does
+			}
+			closed = true
 		}
 	}
 	end()
@@ -279,6 +284,9 @@ func (d *Door) Run(ctx context.Context) error {
 	if ctx.Err() != nil {
 		d.Logf("closed")
 		return nil
+	}
+	if closed {
+		return fmt.Errorf("the door closed: %w", errors.Join(err, serr))
 	}
 	return errors.Join(err, serr)
 }
@@ -305,7 +313,7 @@ func (d *Door) serve(ctx context.Context, l net.Listener, s Service, slots chan 
 		case slots <- struct{}{}:
 			full = false
 		default:
-			in.Close()
+			wg.Go(func() { discard(in) })
 			if !full {
 				d.Logf("%s: refused, %d connections are open already", s, maxConns)
 			}
@@ -314,7 +322,7 @@ func (d *Door) serve(ctx context.Context, l net.Listener, s Service, slots chan 
 		}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			defer in.Close()
+			defer discard(in)
 			dctx, cancel := context.WithTimeout(ctx, dialTimeout)
 			out, err := dial(dctx, "tcp", s.Target)
 			cancel()
@@ -328,6 +336,13 @@ func (d *Door) serve(ctx context.Context, l net.Listener, s Service, slots chan 
 			d.Logf("%s: done, %d bytes sent, %d received", s, sent, got)
 		})
 	}
+}
+
+// discard closes c and drops what the machine still sends on it. A machine
+// that never confirms the close would otherwise leave up to 2 MB here.
+func discard(c net.Conn) {
+	c.Close()
+	_, _ = io.Copy(io.Discard, c)
 }
 
 // pipe copies both ways until both ends are done or ctx is.
