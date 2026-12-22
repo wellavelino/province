@@ -1,23 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Province">
   <title>Province</title>
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1b2847"/>
-      <stop offset="1" stop-color="#0b1220"/>
-    </linearGradient>
-    <linearGradient id="hill" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#6ee86a"/>
-      <stop offset="1" stop-color="#22b83a"/>
-    </linearGradient>
-    <clipPath id="tile"><rect width="512" height="512" rx="112"/></clipPath>
-  </defs>
+  <desc>Three copies of one province, the front one with the two eyes of an agent</desc>
+  <defs><clipPath id="tile"><rect width="512" height="512" rx="112"/></clipPath></defs>
   <g clip-path="url(#tile)">
-    <rect width="512" height="512" fill="url(#bg)"/>
-    <path d="M96 104 L140 136 L96 168" fill="none" stroke="#6ee86a" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
-    <rect x="160" y="156" width="52" height="16" rx="8" fill="#6ee86a"/>
-    <path d="M-20 430 L150 268 L212 324 L326 196 L540 430 Z" fill="#cbd5e1"/>
-    <path d="M326 196 L372 248 L350 242 L332 262 L314 244 L292 254 Z" fill="#ffffff"/>
-    <path d="M150 268 L174 290 L160 288 L150 298 L140 290 L130 286 Z" fill="#ffffff"/>
-    <path d="M-20 452 C120 330 340 312 540 436 L540 540 L-20 540 Z" fill="url(#hill)"/>
+    <rect width="512" height="512" fill="#12151c"/>
+    <g stroke-linejoin="round">
+      <polygon points="152,118 224,94 260,120 318,90 386,110 428,94 452,160 428,212 448,270 374,306 318,286 252,312 156,298 172,232 140,182" fill="#12151c" stroke="#12151c" stroke-width="56"/>
+      <polygon points="152,118 224,94 260,120 318,90 386,110 428,94 452,160 428,212 448,270 374,306 318,286 252,312 156,298 172,232 140,182" fill="#12a86b" stroke="#12a86b" stroke-width="24"/>
+      <polygon points="122,170 194,146 230,172 288,142 356,162 398,146 422,212 398,264 418,322 344,358 288,338 222,364 126,350 142,284 110,234" fill="#12151c" stroke="#12151c" stroke-width="56"/>
+      <polygon points="122,170 194,146 230,172 288,142 356,162 398,146 422,212 398,264 418,322 344,358 288,338 222,364 126,350 142,284 110,234" fill="#2f6bff" stroke="#2f6bff" stroke-width="24"/>
+      <polygon points="92,222 164,198 200,224 258,194 326,214 368,198 392,264 368,316 388,374 314,410 258,390 192,416 96,402 112,336 80,286" fill="#12151c" stroke="#12151c" stroke-width="56"/>
+      <polygon points="92,222 164,198 200,224 258,194 326,214 368,198 392,264 368,316 388,374 314,410 258,390 192,416 96,402 112,336 80,286" fill="#ffc23c" stroke="#ffc23c" stroke-width="24"/>
+    </g>
+    <g fill="#12151c"><rect x="178" y="262" width="34" height="76" rx="17"/><rect x="258" y="262" width="34" height="76" rx="17"/></g>
   </g>
 </svg>
