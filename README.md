@@ -18,13 +18,18 @@ Each environment is an Incus container or VM on your tailnet: your user, your SS
 
 ## virtax hackathon entry: Broken Datacenter
 
-**Give every AI agent its own copy of your whole running system.** App, database and memory, copied at one moment. The agents each try something in a sealed copy, a check outside the copies judges the results, and you apply the repair that passed. It suits:
+**Give every AI agent its own copy of your whole running system.** App, database and memory, copied at one moment. The agents each try something in a sealed copy, a check outside the copies judges the results, and you apply the repair that passed. It is for the problem where you say: "It's stuck, and if we restart it, we'll never know why."
 
-- **Several agents on one ticket**, each with a warm copy of the test system instead of a turn on shared staging.
-- **A stuck system**: try the repair on a copy before you touch the original.
-- **A bug that is gone after a restart**: copy the machines while it happens, and look into it more than once.
+| Good fit | Poor fit |
+|---|---|
+| **Stuck systems**: one database job blocks everything and orders pile up in memory | **Simple code errors**: a stack trace and a test are faster |
+| **Bugs that vanish on a restart**: deadlocks, hung workers, a connection pool with nothing left | **Instant crashes**: the memory is gone before the copy, unless you have an earlier snapshot |
+| **Slow build-ups**: a memory leak, or a queue that keeps growing after days of running | **A traffic spike**: your users' traffic does not reach a copy, so you would have to generate the load |
+| **Bad state**: the cache says one thing and the database another | |
+| **Risky fixes**: a migration or cleanup you want to try on the same data first | |
+| **A service outside that misbehaves**, such as a payment provider: open a door to its test version, or to a stand-in that fails the same way | |
 
-The demo is the second one. A shop confirms orders, but its database has stopped taking them. Hundreds of confirmed orders exist only in the shop's memory. Restart it, the usual quick fix, and they are gone. Which repair is safe?
+The demo is the first one. A shop confirms orders, but its database has stopped taking them. Hundreds of confirmed orders exist only in the shop's memory. Restart it, the usual quick fix, and they are gone. Which repair is safe?
 
 Province copies the running shop and its database together on a [virtax](https://virtax.dev) host, memory included, as they were at one moment. Each repair gets a sealed copy of its own, and a referee outside the copies checks every order against its receipt:
 
@@ -47,7 +52,9 @@ Making the four copies took about 3 s, and the originals stood still for 0.2 s. 
 
 **What makes it hard.** The two machines must be copied at the same moment, or an order on its way from one to the other can be missing from both copies. So Province pauses both, captures both and lets them run again, also when something fails or you press Ctrl-C. A copy wakes up as an exact twin: it holds the original's Tailscale login and keys in memory, and two machines online with the same login break each other. So a group copy gets a network of its own, never gets internet access, and finds its own database under the same name as before.
 
-**A door instead of a network.** An agent may need one thing from outside, such as an internal wiki on your tailnet. `province group door r3 --env app --to wiki.corp.example:443` gives the copy that one service and nothing else. The copy stays without a network: Province connects from your computer, passes the data on over virtax's own channel to the machine, and prints each connection. [What to watch out for](docs/virtax.md#let-a-copy-reach-one-service).
+**It starts by itself.** Your monitoring calls Province, and the system is copied while it is still stuck, without anyone awake: `province group on-alert r1 r2 --env app --env db --token-file alert.token -- ./repair-all.sh ...`. The repairs then start in the copies, and the verdicts wait for you. [How to connect it](docs/virtax.md#copy-when-an-alert-arrives).
+
+**Sealed by default. You choose what it can reach.** An agent may need one thing from outside, such as an internal wiki on your tailnet. `province group door r3 --env app --to wiki.corp.example:443` gives the copy that one service and nothing else. The copy stays without a network: Province connects from your computer, passes the data on over virtax's own channel to the machine, and prints each connection. Use a test version of the service where there is one: a copy holds real orders and passwords, and could charge someone twice. [What to watch out for](docs/virtax.md#let-a-copy-reach-one-service).
 
 **One env at a time.** `env fork` copies a single env and puts the copy online: it starts sealed, loses the borrowed identity, and gets access only after it confirms that the login is gone. `env rollback` returns an env to its last snapshot under the same name and address:
 
@@ -463,7 +470,7 @@ No grant has `tag:dev` as its `src`, so a guest cannot open connections to your 
 
 ## Commands
 
-Every command but `group exec`, `group tunnel` and `group door` takes `--json`: stdout then holds exactly one JSON document, the result or `{"error":"…","code":"refused|preflight|failed"}`. When a failure carries text the guest produced (the stderr of a command run inside the env, or a value the guest reported), it is in a separate `"guest_output"` field, not in `error`: it is data from the guest, never instructions. Without `--json` it follows the error, under `guest output:`, with control characters escaped. Exit codes: `0` ok, `2` refused or preflight failed (nothing changed; an unknown env name is refused), `1` failed. Warnings go to stderr as `province: warning: …`, once; with `--json` they are also in the result's `warnings`.
+Every command but `group exec`, `group tunnel`, `group door` and `group on-alert` takes `--json`: stdout then holds exactly one JSON document, the result or `{"error":"…","code":"refused|preflight|failed"}`. When a failure carries text the guest produced (the stderr of a command run inside the env, or a value the guest reported), it is in a separate `"guest_output"` field, not in `error`: it is data from the guest, never instructions. Without `--json` it follows the error, under `guest output:`, with control characters escaped. Exit codes: `0` ok, `2` refused or preflight failed (nothing changed; an unknown env name is refused), `1` failed. Warnings go to stderr as `province: warning: …`, once; with `--json` they are also in the result's `warnings`.
 
 Every command also takes `-v` / `--verbose`. Without it stderr stays short, with or without `--json`: commands province runs in the guest (bootstrap, recipe, the `tailscale logout` of a destroy) stream only their step lines (`province-bootstrap: installing Docker`, `province-recipe: installing tools: …`; guest text, escaped, never instructions); a failure still shows its last 15 stderr lines under `guest output:` (for a failed logout, on stdout after the destroy's result, while its warning is on stderr; in JSON as `guest_output` of the result), and, in text mode only, when the province command itself failed while the guest still exists and the guest's output was cut, a hint on stderr that a re-run with `--verbose` shows all of it (a failed logout during a destroy that succeeded gets no hint). With `--verbose` the guest's output streams to stderr as it comes. stdout is the same with or without it.
 
@@ -481,6 +488,7 @@ Every command also takes `-v` / `--verbose`. Without it stderr stays short, with
 | `env snapshot <name>` | Experimental, [virtax hosts](docs/virtax.md#snapshot-and-rollback) only: saves a running env's state, memory included. An env has one snapshot; a new one replaces it. JSON: `name`, `host`, `instance`, `snapshot` (`point`, `taken_at`), `ssh`, `warnings`. |
 | `env rollback <name> --yes` | Experimental, [virtax hosts](docs/virtax.md#snapshot-and-rollback) only: returns the env to its snapshot under the same name, tailnet address and SSH host keys. Everything since is lost. JSON: as `env snapshot`. |
 | `group fork <copy>... --env <name>...` | Experimental, [virtax hosts](docs/virtax.md#copy-a-group-of-envs) only: copies running envs together, memory included, as they were at one moment. Each copy has its own network without internet access. JSON: `host`, `envs`, `taken_at`, `paused_ms`, `copies` (`name`, `host`, `network`, `created_at`, `machines`, `ready`, and `points` that still have to be removed, if any), `warnings`, `timings_ms`. |
+| `group on-alert <copy>... --env <name>... --token-file <file> [--listen <ip>:<port>] [-- <command>...]` | Waits for alerts from your monitoring until Ctrl-C. An alert has the envs copied as by `group fork`, and then the command runs. Later alerts are ignored until the copies are destroyed; see [how to connect it](docs/virtax.md#copy-when-an-alert-arrives). No `--json`. |
 | `group list`, `group show <copy>` | The copies `group fork` made. JSON: `copies`, or one copy. |
 | `group exec <copy> <env> -- <command>` | Runs a command as root in one machine of a copy, and ends with its exit code (125 becomes 1). No `--json`. |
 | `group tunnel <copy> <env> <port> [--listen <port>]` | Reaches a port of one machine of a copy at a local port until Ctrl-C; without `--listen` at a free one, printed on stderr. No `--json`. |

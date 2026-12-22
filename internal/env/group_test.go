@@ -332,3 +332,28 @@ func TestGroupDoorRefusesAndFails(t *testing.T) {
 		t.Errorf("a machine without sshd: %v", err)
 	}
 }
+
+func TestGroupForkCheckAndHeld(t *testing.T) {
+	r, f := newGroupRig(t, nil)
+	n := len(verbs(f))
+	if err := r.m.GroupForkCheck(ctx, []string{"app", "db"}, []string{"c1", "c2"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.m.GroupForkCheck(ctx, []string{"app", "nope"}, []string{"c1"}); errs.KindOf(err) != errs.Refused {
+		t.Errorf("err = %v", err)
+	}
+	for _, c := range verbs(f)[n:] {
+		if strings.Contains(c, "pause") || strings.Contains(c, "create") || strings.Contains(c, "capture") {
+			t.Errorf("the check ran %s", c)
+		}
+	}
+	if held, err := r.m.GroupHeld([]string{"c1", "c2"}); err != nil || len(held) != 0 {
+		t.Errorf("held %v, %v", held, err)
+	}
+	if _, err := r.m.GroupFork(ctx, []string{"app", "db"}, []string{"c1"}); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := r.m.GroupHeld([]string{"c2", "c1"}); err != nil || !slices.Equal(held, []string{"c1"}) {
+		t.Errorf("held %v, %v", held, err)
+	}
+}

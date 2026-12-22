@@ -179,6 +179,81 @@ func repeated(names []string) string {
 	return ""
 }
 
+// checkGroupNames refuses names that group fork can't use.
+func checkGroupNames(envs, names []string) error {
+	switch {
+	case len(names) == 0:
+		return errs.Refusedf("group fork needs the name of at least one copy")
+	case len(envs) == 0:
+		return errs.Refusedf("group fork needs --env, once for each env to copy")
+	case repeated(names) != "":
+		return errs.Refusedf("copy %s is named twice", repeated(names))
+	case repeated(envs) != "":
+		return errs.Refusedf("--env %s is given twice", repeated(envs))
+	}
+	for _, name := range names {
+		if err := config.ValidName(name); err != nil {
+			return &errs.Error{Kind: errs.Refused, Err: err}
+		}
+		for _, env := range envs {
+			if err := config.ValidName((&GroupCopy{Name: name}).machineName(env)); err != nil {
+				return &errs.Error{Kind: errs.Refused, Err: err}
+			}
+		}
+	}
+	return nil
+}
+
+// groupSource loads env for a group fork and checks that it runs.
+func (m *Manager) groupSource(ctx context.Context, env string) (*Metadata, virtaxBackend, *virtax.Client, error) {
+	md, b, c, err := m.virtaxEnv(env, "group fork")
+	if err == nil {
+		_, err = m.runningGuest(ctx, md, "group fork")
+	}
+	return md, b, c, err
+}
+
+func sameHost(a, b *Metadata) error {
+	if a.Host != b.Host {
+		return errs.Refusedf("env %s is on %s and env %s on %s: a group must be on one host", a.Name, a.Host, b.Name, b.Host)
+	}
+	return nil
+}
+
+// GroupForkCheck finds out, without changing anything, whether GroupFork can
+// copy envs under names once the copies in GroupHeld are gone.
+func (m *Manager) GroupForkCheck(ctx context.Context, envs, names []string) error {
+	if err := checkGroupNames(envs, names); err != nil {
+		return err
+	}
+	var first *Metadata
+	for _, env := range envs {
+		md, _, _, err := m.groupSource(ctx, env)
+		if err != nil {
+			return err
+		}
+		if first == nil {
+			first = md
+		}
+		if err := sameHost(first, md); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// GroupHeld returns those of names that a copy has.
+func (m *Manager) GroupHeld(names []string) ([]string, error) {
+	copies, err := m.GroupList()
+	var held []string
+	for _, g := range copies {
+		if slices.Contains(names, g.Name) {
+			held = append(held, g.Name)
+		}
+	}
+	return held, err
+}
+
 // GroupFork copies running envs, memory included, as they all were at one
 // moment, once for each of names. Each copy has a network of its own, on which
 // its machines find each other by the envs' names. A copy keeps the envs'
@@ -186,15 +261,8 @@ func repeated(names []string) string {
 // copies are made, or none.
 func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (_ *GroupForkResult, err error) {
 	start := m.Now()
-	switch {
-	case len(names) == 0:
-		return nil, errs.Refusedf("group fork needs the name of at least one copy")
-	case len(envs) == 0:
-		return nil, errs.Refusedf("group fork needs --env, once for each env to copy")
-	case repeated(names) != "":
-		return nil, errs.Refusedf("copy %s is named twice", repeated(names))
-	case repeated(envs) != "":
-		return nil, errs.Refusedf("--env %s is given twice", repeated(envs))
+	if err := checkGroupNames(envs, names); err != nil {
+		return nil, err
 	}
 	copies := make([]*GroupCopy, len(names))
 	for i, name := range names {
@@ -205,9 +273,6 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (_ *Group
 		defer unlock()
 		copies[i] = &GroupCopy{Name: name, CreatedAt: start.UTC()}
 		for _, env := range envs {
-			if err := config.ValidName(copies[i].machineName(env)); err != nil {
-				return nil, &errs.Error{Kind: errs.Refused, Err: err}
-			}
 			copies[i].Machines = append(copies[i].Machines, GroupMachine{Env: env})
 		}
 		switch _, err := m.readGroup(name); {
@@ -227,13 +292,10 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (_ *Group
 			return nil, err
 		}
 		defer unlock()
-		if src[i], b, c, err = m.virtaxEnv(env, "group fork"); err != nil {
+		if src[i], b, c, err = m.groupSource(ctx, env); err != nil {
 			return nil, err
 		}
-		if src[i].Host != src[0].Host {
-			return nil, errs.Refusedf("env %s is on %s and env %s on %s: a group must be on one host", envs[0], src[0].Host, env, src[i].Host)
-		}
-		if _, err := m.runningGuest(ctx, src[i], "group fork"); err != nil {
+		if err := sameHost(src[0], src[i]); err != nil {
 			return nil, err
 		}
 	}

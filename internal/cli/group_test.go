@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wellavelino/province/internal/run/runtest"
 )
@@ -68,5 +70,72 @@ func TestGroupExecAndTunnel(t *testing.T) {
 	}
 	if o := w.run("--json", "group", "list"); o.code != 0 || !strings.Contains(o.stdout, `"copies"`) || !strings.Contains(o.stdout, `"instance": "m1"`) {
 		t.Errorf("list: %+v", o)
+	}
+}
+
+func TestGroupOnAlertRefusals(t *testing.T) {
+	w := newWorld(t)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("a-token-of-enough-length"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for args, want := range map[string]string{
+		"r1 --env app":                    "--token-file",
+		"r1 --env app --token-file /none": "/none",
+		"r1 --env app --token-file " + token + " --listen 0.0.0.0:9":   "private network",
+		"r1 --env app --token-file " + token + " -- no-such-command":   "no-such-command",
+		"r1 --env app --token-file " + token + " --":                   "no command after --",
+		"--env app --token-file " + token:                              "at least one copy",
+		"r1 --token-file " + token:                                     "--env",
+		"r1 --env nope --token-file " + token + " -- true with --json": "nope",
+	} {
+		if o := w.run(append([]string{"group", "on-alert"}, strings.Fields(args)...)...); o.code != 2 || !strings.Contains(o.stderr, want) {
+			t.Errorf("%s: %+v", args, o)
+		}
+	}
+	if o := w.run("--json", "group", "on-alert", "r1", "--env", "app"); o.code != 2 || !strings.Contains(o.stdout, "no --json") {
+		t.Errorf("--json: %+v", o)
+	}
+}
+
+func TestRunOnAlert(t *testing.T) {
+	var out strings.Builder
+	a := &app{stderr: &out}
+	at := time.Date(2026, 12, 23, 9, 0, 0, 5e6, time.UTC)
+	if err := a.runOnAlert(t.Context(), []string{"sh", "-c", `echo "$PROVINCE_COPIES at $PROVINCE_TAKEN_AT"`}, []string{"r1", "r2"}, at); err != nil {
+		t.Fatal(err)
+	}
+	if want := "r1 r2 at 2026-12-23T09:00:00.005Z\n"; out.String() != want {
+		t.Errorf("%q, want %q", out.String(), want)
+	}
+	if err := a.runOnAlert(t.Context(), []string{"false"}, nil, at); err == nil {
+		t.Error("a command that failed gave no error")
+	}
+
+	// What the command started ends with it, and gets the time to clean up.
+	pidFile, cleaned := filepath.Join(t.TempDir(), "pid"), filepath.Join(t.TempDir(), "cleaned")
+	child := "(trap 'sleep 0.3; echo >" + cleaned + "; exit' TERM; echo >" + pidFile + "; while :; do sleep 0.1; done) >/dev/null 2>&1 &"
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		for {
+			if b, _ := os.ReadFile(pidFile); strings.HasSuffix(string(b), "\n") {
+				cancel()
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	began := time.Now()
+	if err := a.runOnAlert(ctx, []string{"sh", "-c", child + " wait"}, nil, at); err == nil {
+		t.Error("a canceled command gave no error")
+	}
+	if d := time.Since(began); d > 5*time.Second {
+		t.Errorf("it took %s to end", d)
+	}
+	if _, err := os.Stat(cleaned); err != nil {
+		t.Errorf("the child was killed during its cleanup: %v", err)
+	}
+	if err := a.runOnAlert(ctx, []string{"true"}, nil, at); err == nil {
+		t.Error("a command started after the cancel")
 	}
 }
