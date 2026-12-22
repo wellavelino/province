@@ -218,7 +218,11 @@ func (s *Server) start(ctx context.Context) (ignored string, err error) {
 func (s *Server) handle(ctx context.Context, in *Incident) {
 	fork, err := s.Fork(ctx)
 	if err != nil {
-		s.Logf("copying the envs failed: %v", err)
+		if ctx.Err() != nil {
+			s.Logf("stopped while the envs were being copied: %v", err)
+		} else {
+			s.Logf("copying the envs failed: %v", err)
+		}
 		s.update(func() { in.State, in.Error, in.failedAt = Failed, err.Error(), s.Now() })
 		return
 	}
@@ -228,7 +232,11 @@ func (s *Server) handle(ctx context.Context, in *Incident) {
 	}
 	s.update(func() { in.State, in.Fork = Running, fork })
 	if err := s.Then(ctx, fork); err != nil {
-		s.Logf("the command failed: %v", err)
+		if ctx.Err() != nil {
+			s.Logf("stopped the command")
+		} else {
+			s.Logf("the command failed: %v", err)
+		}
 		s.update(func() { in.State, in.Error = Failed, err.Error() })
 		return
 	}
