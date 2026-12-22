@@ -15,7 +15,7 @@ import (
 const usage = `usage: shopdemo <command> [flags]
 
   serve        run the shop
-  stock-count  break the shop: a job that locks the orders table and never ends
+  stock-count  count the stock
   load         place orders and write a receipt for each
   grade        check a repaired shop against the receipts
   agent-tool   the one tool a repair agent gets (started by repair.sh)`
