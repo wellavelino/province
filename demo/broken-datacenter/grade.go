@@ -99,7 +99,11 @@ func (g grader) checkHealth(ctx context.Context) check {
 			return err
 		}
 		if !h.Healthy || h.Queued > 0 {
-			return fmt.Errorf("%d orders waiting, the oldest for %.0f s", h.Queued, h.OldestSeconds)
+			orders := "orders"
+			if h.Queued == 1 {
+				orders = "order"
+			}
+			return fmt.Errorf("%d %s waiting, the oldest for %.0f s", h.Queued, orders, h.OldestSeconds)
 		}
 		return nil
 	})
