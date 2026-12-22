@@ -118,8 +118,8 @@ func (s *system) grade(wait time.Duration) verdict {
 	return grader{shopURL: s.url, dsn: s.dsn, wait: wait}.grade(context.Background(), s.receipts)
 }
 
-// brokenSystem has stored some orders, then broke and confirmed some more.
-func brokenSystem(t *testing.T) *system {
+// newSystem is a shop that has taken no orders yet.
+func newSystem(t *testing.T) *system {
 	t.Helper()
 	admin := os.Getenv("SHOP_TEST_DB")
 	if admin == "" {
@@ -140,11 +140,11 @@ func brokenSystem(t *testing.T) *system {
 		t.Fatal("SHOP_TEST_DB must be in key=value form with a dbname")
 	}
 	s.startShop(t)
-	s.placeOrders(t, 500*time.Millisecond)
-	if v := s.grade(5 * time.Second); !v.Pass {
-		t.Fatalf("the healthy shop is rejected: %+v", v)
-	}
+	return s
+}
 
+func (s *system) startStockCount(t *testing.T) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	ready, failed := make(chan struct{}), make(chan error, 1)
@@ -154,6 +154,18 @@ func brokenSystem(t *testing.T) *system {
 	case err := <-failed:
 		t.Fatal("stock count: ", err)
 	}
+}
+
+// brokenSystem has stored some orders, then broke and confirmed some more.
+func brokenSystem(t *testing.T) *system {
+	t.Helper()
+	s := newSystem(t)
+	s.placeOrders(t, 500*time.Millisecond)
+	if v := s.grade(5 * time.Second); !v.Pass {
+		t.Fatalf("the healthy shop is rejected: %+v", v)
+	}
+
+	s.startStockCount(t)
 	s.placeOrders(t, 500*time.Millisecond)
 	return s
 }
@@ -252,5 +264,18 @@ func TestAgentToolCutsLongOutput(t *testing.T) {
 	}
 	if len(b.data) != maxOutput || !b.cut {
 		t.Errorf("kept %d bytes, cut %v", len(b.data), b.cut)
+	}
+}
+
+func TestStockCountBeforeTheFirstOrder(t *testing.T) {
+	s := newSystem(t)
+	s.startStockCount(t)
+	s.placeOrders(t, 300*time.Millisecond)
+	if v := s.grade(time.Second); v.Pass {
+		t.Fatalf("the shop isn't broken: %+v", v)
+	}
+	s.exec(t, endStockCount)
+	if v := s.grade(10 * time.Second); !v.Pass {
+		t.Errorf("got %+v", v)
 	}
 }
