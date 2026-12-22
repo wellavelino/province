@@ -36,7 +36,7 @@ func TestParse(t *testing.T) {
 		}
 	}
 	for _, arg := range []string{
-		"", "wiki", "wiki:", ":80", "wiki:0", "wiki:70000", "wiki:http", "10.0.0.1:80", "[::1]:80", "localhost:80", "controlplane.Tailscale.com:443", "tailscale.com.:443", "x:443=login.tailscale.com:443",
+		"", "wiki", "wiki:", ":80", "wiki:0", "wiki:70000", "wiki:http", "10.0.0.1:80", "[::1]:80", "localhost:80", "localhost.:80", "ip6-localhost:80", "controlplane.Tailscale.com:443", "tailscale.com.:443", "x:443=login.tailscale.com:443",
 		"a b:80", "a\nb:80", "*:80", "-x:80", "wiki:80=", "wiki:80=other", "wiki:80=:90", strings.Repeat("a", 254) + ":80",
 	} {
 		if got, err := Parse(arg); err == nil {
@@ -299,7 +299,7 @@ func TestDoorSessionDies(t *testing.T) {
 	go func() { done <- d.Run(context.Background()) }()
 	l.wait(t, "is open")
 	close(die)
-	if err := ends(t, done); !errors.Is(err, boom) {
+	if err := ends(t, done); !errors.Is(err, boom) || strings.Contains(err.Error(), "EOF") {
 		t.Fatalf("got %v", err)
 	}
 }
