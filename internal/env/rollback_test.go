@@ -64,7 +64,7 @@ func TestRollbackSwapsMachines(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 	cmds := f.Commands()
-	create := index(t, cmds, "vx machine create d2 --point p1 --name demo --label province-env=demo --net eth0=n1 --egress eth0=none")
+	create := index(t, cmds, "vx machine create d2 --point p1 --name demo --label province-env=demo --net eth0=n1 --known-as eth0=demo --egress eth0=none")
 	stop := index(t, cmds, "vx machine stop m1")
 	open := index(t, cmds, "vx machine egress m2 eth0 --all")
 	remove := index(t, cmds, "vx machine remove m1 --disks boot")

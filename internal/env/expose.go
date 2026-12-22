@@ -70,7 +70,7 @@ func (m *Manager) Expose(ctx context.Context, name string, port int) (*ExposeRes
 	if md.backend() == config.BackendVirtax {
 		return nil, errs.Refusedf("env %s is on a virtax host (%s), where publishing is not supported yet", name, md.Host)
 	}
-	g, err := m.runningGuest(ctx, md, "expose")
+	g, err := m.runningGuest(ctx, md, "env expose")
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +93,7 @@ func (m *Manager) Unexpose(ctx context.Context, name string) (*ExposeResult, err
 		return nil, err
 	}
 	defer unlock()
-	md, g, err := m.runningEnv(ctx, name, "unexpose")
+	md, g, err := m.runningEnv(ctx, name, "env unexpose")
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +126,7 @@ func (m *Manager) runningEnv(ctx context.Context, name, verb string) (*Metadata,
 func (m *Manager) runningGuest(ctx context.Context, md *Metadata, verb string) (guest, error) {
 	name := md.Name
 	if md.Status != StatusBootstrapped || !md.created() {
-		return nil, errs.Refusedf("env %s is %s, not bootstrapped: finish `province env create %s --apply` before env %s", name, md.Status, name, verb)
+		return nil, errs.Refusedf("env %s is %s, not bootstrapped: finish `province env create %s --apply` before %s", name, md.Status, name, verb)
 	}
 	h, err := m.hostOf(md)
 	if err != nil {
@@ -147,7 +147,7 @@ func (m *Manager) runningGuest(ctx context.Context, md *Metadata, verb string) (
 		return nil, err
 	}
 	if st != "running" {
-		return nil, errs.Refusedf("env %s (%s on %s) is %s; start it first (%s), then re-run env %s",
+		return nil, errs.Refusedf("env %s (%s on %s) is %s; start it first (%s), then re-run %s",
 			name, md.guestLabel(), md.Host, st, g.StartHint(), verb)
 	}
 	return g, nil

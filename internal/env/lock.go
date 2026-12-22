@@ -43,23 +43,29 @@ func (m *Manager) lock(name string, create bool) (unlock func(), err error) {
 			return nil, m.notFound(name)
 		}
 	}
+	return m.lockFile("env "+name, name+".lock")
+}
+
+// lockFile takes the lock file in locksDir that guards what, such as "env
+// api".
+func (m *Manager) lockFile(what, file string) (unlock func(), err error) {
 	dir := filepath.Join(m.Cfg.StateDir, locksDir)
 	if err := mkdirAll(dir); err != nil {
-		return nil, errs.Preflightf("lock env %s: %v", name, err)
+		return nil, errs.Preflightf("lock %s: %v", what, err)
 	}
-	path := filepath.Join(dir, name+".lock")
+	path := filepath.Join(dir, file)
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		return nil, errs.Preflightf("lock env %s: %v", name, err)
+		return nil, errs.Preflightf("lock %s: %v", what, err)
 	}
 	held, err := tryLock(f)
 	if err != nil {
 		f.Close()
-		return nil, errs.Preflightf("lock env %s: flock %s: %v", name, path, err)
+		return nil, errs.Preflightf("lock %s: flock %s: %v", what, path, err)
 	}
 	if !held {
 		f.Close()
-		return nil, errs.Refusedf("env %s is busy: another province command is changing it (it holds %s); wait for it to finish and retry: %w", name, path, errBusy)
+		return nil, errs.Refusedf("%s is busy: another province command is changing it (it holds %s); wait for it to finish and retry: %w", what, path, errBusy)
 	}
 	return func() { f.Close() }, nil
 }

@@ -40,6 +40,30 @@ A rollback starts a second machine from the snapshot. That machine holds the sam
 - Connections that were open are gone after a rollback, and so is anything outside the env that its programs relied on since the snapshot.
 - A fork does not get the original's snapshot.
 
+## Copy a group of envs
+
+`province group fork` copies several running envs together, such as an app and its database, so that you can break and repair the copy while the originals keep running:
+
+```sh
+province group fork w1 w2 --env app --env db      # two copies, both from the same moment
+province group exec w1 db -- psql -U postgres -c 'select 1'
+province group tunnel w1 app 8000 --listen 18000  # http://localhost:18000 until Ctrl-C
+province group destroy w1 w2 --yes
+```
+
+Province pauses all the envs, captures each, and lets them run again. So no copy can hold something in the database that its app had not sent yet. `taken_at` in the JSON is just before the first pause: whatever the envs had finished by then is in every copy. If a step fails, or you press Ctrl-C, province lets the envs run again and removes the copies it had begun. If province itself is killed or suspended (Ctrl-Z) during the pause, an env can stay paused: `vx machine resume` with its machine id lets it run on. A killed fork can also leave points named `province-group-<env>`, which hold the envs' memory: `vx point list` shows them, `vx point remove` removes them.
+
+Each copy has a virtax network of its own. Its machines find each other by the names of the envs, `app` and `db` here. The envs have those names on their own network too, if this version of province created them: use the names, not addresses, because every machine in a copy has a new address. A connection that was open between the machines is dead in the copy, and the programs must connect again.
+
+- A copy keeps the originals' identities: Tailscale login, SSH host keys and machine ID. That is safe only because it never gets internet access. Do not open it with `vx machine egress`: two machines online with one Tailscale login break each other.
+- Without internet access you cannot install anything in a copy, and it is not on your tailnet. Put the tools you need in the envs first, and use `group exec` and `group tunnel`.
+- A program that keeps its own cache of name lookups may go on using an old address in a copy.
+- `group exec` runs as root and ends with the command's exit code, except that 125 becomes 1. It passes stdin on, but gives no terminal; for a shell, use `vx machine exec` with a machine id from `group show`.
+- Copies hold everything that was in the envs' memory and disk, tokens included. `group destroy` removes them.
+- The envs must be on one host. Each copy takes as much CPU and memory as its originals.
+- `group list` and `group show` print what province recorded and do not ask the cluster.
+- If a fork is cut off, the copy is listed as not ready: run `group destroy` on it. It names any machine or disk that it does not know for certain to be its own.
+
 ## How it differs from Incus
 
 - Every env is a VM: `--kind lxc` is refused.
@@ -48,6 +72,6 @@ A rollback starts a second machine from the snapshot. That machine holds the sam
 - virtax starts the machine with its own init, not systemd. Province installs `/usr/local/sbin/province-init`, which starts sshd and tailscaled and restarts them if they stop. Their logs are `/var/log/ssh.log` and `/var/log/tailscaled.log`. `systemctl` does not work in the env, so a recipe cannot use it.
 - `--docker`, `--expose`, `env expose`, `image bake` and the `isolated` and `untrusted` host settings are not supported. An env can reach whatever its virtax network can reach.
 
-Province labels each machine and its boot disk `province-env=<name>`. It deletes a machine only if both the recorded id and that label match, and deletes only the boot disk with it. If a virtax release does not report labels in `vx machine list --json`, province refuses to destroy or re-run an env, and you remove its machine with `vx`. If a create is cut off, the next `env create` names the machine or disk left behind and stops.
+Province labels each machine and its boot disk `province-env=<name>`, or `province-env=<copy>.<env>` in a group copy, whose machines it deletes by the ids it recorded. It deletes an env's machine only if both the recorded id and that label match, and deletes only the boot disk with it. If a virtax release does not report labels in `vx machine list --json`, province refuses to destroy or re-run an env, and you remove its machine with `vx`. If a create is cut off, the next `env create` names the machine or disk left behind and stops.
 
 `vx` works on the cluster it is signed in to. Before it creates, lists or deletes envs, province checks that this cluster has the host's network, so an env never looks gone because `vx` is on another cluster.

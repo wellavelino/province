@@ -52,7 +52,9 @@ func (m Machine) Env() string { return m.Labels[EnvLabel] }
 
 // MachineSpec describes a machine to create.
 type MachineSpec struct {
-	Name    string // the env's name; virtax makes it the guest's host name
+	Name    string // virtax makes it the guest's host name
+	Env     string // the value of EnvLabel
+	KnownAs string // the name other machines on Network find it by
 	Disk    string // boot disk id
 	Network string // network id
 	CPU     int
@@ -218,10 +220,11 @@ func (c *Client) CreateMachine(ctx context.Context, s MachineSpec) (string, erro
 	args := []string{
 		"machine", "create", s.Disk,
 		"--name", s.Name,
-		"--label", EnvLabel + "=" + s.Name,
+		"--label", EnvLabel + "=" + s.Env,
 		"--cpus", strconv.Itoa(s.CPU),
 		"--memory", strconv.Itoa(s.RAM) + "M",
 		"--net", NetDevice + "=" + s.Network,
+		"--known-as", NetDevice + "=" + s.KnownAs,
 		"--",
 	}
 	return c.create(ctx, append(args, s.Command...)...)
@@ -231,16 +234,52 @@ func (c *Client) CreateMachine(ctx context.Context, s MachineSpec) (string, erro
 // instant, and waits until a machine can start from it. A point that fails on
 // the way is removed.
 func (c *Client) Capture(ctx context.Context, id, name string) (string, error) {
-	point, err := c.create(ctx, "machine", "capture", id, "--name", name)
+	point, err := c.StartCapture(ctx, id, name)
 	if err != nil {
-		return "", fmt.Errorf("%w (if `vx point list` shows a point %s, remove it: it holds the machine's memory)", err, name)
+		return "", err
 	}
-	if err := c.vx(ctx, io.Discard, "point", "wait", point); err != nil {
+	if err := c.WaitPoint(ctx, point); err != nil {
 		ctx, cancel := CleanupContext(ctx)
 		defer cancel()
 		return "", errors.Join(err, c.RemovePoint(ctx, point))
 	}
 	return point, nil
+}
+
+// StartCapture takes a point of running or paused machine id. The point can
+// be used after WaitPoint.
+func (c *Client) StartCapture(ctx context.Context, id, name string) (string, error) {
+	point, err := c.create(ctx, "machine", "capture", id, "--name", name)
+	if err != nil {
+		return "", fmt.Errorf("%w (if `vx point list` shows a point %s, remove it: it holds the machine's memory)", err, name)
+	}
+	return point, nil
+}
+
+// WaitPoint waits until a machine can start from point.
+func (c *Client) WaitPoint(ctx context.Context, point string) error {
+	return c.vx(ctx, io.Discard, "point", "wait", point)
+}
+
+// PauseMachine stops running machine id's processors, keeping its memory.
+func (c *Client) PauseMachine(ctx context.Context, id string) error {
+	return c.vx(ctx, io.Discard, "machine", "pause", id, "--wait")
+}
+
+// ResumeMachine lets a paused machine run on.
+func (c *Client) ResumeMachine(ctx context.Context, id string) error {
+	return c.vx(ctx, io.Discard, "machine", "resume", id, "--wait")
+}
+
+// CreateNetwork makes a network and returns its id.
+func (c *Client) CreateNetwork(ctx context.Context, name string) (string, error) {
+	return c.create(ctx, "network", "create", "--name", name)
+}
+
+// RemoveNetwork removes a network no machine is on. A network already gone is
+// fine.
+func (c *Client) RemoveNetwork(ctx context.Context, id string) error {
+	return ignoreNotFound(c.vx(ctx, io.Discard, "network", "remove", id))
 }
 
 // RemovePoint removes a point. Machines started from it keep running. A point
@@ -249,8 +288,8 @@ func (c *Client) RemovePoint(ctx context.Context, id string) error {
 	return ignoreNotFound(c.vx(ctx, io.Discard, "point", "remove", id))
 }
 
-// CopyBootDisk copies point's boot disk for env name.
-func (c *Client) CopyBootDisk(ctx context.Context, point, name string) (string, error) {
+// CopyBootDisk copies point's boot disk for machine name with env label env.
+func (c *Client) CopyBootDisk(ctx context.Context, point, name, env string) (string, error) {
 	var p struct {
 		Disks []struct {
 			Name string `json:"name"`
@@ -263,7 +302,7 @@ func (c *Client) CopyBootDisk(ctx context.Context, point, name string) (string, 
 	if len(p.Disks) != 1 || p.Disks[0].Name != "boot" || p.Disks[0].Disk == "" {
 		return "", fmt.Errorf("point %s has %d disks: only a machine with just its boot disk can be copied", point, len(p.Disks))
 	}
-	id, err := c.create(ctx, "disk", "copy", p.Disks[0].Disk, "--name", name+"-boot", "--label", EnvLabel+"="+name)
+	id, err := c.create(ctx, "disk", "copy", p.Disks[0].Disk, "--name", name+"-boot", "--label", EnvLabel+"="+env)
 	if err != nil {
 		return "", fmt.Errorf("%w (if `vx disk list --unused` shows a disk %s-boot, remove it: it holds a copy of the machine's data)", err, name)
 	}
@@ -283,8 +322,9 @@ func (c *Client) StartCopy(ctx context.Context, point string, s MachineSpec) (st
 	return c.create(ctx, "machine", "create", s.Disk, "--point", point,
 		"--name", s.Name,
 		// Without a label of its own the copy would keep the original's.
-		"--label", EnvLabel+"="+s.Name,
+		"--label", EnvLabel+"="+s.Env,
 		"--net", NetDevice+"="+s.Network,
+		"--known-as", NetDevice+"="+s.KnownAs,
 		"--egress", NetDevice+"=none")
 }
 
@@ -322,6 +362,12 @@ func ignoreNotFound(err error) error {
 		return nil
 	}
 	return err
+}
+
+// Tunnel reaches port of machine id at the local port listen, or at a free
+// one if that is 0, until ctx is canceled. vx prints the address to c.Log.
+func (c *Client) Tunnel(ctx context.Context, id string, port, listen int) error {
+	return c.vx(ctx, c.Log, "machine", "tunnel", id, strconv.Itoa(port), "--listen", strconv.Itoa(listen))
 }
 
 // Exec runs argv in machine id as root.
