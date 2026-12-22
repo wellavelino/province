@@ -31,7 +31,17 @@ province env rollback demo-2 --yes           # the same name and address, the ea
 
 **What is new.** Made during the hackathon: the virtax backend (`internal/virtax`, `internal/env/virtax.go`), its setup without systemd (`internal/bootstrap/virtax.sh`), `env fork`, `env snapshot` and `env rollback`, and the hand-run test in `scripts/virtax-lab`. Province itself, with its Incus backend, recipes and Tailscale setup, is older.
 
-**What has been tested.** The copy and its new identity passed on virtax 0.1.16, run by hand with `scripts/virtax-lab` and a Headscale server in place of Tailscale. The `province` commands above ran on the same virtax, in a small test VM with real Tailscale. An SSH login over Tailscale was not part of that test.
+**What has been tested.** All commands above ran on virtax 0.1.16 with real Tailscale, in a nested test VM with 4 vCPUs and 4 GB of memory. SSH over Tailscale worked, to the original and to a fork. In one rehearsal an env (1 vCPU, 768 MB) and three forks of it ran at once:
+
+| Step | Time | Longest single pause of the original |
+|---|---|---|
+| Create | 4 min 34 s | |
+| First snapshot of the new env | 40 s | 9.4 s |
+| Three forks, one after the other | 33 s, 40 s, 26 s | 4.9 s, 3.0 s, 1.1 s |
+| Later snapshot of a fork | 4 s | none over 0.5 s |
+| Roll that fork back | 17 s | none over 0.5 s |
+
+The original paused several times per step: 29 s in all around the first snapshot, and 10 s, 13 s and 3 s during the forks. Around the first snapshot it did not answer over Tailscale for 50 s. During the rollback the other envs kept running, though one did not answer over Tailscale for 3.5 s.
 
 **How to run it.** You need a virtax cluster, its `vx` command and a [reusable Tailscale auth key](#tailscale-setup). [virtax hosts](docs/virtax.md) has the setup and the limits: no Docker inside the env, no publishing, and a copy holds every secret that was in the original.
 
