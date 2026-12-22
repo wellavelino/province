@@ -6,6 +6,13 @@
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 umask 022 # else the service files may be writable by any user
 
+# A run that was cut off can leave dpkg half done, and apt then refuses to
+# work. apt looks for the same files. The script itself is on stdin.
+if compgen -G '/var/lib/dpkg/updates/[0-9]*' >/dev/null; then
+  echo "province-bootstrap: finishing an interrupted package installation" >&2
+  DEBIAN_FRONTEND=noninteractive dpkg --configure -a </dev/null >&2 || exit 1
+fi
+
 # A service runs once /etc/province/<name>.on exists.
 mkdir -p /etc/province /run/province || exit 1
 cat >/usr/local/sbin/province-init.new <<'INIT' || exit 1
