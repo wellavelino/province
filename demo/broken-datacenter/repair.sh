@@ -13,6 +13,8 @@ if [ $# -ne 3 ]; then
   exit 2
 fi
 copy=$1 repair=$2 port=$3
+out=${OUT:-results}/$copy
+rm -f "$out/summary.json" # of an earlier run
 : "${BEFORE:?set it to the taken_at that province group fork printed}"
 here=$(cd "$(dirname "$0")" && pwd)
 for tool in ss jq; do command -v "$tool" >/dev/null || die "$tool is not on PATH"; done
@@ -20,7 +22,6 @@ province=$(command -v "${PROVINCE:-province}") || die "province is not on PATH"
 province=$(realpath "$province") # the agent's tool starts it from another directory
 receipts=${RECEIPTS:-receipts.jsonl}
 [ -s "$receipts" ] || die "no receipts in $receipts"
-out=${OUT:-results}/$copy
 [ -r "$repair" ] || die "can't read $repair"
 case $repair in
   *.md) prompt=$(cat "$here/briefs/system.md" "$repair") ;;
@@ -93,7 +94,8 @@ wait_for_repair() {
   repair_status=0
   wait "$1" || repair_status=$?
   pids=()
-  echo "$copy: the repair took $((SECONDS - start)) s (exit $repair_status)"
+  repair_seconds=$((SECONDS - start))
+  echo "$copy: the repair took $repair_seconds s (exit $repair_status)"
 }
 
 start=$SECONDS
@@ -115,8 +117,17 @@ tunnels_alive
 
 grade_status=0
 "$here/shopdemo" grade --shop "http://127.0.0.1:$port" \
-  --db "${GRADE_DB:-user=postgres dbname=shop} host=127.0.0.1 port=$((port + 1))" \
+  --db "${GRADE_DB:-user=postgres dbname=shop sslmode=disable} host=127.0.0.1 port=$((port + 1))" \
   --receipts "$receipts" --before "$BEFORE" ${WAIT:+--wait "$WAIT"} >"$out/verdict.txt" 2>&1 || grade_status=$?
 tunnels_alive # else the referee may have seen another copy
 sed "s/^/$copy: /" "$out/verdict.txt"
+[ "$grade_status" -le 1 ] || exit "$grade_status" # no verdict
+case $repair in
+  *.md) label="AI agent, $(basename "$repair" .md)" ;;
+  *) label=$(basename "$repair" .sh) ;;
+esac
+jq -n --arg copy "$copy" --arg repair "$label" --argjson seconds "$repair_seconds" \
+  --argjson accepted "$([ "$grade_status" -eq 0 ] && echo true || echo false)" --rawfile text "$out/verdict.txt" \
+  '{copy: $copy, repair: $repair, seconds: $seconds, accepted: $accepted,
+    lost: ($text | capture("(?<n>[0-9]+) lost").n // null)}' >"$out/summary.json"
 exit "$grade_status"
