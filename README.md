@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/assets/icon.svg" alt="Province icon: a terminal prompt over a mountain and a green hill" width="128" height="128"></p>
+<p align="center"><img src="docs/assets/icon.svg" alt="Province icon: three stacked copies of a province, the front one with the two eyes of an AI agent" width="128" height="128"></p>
 
 <h1 align="center">Province</h1>
 
