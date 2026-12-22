@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/wellavelino/province/internal/config"
+	"github.com/wellavelino/province/internal/door"
 	"github.com/wellavelino/province/internal/errs"
+	"github.com/wellavelino/province/internal/run"
 	"github.com/wellavelino/province/internal/run/runtest"
 	"github.com/wellavelino/province/internal/virtax"
 )
@@ -301,5 +303,32 @@ func TestGroupRefusals(t *testing.T) {
 	}
 	if _, err := r.m.GroupDestroy(ctx, []string{"app"}); errs.KindOf(err) != errs.Refused {
 		t.Errorf("destroyed an env as a copy: %v", err)
+	}
+}
+
+// noSSHD fails sessions at once, without reading their input.
+type noSSHD struct{ run.Runner }
+
+func (r noSSHD) Run(ctx context.Context, c run.Cmd) error {
+	if c.OwnGroup {
+		return &run.ExitError{Cmd: c.String(), Code: 1, Stderr: "no sshd"}
+	}
+	return r.Runner.Run(ctx, c)
+}
+
+func TestGroupDoorRefusesAndFails(t *testing.T) {
+	r, f := newGroupRig(t, nil)
+	if _, err := r.m.GroupFork(ctx, []string{"app", "db"}, []string{"c1", "c2"}); err != nil {
+		t.Fatal(err)
+	}
+	r.m.Virtax = func(config.Host) *virtax.Client { return &virtax.Client{Runner: noSSHD{f}, Log: io.Discard} }
+	own := []door.Service{{Name: "db", Port: 5432, Target: "db:5432"}}
+	if err := r.m.GroupDoor(ctx, []string{"c1"}, "app", own); err == nil || !strings.Contains(err.Error(), "machine db of its own") {
+		t.Errorf("a door over the copy's own db: %v", err)
+	}
+	wiki := []door.Service{{Name: "wiki", Port: 80, Target: "wiki:80"}}
+	err := r.m.GroupDoor(ctx, []string{"c1", "c2"}, "app", wiki)
+	if err == nil || !strings.Contains(err.Error(), "copy c") || strings.Contains(err.Error(), "sshd -i") {
+		t.Errorf("a machine without sshd: %v", err)
 	}
 }

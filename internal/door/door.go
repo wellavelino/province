@@ -1,0 +1,371 @@
+// Package door lets a sealed machine reach named services, and nothing else.
+//
+// The machine needs no network for it. Province runs an sshd in the machine,
+// for one session only, over the machine's console channel. It asks that sshd
+// to listen on loopback addresses in the machine, and connects each connection
+// made there to the service itself, from outside. So the machine can name only
+// the services it was given, uses the network of whoever runs province to
+// reach them, and loses them when province ends.
+package door
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"io"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/wellavelino/province/internal/errs"
+)
+
+// Service is one service a machine may reach.
+type Service struct {
+	Name   string // the host name programs in the machine use
+	Port   int
+	Target string // host:port connected to, as seen from outside the machine
+}
+
+func (s Service) String() string {
+	addr := net.JoinHostPort(s.Name, strconv.Itoa(s.Port))
+	if s.Target != addr {
+		return addr + " (" + s.Target + ")"
+	}
+	return addr
+}
+
+// Parse reads <name>:<port> or <name>:<port>=<host>:<port>. The second form
+// sends what is meant for the name to another service, such as a stand-in.
+func Parse(arg string) (Service, error) {
+	addr, target, other := strings.Cut(arg, "=")
+	name, port, err := splitAddr(addr)
+	name = strings.ToLower(name)
+	if err == nil && net.ParseIP(name) != nil {
+		err = fmt.Errorf("%s is an address: programs in the copy need a name", name)
+	}
+	if err == nil && !validHost(name) {
+		err = fmt.Errorf("%q is not a host name", name)
+	}
+	if err == nil && name == "localhost" {
+		err = errors.New("localhost is the copy itself")
+	}
+	host := name
+	if !other {
+		target = addr
+	} else if err == nil {
+		host, _, err = splitAddr(target)
+	}
+	if err == nil && (tailscales(name) || tailscales(host)) {
+		err = errors.New("the copy holds the original's Tailscale login, and going online with it would break the original")
+	}
+	if err != nil {
+		return Service{}, errs.Refusedf("--to %s: %v (want <name>:<port>, or <name>:<port>=<host>:<port>)", arg, err)
+	}
+	return Service{Name: name, Port: port, Target: target}, nil
+}
+
+// tailscales tells whether host is one of Tailscale's own servers.
+func tailscales(host string) bool {
+	host = "." + strings.TrimSuffix(strings.ToLower(host), ".")
+	return strings.HasSuffix(host, ".tailscale.com")
+}
+
+func splitAddr(addr string) (string, int, error) {
+	host, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", 0, err
+	}
+	port, err := strconv.Atoi(p)
+	if err != nil || port < 1 || port > 65535 {
+		return "", 0, fmt.Errorf("%q is not a port", p)
+	}
+	if host == "" {
+		return "", 0, errors.New("no host")
+	}
+	return host, port, nil
+}
+
+// validHost keeps out what has a meaning in /etc/hosts or sshd's options.
+func validHost(name string) bool {
+	return len(name) <= 253 && !strings.HasPrefix(name, "-") && strings.Trim(strings.ToLower(name), "abcdefghijklmnopqrstuvwxyz0123456789-._") == "" &&
+		!strings.ContainsFunc(name, func(r rune) bool { return r <= ' ' || r > '~' || strings.ContainsRune(`"'\*?/,`, r) })
+}
+
+// loopbacks gives each name an address of its own in 127.77.0.0/16, so that
+// services with the same port don't clash.
+func loopbacks(services []Service) map[string]string {
+	ips, used := map[string]string{}, map[uint16]bool{}
+	for _, s := range services {
+		if ips[s.Name] != "" {
+			continue
+		}
+		h := fnv.New32a()
+		h.Write([]byte(s.Name))
+		n := uint16(h.Sum32())
+		for used[n] || n == 0 || n == 0xffff {
+			n++
+		}
+		used[n] = true
+		ips[s.Name] = fmt.Sprintf("127.77.%d.%d", n>>8, n&0xff)
+	}
+	return ips
+}
+
+// guest starts the session's sshd. It adds the names to /etc/hosts, in front
+// so that they win, and takes out exactly those lines at the end.
+//
+//	$1 public key, $2 lines for /etc/hosts, $3 PermitListen
+const guest = `set -eu
+dir=$(mktemp -d /run/province-door.XXXXXX)
+tag="# province door ${dir##*.}"
+cleanup() {
+  grep -vF "$tag" /etc/hosts >"$dir/hosts" || true
+  cat "$dir/hosts" >/etc/hosts
+  rm -rf "$dir"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+printf '%s\n' "$1" >"$dir/key"
+{ printf '%s\n' "$2" | sed "s/\$/ $tag/"; cat /etc/hosts; } >"$dir/hosts"
+cat "$dir/hosts" >/etc/hosts
+mkdir -p /run/sshd
+/usr/sbin/sshd -i -e -f /dev/null -o LogLevel=ERROR -o UsePAM=yes -o StrictModes=no \
+  -o HostKey=/etc/ssh/ssh_host_ed25519_key -o AuthorizedKeysFile="$dir/key" \
+  -o PermitRootLogin=prohibit-password -o AuthenticationMethods=publickey \
+  -o AllowTcpForwarding=remote -o GatewayPorts=clientspecified -o "PermitListen=$3" \
+  -o AllowStreamLocalForwarding=no -o AllowAgentForwarding=no -o X11Forwarding=no \
+  -o PermitTunnel=no -o PermitTTY=no -o ForceCommand=/bin/false`
+
+// Door is an open door of one machine.
+type Door struct {
+	Services []Service
+	// Exec runs argv as root in the machine.
+	Exec func(ctx context.Context, stdin io.Reader, stdout io.Writer, argv ...string) error
+	// Dial connects to a service; nil means the network of this computer.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	Logf func(format string, args ...any)
+}
+
+const (
+	openTimeout  = 30 * time.Second
+	dialTimeout  = 10 * time.Second
+	closeTimeout = 10 * time.Second
+	// maxConns bounds what a machine can cost this computer. Each connection
+	// holds up to 2 MB that its other end has not read.
+	maxConns = 64
+)
+
+// Run keeps the door open until ctx is done, which is not an error.
+func (d *Door) Run(ctx context.Context) error {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		return err
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		return err
+	}
+	ips := loopbacks(d.Services)
+	var hosts, listen []string
+	named := map[string]bool{}
+	for _, s := range d.Services {
+		if !named[s.Name] {
+			named[s.Name] = true
+			hosts = append(hosts, ips[s.Name]+" "+s.Name)
+		}
+		listen = append(listen, net.JoinHostPort(ips[s.Name], strconv.Itoa(s.Port)))
+	}
+
+	// The session outlives ctx a little, so that the guest can clean up.
+	execCtx, kill := context.WithCancel(context.WithoutCancel(ctx))
+	defer kill()
+	// Files, not io.Pipe: a command that dies would wait for its stdin to end.
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		inR.Close()
+		inW.Close()
+		return err
+	}
+	ended := make(chan error, 1)
+	go func() {
+		err := d.Exec(execCtx, inR, outW, "sh", "-c", guest, "province-door",
+			strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))), strings.Join(hosts, "\n"), strings.Join(listen, " "))
+		if err == nil {
+			err = errors.New("the session in the machine ended")
+		}
+		outW.Close()
+		inR.Close()
+		ended <- err
+	}()
+	conn := &stdio{outR, inW}
+	// finish ends the session and returns why it had ended before that, if so.
+	finish := func() error {
+		conn.Close()
+		select {
+		case err := <-ended:
+			return err
+		case <-time.After(closeTimeout):
+			kill()
+			return <-ended
+		}
+	}
+
+	opening, opened := context.WithTimeout(ctx, openTimeout)
+	defer opened()
+	stop := context.AfterFunc(opening, func() { conn.Close() })
+	c, chans, reqs, err := ssh.NewClientConn(conn, "machine", &ssh.ClientConfig{
+		User: "root",
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		// The session runs over the machine's own console channel, so there is
+		// nobody else it could be.
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec
+	})
+	if err != nil {
+		serr := finish()
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case opening.Err() != nil:
+			return fmt.Errorf("the machine did not open the door in %s: %w", openTimeout, serr)
+		}
+		return fmt.Errorf("open the door: %w", errors.Join(err, serr))
+	}
+	client := ssh.NewClient(c, chans, reqs)
+	serving, end := context.WithCancel(ctx)
+	defer end()
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, maxConns)
+	for i, s := range d.Services {
+		l, lerr := client.Listen("tcp", listen[i])
+		if lerr != nil {
+			err = fmt.Errorf("%s: the machine cannot listen on %s (is another door for it open?): %w", s, listen[i], lerr)
+			break
+		}
+		d.Logf("%s is open", s)
+		// At once: connections nobody accepts would block the next Listen.
+		wg.Go(func() { d.serve(serving, l, s, slots) })
+	}
+	stop()
+	if err == nil {
+		gone := make(chan error, 1)
+		go func() { gone <- client.Wait() }()
+		select {
+		case <-ctx.Done():
+		case err = <-gone:
+			err = fmt.Errorf("the door closed: %w", err)
+		}
+	}
+	end()
+	client.Close()
+	serr := finish()
+	wg.Wait()
+	if ctx.Err() != nil {
+		d.Logf("closed")
+		return nil
+	}
+	return errors.Join(err, serr)
+}
+
+// serve connects what the machine opens to s, until the session ends. slots
+// holds one entry per connection of the door.
+func (d *Door) serve(ctx context.Context, l net.Listener, s Service, slots chan struct{}) {
+	dial := d.Dial
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	full := false
+	for {
+		in, err := l.Accept()
+		if errors.Is(err, io.EOF) {
+			return
+		}
+		if err != nil {
+			continue // that connection failed; the session takes on more
+		}
+		select {
+		case slots <- struct{}{}:
+			full = false
+		default:
+			in.Close()
+			if !full {
+				d.Logf("%s: refused, %d connections are open already", s, maxConns)
+			}
+			full = true
+			continue
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			defer in.Close()
+			dctx, cancel := context.WithTimeout(ctx, dialTimeout)
+			out, err := dial(dctx, "tcp", s.Target)
+			cancel()
+			if err != nil {
+				d.Logf("%s: no connection: %v", s, err)
+				return
+			}
+			defer out.Close()
+			d.Logf("%s: connected", s)
+			sent, got := pipe(ctx, in, out)
+			d.Logf("%s: done, %d bytes sent, %d received", s, sent, got)
+		})
+	}
+}
+
+// pipe copies both ways until both ends are done or ctx is.
+func pipe(ctx context.Context, in, out net.Conn) (sent, got int64) {
+	stop := context.AfterFunc(ctx, func() { in.Close(); out.Close() })
+	defer stop()
+	var wg sync.WaitGroup
+	oneWay := func(dst, src net.Conn, n *int64) {
+		var err error
+		if *n, err = io.Copy(dst, src); err != nil {
+			in.Close()
+			out.Close()
+			return
+		}
+		if w, ok := dst.(interface{ CloseWrite() error }); ok {
+			_ = w.CloseWrite()
+		}
+	}
+	wg.Go(func() { oneWay(out, in, &sent) })
+	wg.Go(func() { oneWay(in, out, &got) })
+	wg.Wait()
+	return sent, got
+}
+
+// stdio is a command's stdin and stdout as a connection.
+type stdio struct {
+	*os.File // its stdout
+	w        *os.File
+}
+
+func (s *stdio) Write(p []byte) (int, error) { return s.w.Write(p) }
+
+func (s *stdio) Close() error { return errors.Join(s.w.Close(), s.File.Close()) }
+
+func (*stdio) LocalAddr() net.Addr  { return addr{} }
+func (*stdio) RemoteAddr() net.Addr { return addr{} }
+
+type addr struct{}
+
+func (addr) Network() string { return "exec" }
+func (addr) String() string  { return "machine" }

@@ -5,14 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/wellavelino/province/internal/door"
 	"github.com/wellavelino/province/internal/env"
 	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/run"
@@ -20,7 +23,7 @@ import (
 
 func (a *app) groupCmd() *cobra.Command {
 	c := &cobra.Command{Use: "group", Short: "Copy running environments together, each copy on a sealed network (virtax hosts)"}
-	c.AddCommand(a.groupForkCmd(), a.groupListCmd(), a.groupShowCmd(), a.groupExecCmd(), a.groupTunnelCmd(), a.groupDestroyCmd())
+	c.AddCommand(a.groupForkCmd(), a.groupListCmd(), a.groupShowCmd(), a.groupExecCmd(), a.groupTunnelCmd(), a.groupDoorCmd(), a.groupDestroyCmd())
 	return c
 }
 
@@ -241,5 +244,65 @@ func (a *app) groupTunnelCmd() *cobra.Command {
 		}),
 	}
 	cmd.Flags().IntVar(&listen, "listen", 0, "local port to listen on (default: a free one, printed on stderr)")
+	return cmd
+}
+
+func (a *app) groupDoorCmd() *cobra.Command {
+	var (
+		envName string
+		to      []string
+		lasts   time.Duration
+	)
+	cmd := &cobra.Command{
+		Use:   "door <copy>... --env <name> --to <service>:<port>",
+		Short: "Let one machine of a copy reach the services you name, such as one on your tailnet, until Ctrl-C",
+		Long: `Let one machine of a copy reach the services you name, until Ctrl-C.
+
+The copy stays sealed: province makes each connection itself, from this
+computer, so a service on your tailnet or intranet works if you can reach it
+here. Each connection is printed. To send a name to a stand-in instead, use
+--to payments.example.com:443=localhost:9000.`,
+		Args: atLeastArgs(1, "the name of at least one copy"),
+		RunE: a.action(func(cmd *cobra.Command, args []string) error {
+			if envName == "" || len(to) == 0 {
+				return errs.Refusedf("group door needs --env, the machine to open, and --to <service>:<port>")
+			}
+			if a.json {
+				return errs.Refusedf("group door has no --json: it runs until Ctrl-C")
+			}
+			if lasts < 0 {
+				return errs.Refusedf("--for %s is negative", lasts)
+			}
+			services := make([]door.Service, 0, len(to))
+			seen := map[string]bool{}
+			for _, arg := range to {
+				s, err := door.Parse(arg)
+				if err != nil {
+					return err
+				}
+				key := net.JoinHostPort(s.Name, strconv.Itoa(s.Port))
+				if seen[key] {
+					return errs.Refusedf("--to %s is given twice", key)
+				}
+				seen[key] = true
+				services = append(services, s)
+			}
+			m, err := a.manager()
+			if err != nil {
+				return err
+			}
+			ctx, stop := orHangup(cmd.Context())
+			defer stop()
+			if lasts > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, lasts)
+				defer cancel()
+			}
+			return m.GroupDoor(ctx, args, envName, services)
+		}),
+	}
+	cmd.Flags().StringVar(&envName, "env", "", "the env whose machine in the copy gets the door")
+	cmd.Flags().StringArrayVar(&to, "to", nil, "a service, <name>:<port> or <name>:<port>=<host>:<port>; repeat for more")
+	cmd.Flags().DurationVar(&lasts, "for", 0, "close by itself after this time, such as 10m")
 	return cmd
 }

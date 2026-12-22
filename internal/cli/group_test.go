@@ -49,6 +49,13 @@ func TestGroupExecAndTunnel(t *testing.T) {
 		{"tunnel c1 db 5432 --listen 15432", 0, "", ""},
 		{"tunnel c1 db 5432", 0, "", ""},
 		{"tunnel c1 db 99999", 2, "", "65535"},
+		{"door c1 --env db", 2, "", "--to"},
+		{"door c1 --to wiki:80", 2, "", "--env"},
+		{"door c1 --env db --to wiki", 2, "", "<name>:<port>"},
+		{"door c1 --env db --to wiki:80 --to WIKI:80=other:80", 2, "", "twice"},
+		{"door c1 --env web --to wiki:80", 2, "", "it has db"},
+		{"door c1 --env db --to db:5432", 2, "", "machine db of its own"},
+		{"door c1 c1 --env db --to wiki:80", 2, "", "twice"},
 		{"destroy c1", 2, "", "--yes"},
 	} {
 		o := w.run(append([]string{"group"}, strings.Fields(c.args)...)...)
