@@ -158,7 +158,7 @@ func brokenSystem(t *testing.T) *system {
 	return s
 }
 
-const endStockCount = `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'`
+const endStockCount = `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count' AND datname = current_database()`
 
 func TestUnrepairedIsRejected(t *testing.T) {
 	s := brokenSystem(t)
@@ -213,7 +213,7 @@ func TestShopStillStartingPasses(t *testing.T) {
 func TestShopRefusesOrdersTheDatabaseWould(t *testing.T) {
 	srv := httptest.NewServer((&shop{}).handler())
 	defer srv.Close()
-	for _, o := range []order{{"a\x00", "apple", 1}, {"a", "apple", 0}, {"a", "apple", 1 << 32}, {"", "apple", 1}} {
+	for _, o := range []order{{"a\x00", "apple", 1}, {"a", "apple", 0}, {"a", "apple", 1 << 32}, {"", "apple", 1}, {strings.Repeat("a", 101), "apple", 1}} {
 		if placeOrder(context.Background(), srv.URL, o) == nil {
 			t.Errorf("accepted %+v", o)
 		}

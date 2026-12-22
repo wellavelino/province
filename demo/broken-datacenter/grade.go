@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,7 +37,7 @@ type verdict struct {
 type grader struct {
 	shopURL string
 	dsn     string
-	// before is when the copy was taken. Later receipts belong to the original
+	// before is just before the first machine was paused for the copy. Later receipts belong to the original
 	// only, so the copy may lack them. Zero means every receipt counts.
 	before time.Time
 	wait   time.Duration
@@ -211,7 +212,7 @@ func gradeCmd(ctx context.Context, args []string) error {
 	shopURL := fs.String("shop", "http://localhost:8000", "the shop's address")
 	dsn := fs.String("db", os.Getenv("SHOP_DB"), "Postgres connection string (default $SHOP_DB)")
 	path := fs.String("receipts", "receipts.jsonl", "receipts written by load")
-	before := fs.String("before", "", "when the copy was taken (RFC 3339): later receipts need not be in it")
+	before := fs.String("before", "", "when the first machine was paused for the copy (RFC 3339): later receipts need not be in it")
 	wait := fs.Duration("wait", 20*time.Second, "how long the shop may take to recover")
 	asJSON := fs.Bool("json", false, "print the verdict as JSON")
 	_ = fs.Parse(args)
@@ -230,7 +231,16 @@ func gradeCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if _, err := pgx.ParseConfig(*dsn); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(receipts, func(r receipt) bool { return r.Confirmed }) {
+		return fmt.Errorf("%s has no confirmed order to check", *path)
+	}
 	v := g.grade(ctx, receipts)
+	if ctx.Err() != nil {
+		return errors.New("interrupted before the verdict")
+	}
 	if *asJSON {
 		if err := json.NewEncoder(os.Stdout).Encode(v); err != nil {
 			return err
