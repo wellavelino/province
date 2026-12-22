@@ -8,6 +8,18 @@ set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export LC_ALL=C.UTF-8 HOME=/root
 
+# greet_peers sends one ping to each machine that is online, 50 at most. On
+# Tailscale's own servers a rolled-back env stayed unreachable for minutes,
+# until it had sent something itself.
+greet_peers() {
+  local peer
+  while read -r peer; do
+    timeout 10 tailscale ping -c 1 --timeout 5s "$peer" </dev/null >/dev/null 2>&1 &
+  done < <(tailscale status 2>/dev/null | awk -v self="$1" \
+    '$1 ~ /^100\./ && $1 != self && !/ offline/ && n++ < 50 { print $1 }')
+  wait
+}
+
 main() {
   local pid status='' ip
   pid=$(cat /run/province/tailscaled.pid 2>/dev/null || true)
@@ -24,6 +36,7 @@ main() {
     status=$(tailscale status --json --peers=false 2>/dev/null || true)
     if grep -q '"BackendState": *"Running"' <<<"$status" && grep -q '"Online": *true' <<<"$status"; then
       ip=$(tailscale ip -4 | head -n 1)
+      greet_peers "$ip"
       printf 'PROVINCE_TS_IP=%s\n' "$ip"
       return 0
     fi
