@@ -219,3 +219,38 @@ func TestShopRefusesOrdersTheDatabaseWould(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentToolRunsOnlyInItsCopy(t *testing.T) {
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run","arguments":{"machine":"db","command":"echo hi; id"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run","arguments":{"machine":"--config=x","command":"id"}}}
+`)
+	var out bytes.Buffer
+	// echo stands in for province, so the answer shows the arguments it would get.
+	if err := serveTool(context.Background(), in, &out, provinceRunner("echo", "w1")); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("want 3 answers, got %q", lines)
+	}
+	if !strings.Contains(lines[1], "group exec w1 db -- sh -c echo hi; id") {
+		t.Errorf("got %s", lines[1])
+	}
+	if !strings.Contains(lines[2], `"error"`) {
+		t.Errorf("a machine that isn't app or db was accepted: %s", lines[2])
+	}
+}
+
+func TestAgentToolCutsLongOutput(t *testing.T) {
+	var b limitedBuffer
+	for range 3 {
+		if n, err := b.Write(make([]byte, maxOutput-1)); n != maxOutput-1 || err != nil {
+			t.Fatalf("Write: %d, %v", n, err)
+		}
+	}
+	if len(b.data) != maxOutput || !b.cut {
+		t.Errorf("kept %d bytes, cut %v", len(b.data), b.cut)
+	}
+}

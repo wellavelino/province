@@ -1,0 +1,1 @@
+Customers' orders aren't arriving in the database. Get the shop healthy again. Every order the shop has already confirmed to a customer must end up in the database, so find out where those orders are before you change anything.
