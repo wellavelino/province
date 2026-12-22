@@ -93,7 +93,7 @@ func (m *Manager) Provision(ctx context.Context, name, recipeFlag string) (*Prov
 		return nil, err
 	}
 	defer unlock()
-	md, g, err := m.runningEnv(ctx, name, "provision")
+	md, g, err := m.runningEnv(ctx, name, "env provision")
 	if err != nil {
 		return nil, err
 	}

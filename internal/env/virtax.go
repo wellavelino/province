@@ -123,7 +123,7 @@ func (b virtaxBackend) provision(ctx context.Context, md *Metadata, _ planned, l
 		return failed(err, b.checkLeftovers(ctx, c, md))
 	}
 	id, err := c.CreateMachine(ctx, virtax.MachineSpec{
-		Name: md.Name, Disk: disk, Network: b.h.Network, CPU: md.CPU, RAM: md.RAM,
+		Name: md.Name, Env: md.Name, KnownAs: md.Name, Disk: disk, Network: b.h.Network, CPU: md.CPU, RAM: md.RAM,
 		Command: bootstrap.VirtaxCommand(),
 	})
 	if err != nil {
@@ -166,16 +166,17 @@ func (b virtaxBackend) others(ctx context.Context, md *Metadata) ([]string, erro
 	return slices.DeleteFunc(ids, func(id string) bool { return slices.Contains(md.machines(), id) }), err
 }
 
-// startCopy starts a copy of the machine point was taken of, under env md's
-// name, with its internet access blocked, and waits until it runs commands.
+// startCopy starts a copy of the machine point was taken of, as s without its
+// disk, with its internet access blocked, and waits until it runs commands.
 // made, if not nil, is called with its id first, to record it. On failure it
 // removes what it made; the id is returned with the error if that failed too.
-func (b virtaxBackend) startCopy(ctx context.Context, c *virtax.Client, point string, md *Metadata, made func(id string) error) (id string, err error) {
-	disk, err := c.CopyBootDisk(ctx, point, md.Name)
+func (b virtaxBackend) startCopy(ctx context.Context, c *virtax.Client, point string, s virtax.MachineSpec, made func(id string) error) (id string, err error) {
+	disk, err := c.CopyBootDisk(ctx, point, s.Name, s.Env)
 	if err != nil {
 		return "", err
 	}
-	id, err = c.StartCopy(ctx, point, virtax.MachineSpec{Name: md.Name, Disk: disk, Network: b.h.Network})
+	s.Disk = disk
+	id, err = c.StartCopy(ctx, point, s)
 	if err != nil {
 		// The copy may have been made although its id was lost. Only it can
 		// use the disk.
@@ -184,19 +185,15 @@ func (b virtaxBackend) startCopy(ctx context.Context, c *virtax.Client, point st
 		ids, lerr := c.DiskMachines(ctx, disk)
 		all := []error{err, lerr}
 		for _, id := range ids {
-			if !slices.Contains(md.machines(), id) {
-				all = append(all, c.DeleteMachine(ctx, id))
-			}
+			all = append(all, c.DeleteMachine(ctx, id))
 		}
 		return "", errors.Join(append(all, c.RemoveDisk(ctx, disk))...)
 	}
-	copied := *md
-	copied.Instance = id
 	if made != nil {
 		err = made(id)
 	}
 	if err == nil {
-		err = b.prepare(ctx, &copied)
+		err = b.prepare(ctx, &Metadata{Name: s.Name, Kind: KindVM, Instance: id})
 	}
 	if err == nil {
 		return id, nil
@@ -205,6 +202,11 @@ func (b virtaxBackend) startCopy(ctx context.Context, c *virtax.Client, point st
 		return id, errors.Join(err, derr)
 	}
 	return "", err
+}
+
+// spec describes the machine of a copy that is env name.
+func (b virtaxBackend) spec(name string) virtax.MachineSpec {
+	return virtax.MachineSpec{Name: name, Env: name, KnownAs: name, Network: b.h.Network}
 }
 
 // deleteCopy deletes a copy that startCopy made, also after a cancel.
@@ -290,4 +292,6 @@ func (g virtaxGuest) Exec(ctx context.Context, stdin io.Reader, stdout io.Writer
 
 func (g virtaxGuest) ping(ctx context.Context) error { return g.c.Ping(ctx, g.id) }
 
-func (g virtaxGuest) StartHint() string { return fmt.Sprintf("`vx machine start %s`", g.id) }
+func (g virtaxGuest) StartHint() string {
+	return fmt.Sprintf("`vx machine start %s`, or `vx machine resume %s` if it is paused", g.id, g.id)
+}

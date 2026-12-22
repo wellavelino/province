@@ -128,11 +128,11 @@ func TestCreateDiskRemovesAFailedDisk(t *testing.T) {
 func TestCreateMachineKeepsTheCommandLast(t *testing.T) {
 	c, f, _ := newClient(t)
 	f.On([]string{"vx"}, runtest.Response{Stdout: `{"id":"m1"}`})
-	id, err := c.CreateMachine(ctx, MachineSpec{Name: "api", Disk: "d1", Network: "n1", CPU: 2, RAM: 2048, Command: []string{"/bin/x", "--json"}})
+	id, err := c.CreateMachine(ctx, MachineSpec{Name: "api", Env: "api", KnownAs: "api", Disk: "d1", Network: "n1", CPU: 2, RAM: 2048, Command: []string{"/bin/x", "--json"}})
 	if err != nil || id != "m1" {
 		t.Fatalf("machine = %q, %v", id, err)
 	}
-	wantCommands(t, f, "vx machine create d1 --name api --label province-env=api --cpus 2 --memory 2048M --net eth0=n1 --json -- /bin/x --json")
+	wantCommands(t, f, "vx machine create d1 --name api --label province-env=api --cpus 2 --memory 2048M --net eth0=n1 --known-as eth0=api --json -- /bin/x --json")
 }
 
 func TestCreateWithoutAnIDFails(t *testing.T) {

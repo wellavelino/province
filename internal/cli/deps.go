@@ -22,6 +22,7 @@ type Deps struct {
 	Getenv     func(string) string
 	Unsetenv   func(string) // removes a secret variable once read; may be nil
 	Now        func() time.Time
+	Stdin      io.Reader // for a command run in a copy; may be nil
 	Runner     run.Runner
 	NewIncus   func(h config.Host, log io.Writer) incus.Client
 	NewTailnet func(apiKey, tailnet string) env.Tailnet
@@ -65,6 +66,7 @@ func DefaultDeps() Deps {
 		Getenv:   getenv,
 		Unsetenv: unsetenv,
 		Now:      time.Now,
+		Stdin:    os.Stdin,
 		Runner:   local,
 		NewIncus: func(h config.Host, log io.Writer) incus.Client {
 			return incus.NewClient(h.Remote, h.Project, local, log)
