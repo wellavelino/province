@@ -17,7 +17,8 @@ const usage = `usage: shopdemo <command> [flags]
   serve        run the shop
   stock-count  break the shop: a job that locks the orders table and never ends
   load         place orders and write a receipt for each
-  grade        check a repaired shop against the receipts`
+  grade        check a repaired shop against the receipts
+  agent-tool   the one tool a repair agent gets (started by repair.sh)`
 
 func main() {
 	if len(os.Args) < 2 {
@@ -37,6 +38,8 @@ func main() {
 		err = loadCmd(ctx, args)
 	case "grade":
 		err = gradeCmd(ctx, args)
+	case "agent-tool":
+		err = agentToolCmd(ctx, args)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
