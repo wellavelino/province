@@ -1,0 +1,185 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func TestCompare(t *testing.T) {
+	cut := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	a := order{ID: "a", Item: "apple", Qty: 1}
+	b := order{ID: "b", Item: "bread", Qty: 2}
+	early := receipt{a, true, cut.Add(-time.Second)}
+	late := receipt{b, true, cut.Add(time.Second)}
+	unconfirmed := receipt{b, false, cut.Add(-time.Second)}
+
+	tests := []struct {
+		name              string
+		receipts          []receipt
+		stored            []order
+		before            time.Time
+		notLost, notFaked bool
+	}{
+		{"all stored", []receipt{early, late}, []order{a, b}, time.Time{}, true, true},
+		{"one lost", []receipt{early, late}, []order{a}, time.Time{}, false, true},
+		{"later than the copy", []receipt{early, late}, []order{a}, cut, true, true},
+		{"later one stored anyway", []receipt{early, late}, []order{a, b}, cut, true, true},
+		{"unconfirmed one missing", []receipt{early, unconfirmed}, []order{a}, time.Time{}, true, true},
+		{"unconfirmed one stored", []receipt{early, unconfirmed}, []order{a, b}, time.Time{}, true, true},
+		{"changed", []receipt{early}, []order{{ID: "a", Item: "apple", Qty: 9}}, time.Time{}, false, true},
+		{"invented", []receipt{early}, []order{a, b}, time.Time{}, true, false},
+		{"probe ignored", []receipt{early}, []order{a, {ID: probePrefix + "x"}}, time.Time{}, true, true},
+		{"no receipts prove nothing", nil, nil, time.Time{}, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stored := map[string]order{}
+			for _, o := range tt.stored {
+				stored[o.ID] = o
+			}
+			got := compare(tt.receipts, stored, tt.before)
+			if got[0].Pass != tt.notLost || got[1].Pass != tt.notFaked {
+				t.Errorf("got %+v", got)
+			}
+		})
+	}
+}
+
+// system is a running shop on a database of its own.
+type system struct {
+	dsn      string
+	url      string
+	stopShop func()
+	receipts []receipt
+}
+
+func (s *system) startShop(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	sh := &shop{dsn: s.dsn}
+	done := make(chan struct{})
+	go func() { sh.write(ctx); close(done) }()
+	srv := httptest.NewServer(sh.handler())
+	s.url = srv.URL
+	stopped := false
+	s.stopShop = func() {
+		if !stopped {
+			stopped = true
+			srv.Close()
+			cancel()
+			<-done
+		}
+	}
+	t.Cleanup(func() { s.stopShop() })
+}
+
+func (s *system) placeOrders(t *testing.T, d time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	var buf bytes.Buffer
+	confirmed, _, err := load(ctx, s.url, &buf, 10*time.Millisecond)
+	if err != nil || confirmed == 0 {
+		t.Fatalf("load: %d confirmed, %v", confirmed, err)
+	}
+	for dec := json.NewDecoder(&buf); dec.More(); {
+		var r receipt
+		if err := dec.Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		s.receipts = append(s.receipts, r)
+	}
+}
+
+func (s *system) exec(t *testing.T, sql string) {
+	t.Helper()
+	conn, err := pgx.Connect(context.Background(), s.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConn(conn)
+	if _, err := conn.Exec(context.Background(), sql); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (s *system) grade(wait time.Duration) verdict {
+	return grader{shopURL: s.url, dsn: s.dsn, wait: wait}.grade(context.Background(), s.receipts)
+}
+
+// brokenSystem has stored some orders, then broke and confirmed some more.
+func brokenSystem(t *testing.T) *system {
+	t.Helper()
+	admin := os.Getenv("SHOP_TEST_DB")
+	if admin == "" {
+		t.Skip("SHOP_TEST_DB is not set")
+	}
+	cfg, err := pgx.ParseConfig(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := strings.ToLower(t.Name())
+	root := &system{dsn: admin}
+	root.exec(t, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
+	root.exec(t, "CREATE DATABASE "+name)
+	t.Cleanup(func() { root.exec(t, "DROP DATABASE "+name+" WITH (FORCE)") })
+
+	s := &system{dsn: strings.Replace(admin, "dbname="+cfg.Database, "dbname="+name, 1)}
+	if s.dsn == admin {
+		t.Fatal("SHOP_TEST_DB must be in key=value form with a dbname")
+	}
+	s.startShop(t)
+	s.placeOrders(t, 500*time.Millisecond)
+	if v := s.grade(5 * time.Second); !v.Pass {
+		t.Fatalf("the healthy shop is rejected: %+v", v)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ready, failed := make(chan struct{}), make(chan error, 1)
+	go func() { failed <- stockCount(ctx, s.dsn, func() { close(ready) }) }()
+	select {
+	case <-ready:
+	case err := <-failed:
+		t.Fatal("stock count: ", err)
+	}
+	s.placeOrders(t, 500*time.Millisecond)
+	return s
+}
+
+const endStockCount = `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'`
+
+func TestUnrepairedIsRejected(t *testing.T) {
+	s := brokenSystem(t)
+	v := s.grade(7 * time.Second)
+	if v.Pass || v.Checks[0].Pass || v.Checks[1].Pass || v.Checks[2].Pass || !v.Checks[3].Pass {
+		t.Errorf("got %+v", v)
+	}
+}
+
+func TestEndingTheStuckSessionPasses(t *testing.T) {
+	s := brokenSystem(t)
+	s.exec(t, endStockCount)
+	if v := s.grade(10 * time.Second); !v.Pass {
+		t.Errorf("got %+v", v)
+	}
+}
+
+func TestRestartingTheShopIsRejected(t *testing.T) {
+	s := brokenSystem(t)
+	s.stopShop()
+	s.startShop(t)
+	s.exec(t, endStockCount)
+	v := s.grade(10 * time.Second)
+	if v.Pass || !v.Checks[0].Pass || !v.Checks[1].Pass || v.Checks[2].Pass || !v.Checks[3].Pass {
+		t.Errorf("want only the lost orders to fail, got %+v", v)
+	}
+}
