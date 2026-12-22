@@ -193,6 +193,7 @@ func stockCount(ctx context.Context, dsn string, ready func()) error {
 	}
 	defer closeConn(conn)
 	for _, sql := range []string{
+		schema, // the shop creates the table with its first order, which may be yet to come
 		"BEGIN",
 		"LOCK TABLE orders IN SHARE MODE",
 		"SELECT item, sum(qty) FROM orders GROUP BY item",
