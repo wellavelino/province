@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wellavelino/province/internal/config"
+	"github.com/wellavelino/province/internal/door"
 	"github.com/wellavelino/province/internal/errs"
 	"github.com/wellavelino/province/internal/virtax"
 )
@@ -520,4 +521,49 @@ func (m *Manager) GroupTunnel(ctx context.Context, name, env string, port, liste
 		return err
 	}
 	return (&virtax.Client{Runner: c.Runner, Log: log}).Tunnel(ctx, id, port, listen)
+}
+
+// GroupDoor lets env's machine in each copy of names reach services, and
+// nothing else outside its copy, until ctx is canceled. The machines stay
+// without network access: province itself connects to the services, from this
+// computer. If one machine's door fails, all close.
+func (m *Manager) GroupDoor(ctx context.Context, names []string, env string, services []door.Service) error {
+	if n := repeated(names); n != "" {
+		return errs.Refusedf("copy %s is named twice", n)
+	}
+	doors := make([]*door.Door, len(names))
+	for i, name := range names {
+		c, id, err := m.groupMachine(name, env)
+		if err != nil {
+			return err
+		}
+		g, err := m.GroupShow(name)
+		if err != nil {
+			return err
+		}
+		for _, s := range services {
+			// The copy would leave its own machine for another, maybe the original.
+			if slices.ContainsFunc(g.Machines, func(gm GroupMachine) bool { return gm.Env == strings.TrimSuffix(s.Name, ".") }) {
+				return errs.Refusedf("copy %s has a machine %s of its own, which a door would hide: choose another name", name, s.Name)
+			}
+		}
+		doors[i] = &door.Door{
+			Services: services,
+			Exec: func(ctx context.Context, stdin io.Reader, stdout io.Writer, argv ...string) error {
+				return (&virtax.Client{Runner: c.Runner}).Session(ctx, id, stdin, stdout, argv...)
+			},
+			Logf: func(format string, args ...any) {
+				m.logf("%s %s: %s", name, env, fmt.Sprintf(format, args...))
+			},
+		}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	return inParallel(len(doors), func(i int) error {
+		if err := doors[i].Run(ctx); err != nil {
+			cancel()
+			return fmt.Errorf("copy %s, env %s: %w", names[i], env, err)
+		}
+		return nil
+	})
 }

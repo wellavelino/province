@@ -372,21 +372,31 @@ func (c *Client) Tunnel(ctx context.Context, id string, port, listen int) error 
 
 // Exec runs argv in machine id as root.
 func (c *Client) Exec(ctx context.Context, id string, stdin io.Reader, stdout io.Writer, argv ...string) error {
-	return c.exec(ctx, c.Log, id, stdin, stdout, argv)
+	return c.exec(ctx, c.Log, id, stdin, stdout, argv, false)
+}
+
+// Session is Exec for a command that must outlive a Ctrl-C in the terminal, to
+// clean up: only ctx ends it early. Its error does not repeat argv.
+func (c *Client) Session(ctx context.Context, id string, stdin io.Reader, stdout io.Writer, argv ...string) error {
+	return c.exec(ctx, c.Log, id, stdin, stdout, argv, true)
 }
 
 // Ping runs true in machine id, quietly: its stderr goes only into the error.
 func (c *Client) Ping(ctx context.Context, id string) error {
-	return c.exec(ctx, nil, id, nil, nil, []string{"true"})
+	return c.exec(ctx, nil, id, nil, nil, []string{"true"}, false)
 }
 
-func (c *Client) exec(ctx context.Context, log io.Writer, id string, stdin io.Reader, stdout io.Writer, argv []string) error {
+func (c *Client) exec(ctx context.Context, log io.Writer, id string, stdin io.Reader, stdout io.Writer, argv []string, ownGroup bool) error {
 	args := []string{"machine", "exec", id, "--no-terminal"}
 	if stdin != nil {
 		args = append(args, "--input") // without it the command gets no stdin
 	}
 	args = append(append(args, "--"), argv...)
-	err := c.Runner.Run(ctx, run.Cmd{Name: "vx", Args: args, Stdin: stdin, Stdout: stdout, Stderr: log})
+	err := c.Runner.Run(ctx, run.Cmd{Name: "vx", Args: args, Stdin: stdin, Stdout: stdout, Stderr: log, OwnGroup: ownGroup})
+	var ee *run.ExitError
+	if ownGroup && errors.As(err, &ee) {
+		ee.Cmd = "session"
+	}
 	if err = run.MarkGuest(err); err != nil {
 		return fmt.Errorf("vx machine exec in %s: %w", id, err)
 	}

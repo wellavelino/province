@@ -56,13 +56,39 @@ Province pauses all the envs, captures each, and lets them run again. So no copy
 Each copy has a virtax network of its own. Its machines find each other by the names of the envs, `app` and `db` here. The envs have those names on their own network too, if this version of province created them: use the names, not addresses, because every machine in a copy has a new address. A connection that was open between the machines is dead in the copy, and the programs must connect again.
 
 - A copy keeps the originals' identities: Tailscale login, SSH host keys and machine ID. That is safe only because it never gets internet access. Do not open it with `vx machine egress`: two machines online with one Tailscale login break each other.
-- Without internet access you cannot install anything in a copy, and it is not on your tailnet. Put the tools you need in the envs first, and use `group exec` and `group tunnel`.
+- Without internet access you cannot install anything in a copy, and it is not on your tailnet. Put the tools you need in the envs first, use `group exec` and `group tunnel`, or open a [door](#let-a-copy-reach-one-service) to one service.
 - A program that keeps its own cache of name lookups may go on using an old address in a copy.
 - `group exec` runs as root and ends with the command's exit code, except that 125 becomes 1. It passes stdin on, but gives no terminal; for a shell, use `vx machine exec` with a machine id from `group show`.
 - Copies hold everything that was in the envs' memory and disk, tokens included. `group destroy` removes them.
 - The envs must be on one host. Each copy takes as much CPU and memory as its originals.
 - `group list` and `group show` print what province recorded and do not ask the cluster.
 - If a fork is cut off, the copy is listed as not ready: run `group destroy` on it. It names any machine or disk that it does not know for certain to be its own.
+
+### Let a copy reach one service
+
+Some repairs need something from outside: a package mirror, an internal wiki, a test API. `province group door` connects a machine of a copy to the services you name, and to no others, until Ctrl-C:
+
+```sh
+province group door w1 w2 --env app --to wiki.corp.example:443 --for 30m
+```
+
+The copy still has no network to the outside. Province makes each connection itself, from the computer you run it on, and passes the data on through virtax's channel to the machine. So a service on your tailnet or intranet works in the copy if it works on your computer, under the same name and with its normal TLS certificate, and the copy never joins that network. Province prints each connection with the bytes that went each way:
+
+```
+province: w1 app: wiki.corp.example:443: connected
+province: w1 app: wiki.corp.example:443: done, 2210 bytes sent, 18342 received
+```
+
+To give the copy a stand-in, name both: `--to payments.example.com:80=localhost:9000` sends what the app means for the payment service to a program on your computer. With TLS, the stand-in needs a certificate the app accepts.
+
+**Before you open a door**, remember that a copy is your system waking up in the middle of its work, with its real passwords. As soon as it can reach a service, it may send the emails, payments and jobs that were waiting, and each copy does it again.
+
+- Name only services that are safe to call twice. Use a stand-in or a read-only account for the rest: province sees connections, not what is in them, and does not limit what is sent.
+- A service that takes uploads is a way out for the copy's data.
+- Do not name a proxy, a VPN or an SSH server: through it, the copy can reach whatever that reaches.
+- Only TCP services are possible. Tailscale's own servers are refused, because the copy holds the original's login, and so are the names of the copy's own machines. A door carries at most 64 connections at once.
+- The door adds lines to the copy's `/etc/hosts` and removes them when it closes. If province is killed, they can stay, and those names then lead nowhere in that copy.
+- A program that has already looked up the name may need a restart to see the door.
 
 ## How it differs from Incus
 
