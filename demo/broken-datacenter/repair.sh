@@ -65,6 +65,7 @@ agent_repair() {
   jq -n --arg cmd "$here/shopdemo" --arg province "$province" --arg copy "$copy" \
     '{mcpServers: {copy: {command: $cmd, args: ["agent-tool", "--province", $province, "--copy", $copy]}}}' >"$work/mcp.json"
   mkdir "$work/empty"
+  : >"$out/agent.jsonl" # show_commands must not find an earlier run
   (
     cd "$work/empty"
     exec timeout "${AGENT_TIMEOUT:-10m}" claude --print --restricted \
@@ -73,11 +74,26 @@ agent_repair() {
       --no-session-persistence --max-budget-usd "${MAX_USD:-2}" ${MODEL:+--model "$MODEL"} \
       --verbose --output-format stream-json <<<"$prompt"
   ) >"$out/agent.jsonl" 2>"$out/agent.err" &
-  wait_for_repair $!
+  local agent=$!
+  show_commands "$agent" &
+  local watcher=$!
+  wait_for_repair "$agent" "$watcher"
   # A transcript cut off by the timeout can end in half a line.
   jq -rR 'fromjson? | select(.type == "result") | .result // empty' "$out/agent.jsonl" >"$out/report.md"
-  sed "s/^/$copy: /" "$out/report.md"
+  local summary
+  summary=$(grep -m 1 . "$out/report.md" || true)
+  [ ${#summary} -le 200 ] || summary="${summary:0:200}..."
+  echo "$copy: $summary"
+  echo "$copy: the full report is in $out/report.md"
   grep -q '"type":"tool_use"' "$out/agent.jsonl" || die "the agent never used its tool, see $out"
+}
+
+# Prints each command of the agent when it starts, until the agent ends.
+show_commands() {
+  tail -n +1 -f -s 0.2 --pid="$1" "$out/agent.jsonl" 2>/dev/null | jq --unbuffered -rR --arg copy "$copy" '
+    fromjson? | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use")
+    | "\(.input.machine)$ \(.input.command)" | gsub("\\s+"; " ")
+    | "\($copy): " + if length > 110 then .[:110] + "..." else . end'
 }
 
 # A script repairs the copy, always in the same way.
@@ -88,13 +104,15 @@ script_repair() {
   [ "$repair_status" -eq 0 ] || die "the script failed, see $out"
 }
 
-# In the background, so that a signal ends the wait at once and cleanup runs.
+# wait_for_repair <repair> [<watcher>]: the repair runs in the background, so that
+# a signal ends the wait at once and cleanup runs.
 wait_for_repair() {
-  pids=("$1")
+  pids=("$@")
   repair_status=0
   wait "$1" || repair_status=$?
-  pids=()
   repair_seconds=$((SECONDS - start))
+  [ $# -eq 1 ] || wait "$2" || true # it still prints the last commands
+  pids=()
   echo "$copy: the repair took $repair_seconds s (exit $repair_status)"
 }
 
@@ -115,6 +133,7 @@ for p in "$port" "$((port + 1))"; do
 done
 tunnels_alive
 
+echo "$copy: the referee checks the shop, for up to ${WAIT:-20s}"
 grade_status=0
 "$here/shopdemo" grade --shop "http://127.0.0.1:$port" \
   --db "${GRADE_DB:-user=postgres dbname=shop sslmode=disable} host=127.0.0.1 port=$((port + 1))" \

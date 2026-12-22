@@ -70,6 +70,7 @@ export SHOP_DB="host=$db user=postgres dbname=shop"
 setsid -f shopdemo serve >>/var/log/shop.log 2>&1 </dev/null
 SH
 chmod +x /usr/local/bin/start-shop
+: > /var/log/shop.log # starts of an earlier setup would look like crashes
 start-shop
 for _ in \$(seq 20); do curl -fsS localhost:8000/health && exit 0; sleep 1; done
 echo "the shop does not answer" >&2; tail /var/log/shop.log >&2; exit 1
