@@ -1,3 +1,5 @@
+//go:build !machines
+
 package main
 
 import (
@@ -21,7 +23,11 @@ import (
 // the shop. They need no receipt.
 const probePrefix = "probe-"
 
-var errRejected = errors.New("the repair is rejected")
+// rejected is a verdict, not a failure, so it has an exit code of its own.
+type rejected struct{}
+
+func (rejected) Error() string { return "the repair is rejected" }
+func (rejected) ExitCode() int { return 1 }
 
 type check struct {
 	Name   string `json:"name"`
@@ -255,7 +261,7 @@ func gradeCmd(ctx context.Context, args []string) error {
 		}
 	}
 	if !v.Pass {
-		return errRejected
+		return rejected{}
 	}
 	return nil
 }
