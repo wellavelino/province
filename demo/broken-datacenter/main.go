@@ -1,6 +1,9 @@
 // Command shopdemo is the broken system of the "Broken Datacenter" demo: a shop
-// and the job that breaks it, a load client that keeps receipts, and a referee that
-// compares those receipts with the database.
+// and the job that breaks it, a load client that keeps receipts, and a referee
+// that compares those receipts with the database.
+//
+// Built with the tag "machines" it has only what runs in the machines. A repair
+// agent can look at that program, and must not learn from it how it is judged.
 package main
 
 import (
@@ -12,43 +15,40 @@ import (
 	"syscall"
 )
 
-const usage = `usage: shopdemo <command> [flags]
+type command struct {
+	name, help string
+	run        func(ctx context.Context, args []string) error
+}
 
-  serve        run the shop
-  stock-count  count the stock
-  load         place orders and write a receipt for each
-  grade        check a repaired shop against the receipts
-  agent-tool   the one tool a repair agent gets (started by repair.sh)`
+var commands = []command{
+	{"serve", "run the shop", serveCmd},
+	{"stock-count", "count the stock", stockCountCmd},
+}
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, usage)
-		os.Exit(2)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var err error
-	switch args := os.Args[2:]; os.Args[1] {
-	case "serve":
-		err = serveCmd(ctx, args)
-	case "stock-count":
-		err = stockCountCmd(ctx, args)
-	case "load":
-		err = loadCmd(ctx, args)
-	case "grade":
-		err = gradeCmd(ctx, args)
-	case "agent-tool":
-		err = agentToolCmd(ctx, args)
-	default:
-		fmt.Fprintln(os.Stderr, usage)
-		os.Exit(2)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "shopdemo:", err)
-		if errors.Is(err, errRejected) {
-			os.Exit(1)
+	if len(os.Args) > 1 {
+		for _, c := range commands {
+			if c.name != os.Args[1] {
+				continue
+			}
+			err := c.run(ctx, os.Args[2:])
+			if err == nil {
+				return
+			}
+			fmt.Fprintln(os.Stderr, "shopdemo:", err)
+			var coded interface{ ExitCode() int }
+			if errors.As(err, &coded) {
+				os.Exit(coded.ExitCode())
+			}
+			os.Exit(2)
 		}
-		os.Exit(2)
 	}
+	fmt.Fprintln(os.Stderr, "usage: shopdemo <command> [flags]")
+	for _, c := range commands {
+		fmt.Fprintf(os.Stderr, "  %-12s %s\n", c.name, c.help)
+	}
+	os.Exit(2)
 }

@@ -45,6 +45,7 @@ You need a [virtax host](../../docs/virtax.md) with two running envs, `province 
 
 ```sh
 CGO_ENABLED=0 go build -o shopdemo .
+CGO_ENABLED=0 go build -tags machines -o shopdemo-machines .   # without the referee, so an agent can't read it
 ./setup.sh                           # installs the shop on app and Postgres on db
 
 APP=$(province env show app --json | jq -r .instance)
@@ -54,17 +55,18 @@ vx machine tunnel "$APP" 8000 --listen 127.0.0.1:18080 & tunnel=$!
 ./shopdemo load --shop http://127.0.0.1:18080 & load=$!
 sleep 5                              # some orders get stored
 
-# break it, wait until orders pile up, then copy both machines at one moment
+# break it and wait until orders pile up
 vx machine exec "$DB" --no-terminal -- sh -c 'SHOP_DB="host=/var/run/postgresql user=postgres dbname=shop" setsid -f shopdemo stock-count >/var/log/stock.log 2>&1 </dev/null'
 sleep 20
 vx machine exec "$DB" --no-terminal -- grep 'counting the stock' /var/log/stock.log   # the lock is held
-province group fork w1 w2 --env app --env db --json > fork.json
-export BEFORE=$(jq -r .taken_at fork.json)
 ```
 
-Now [let agents repair the copies](#let-an-agent-repair-a-copy), or do it yourself, the wrong way in `w1` and the right way in `w2`:
+Now [try several repairs at once](#try-several-repairs-at-once). Or copy both machines at one moment and do it yourself, the wrong way in `w1` and the right way in `w2`:
 
 ```sh
+province group fork w1 w2 --env app --env db --json > fork.json
+export BEFORE=$(jq -r .taken_at fork.json)
+
 province group exec w1 app -- sh -c 'pkill -x shopdemo; sleep 1; start-shop' </dev/null
 for copy in w1 w2; do
   province group exec $copy db -- psql -U postgres -d shop -Atc "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = 'stock-count'" </dev/null
@@ -81,11 +83,11 @@ for copy in w1 w2; do
 done                                 # w1 is rejected, w2 accepted
 ```
 
-To start over, stop the load and the tunnel, remove the copies, and run `setup.sh` again:
+To start over, stop the load and the tunnel and remove the copies. Then do all the steps from `setup.sh` on again:
 
 ```sh
 kill $load $tunnel
-province group destroy w1 w2 --yes
+province group destroy w1 w2 --yes            # and r1 r2 r3 r4, if you made them
 ```
 
 Without AI, this ran three times on a cloud server and once in a small VM (4 vCPUs, 4 GB). Each time `w1` was rejected and `w2` accepted:
@@ -102,17 +104,24 @@ Pause both machines before copying either. If the database is copied earlier tha
 - `SHOP_DB` must name the database machine by host name, not by address, so that the copied shop finds the copied database.
 - Pass `grade --before <time>`, the moment just before the first machine was paused, by the clock of the machine that runs `load`. Orders placed later went to the original only.
 
-## Let an agent repair a copy
+## Try several repairs at once
 
-`repair.sh` gives one copy to an AI agent ([Claude Code](https://code.claude.com), with your own login) and then runs the referee. Run one per copy, side by side, each with two free ports:
+`repair.sh` lets an AI agent ([Claude Code](https://code.claude.com), with your own login) or a script repair one copy, and then runs the referee. Fork one copy for each repair, from the same moment, and run them side by side, each with two free ports:
 
 ```sh
-./repair.sh w1 briefs/fast.md 18000 & fast=$!
-./repair.sh w2 briefs/careful.md 18010 & careful=$!
-wait $fast; wait $careful
+province group fork r1 r2 r3 r4 --env app --env db --json > fork.json
+export BEFORE=$(jq -r .taken_at fork.json)
+
+./repair.sh r1 repairs/restart-shop.sh 18000 & p1=$!
+./repair.sh r2 repairs/restart-database.sh 18010 & p2=$!
+./repair.sh r3 briefs/fast.md 18020 & p3=$!
+./repair.sh r4 briefs/careful.md 18030 & p4=$!
+for p in $p1 $p2 $p3 $p4; do wait $p; done
 ```
 
-The agent has one tool, which runs a command line in a machine of its own copy. It has no shell or file access on your machine. The two briefs differ on purpose: one asks for speed, the other says that confirmed orders must survive. Neither says what is broken. Each run's transcript, report and verdict are in `results/<copy>/`. A run stops after 10 minutes or $2 of model use (`AGENT_TIMEOUT`, `MAX_USD`). To stop the runs early, use `kill $fast $careful`: inside a script, Ctrl-C doesn't reach commands started with `&`. `MODEL` picks the model, `WAIT` sets how long the referee gives the shop, and `GRADE_DB` holds the database login (default `user=postgres dbname=shop`).
+The agent has one tool, which runs a command line in a machine of its own copy. It has no shell or file access on your machine. The two briefs differ on purpose: one asks for speed, the other says that confirmed orders must survive. Neither says what is broken. Each run's report and verdict, and an agent's transcript, are in `results/<copy>/`. A run stops after 10 minutes or $2 of model use (`AGENT_TIMEOUT`, `MAX_USD`). To stop the runs early, use `kill $p1 $p2 $p3 $p4`: inside a script, Ctrl-C doesn't reach commands started with `&`. The runner needs `jq` and `ss`. `MODEL` picks the model, `WAIT` sets how long the referee gives the shop, and `GRADE_DB` holds the database login (default `user=postgres dbname=shop`).
+
+In the only run with agents so far (22 December, claude-opus-5-5, the small VM), both ended the stuck session without restarting the shop and lost none of 564 confirmed orders. They took 42 and 36 seconds. The program in the machines still named the referee then, and one agent saw that. The scripted repairs haven't run on virtax in this form yet.
 
 ## Tests
 
