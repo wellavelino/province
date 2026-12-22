@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -181,5 +184,38 @@ func TestRestartingTheShopIsRejected(t *testing.T) {
 	v := s.grade(10 * time.Second)
 	if v.Pass || !v.Checks[0].Pass || !v.Checks[1].Pass || v.Checks[2].Pass || !v.Checks[3].Pass {
 		t.Errorf("want only the lost orders to fail, got %+v", v)
+	}
+}
+
+func TestShopStillStartingPasses(t *testing.T) {
+	s := brokenSystem(t)
+	s.exec(t, endStockCount)
+	if v := s.grade(10 * time.Second); !v.Pass {
+		t.Fatalf("got %+v", v)
+	}
+	target := s.url
+	started := time.Now().Add(time.Second)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if time.Now().Before(started) {
+			http.Error(w, "starting", http.StatusBadGateway)
+			return
+		}
+		u, _ := url.Parse(target)
+		httputil.NewSingleHostReverseProxy(u).ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	s.url = front.URL
+	if v := s.grade(10 * time.Second); !v.Pass {
+		t.Errorf("got %+v", v)
+	}
+}
+
+func TestShopRefusesOrdersTheDatabaseWould(t *testing.T) {
+	srv := httptest.NewServer((&shop{}).handler())
+	defer srv.Close()
+	for _, o := range []order{{"a\x00", "apple", 1}, {"a", "apple", 0}, {"a", "apple", 1 << 32}, {"", "apple", 1}} {
+		if placeOrder(context.Background(), srv.URL, o) == nil {
+			t.Errorf("accepted %+v", o)
+		}
 	}
 }

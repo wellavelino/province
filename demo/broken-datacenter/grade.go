@@ -16,8 +16,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// probePrefix marks the referee's own orders, so grading twice stays possible.
+// probePrefix marks test orders, the referee's own and those of whoever repairs
+// the shop. They need no receipt.
 const probePrefix = "probe-"
+
+var errRejected = errors.New("the repair is rejected")
 
 type check struct {
 	Name   string `json:"name"`
@@ -90,7 +93,8 @@ func (g grader) checkHealth(ctx context.Context) check {
 
 func (g grader) checkNewOrder(ctx context.Context, probe order) check {
 	c := check{Name: "a new order is stored"}
-	err := placeOrder(ctx, g.shopURL, probe)
+	// The shop may still be starting. A repeat of the same id is stored once.
+	err := poll(ctx, func() error { return placeOrder(ctx, g.shopURL, probe) })
 	if err == nil {
 		err = poll(ctx, func() error {
 			stored, err := g.storedOrders(ctx)
@@ -241,7 +245,7 @@ func gradeCmd(ctx context.Context, args []string) error {
 		}
 	}
 	if !v.Pass {
-		return errors.New("the repair is rejected")
+		return errRejected
 	}
 	return nil
 }
