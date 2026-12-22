@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -310,5 +311,49 @@ func TestHealthIsCheckedWhenNoOrderIsAccepted(t *testing.T) {
 	v = grader{shopURL: healthy.URL, dsn: "host=127.0.0.1 port=1", wait: time.Second}.grade(context.Background(), nil)
 	if v.Checks[0].Pass || !strings.Contains(v.Checks[0].Detail, "refused") {
 		t.Errorf("a stopped shop: got %+v", v)
+	}
+}
+
+func TestWatchSendsOneAlertPerChange(t *testing.T) {
+	var healthy, refuse atomic.Bool
+	healthy.Store(true)
+	refuse.Store(true)
+	shop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !healthy.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer shop.Close()
+	got := make(chan string, 100)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refuse.CompareAndSwap(true, false) { // the first one gets lost
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		var a alert
+		_ = json.NewDecoder(r.Body).Decode(&a)
+		got <- r.Header.Get("Authorization") + " " + a.Status
+	}))
+	defer receiver.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan struct{})
+	go func() {
+		watch(ctx, shop.URL, receiver.URL, "secret", time.Millisecond)
+		close(ended)
+	}()
+	time.Sleep(20 * time.Millisecond)
+	healthy.Store(false)
+	if a := <-got; a != "Bearer secret firing" {
+		t.Errorf("got %q", a)
+	}
+	time.Sleep(20 * time.Millisecond)
+	healthy.Store(true)
+	if a := <-got; a != "Bearer secret resolved" {
+		t.Errorf("got %q", a)
+	}
+	cancel()
+	<-ended
+	if len(got) != 0 {
+		t.Errorf("sent %d more", len(got))
 	}
 }

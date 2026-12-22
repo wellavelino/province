@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"os/exec"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/wellavelino/province/internal/alert"
 	"github.com/wellavelino/province/internal/door"
 	"github.com/wellavelino/province/internal/env"
 	"github.com/wellavelino/province/internal/errs"
@@ -23,7 +26,7 @@ import (
 
 func (a *app) groupCmd() *cobra.Command {
 	c := &cobra.Command{Use: "group", Short: "Copy running environments together, each copy on a sealed network (virtax hosts)"}
-	c.AddCommand(a.groupForkCmd(), a.groupListCmd(), a.groupShowCmd(), a.groupExecCmd(), a.groupTunnelCmd(), a.groupDoorCmd(), a.groupDestroyCmd())
+	c.AddCommand(a.groupForkCmd(), a.groupOnAlertCmd(), a.groupListCmd(), a.groupShowCmd(), a.groupExecCmd(), a.groupTunnelCmd(), a.groupDoorCmd(), a.groupDestroyCmd())
 	return c
 }
 
@@ -54,15 +57,7 @@ func (a *app) groupForkCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.emit(res, func(w io.Writer) {
-				fmt.Fprintf(w, "Copied %s on %s as of %s\n", strings.Join(res.Envs, ", "), res.Host, res.TakenAt.Format("2006-01-02T15:04:05.000Z07:00"))
-				for _, e := range res.Envs {
-					fmt.Fprintf(w, "  %s stood still for %d ms\n", e, res.PausedMs[e])
-				}
-				for _, g := range res.Copies {
-					printGroup(w, g)
-				}
-			})
+			return a.emit(res, func(w io.Writer) { printFork(w, res) })
 		}),
 	}
 	cmd.Flags().StringArrayVar(&envs, "env", nil, "environment to copy (repeatable)")
@@ -76,6 +71,16 @@ func orHangup(ctx context.Context) (context.Context, context.CancelFunc) {
 		return ctx, func() {}
 	}
 	return signal.NotifyContext(ctx, syscall.SIGHUP)
+}
+
+func printFork(w io.Writer, res *env.GroupForkResult) {
+	fmt.Fprintf(w, "Copied %s on %s as of %s\n", strings.Join(res.Envs, ", "), res.Host, res.TakenAt.Format("2006-01-02T15:04:05.000Z07:00"))
+	for _, e := range res.Envs {
+		fmt.Fprintf(w, "  %s stood still for %d ms\n", e, res.PausedMs[e])
+	}
+	for _, g := range res.Copies {
+		printGroup(w, g)
+	}
 }
 
 func printGroup(w io.Writer, g *env.GroupCopy) {
@@ -305,4 +310,128 @@ here. Each connection is printed. To send a name to a stand-in instead, use
 	cmd.Flags().StringArrayVar(&to, "to", nil, "a service, <name>:<port> or <name>:<port>=<host>:<port>; repeat for more")
 	cmd.Flags().DurationVar(&lasts, "for", 0, "close by itself after this time, such as 10m")
 	return cmd
+}
+
+func (a *app) groupOnAlertCmd() *cobra.Command {
+	var (
+		envs              []string
+		listen, tokenFile string
+	)
+	cmd := &cobra.Command{
+		Use:   "on-alert <copy>... --env <name> --token-file <file> [-- <command>...]",
+		Short: "Wait for your monitoring to send an alert, then copy the environments and run a command",
+		Long: `Wait for alerts until Ctrl-C. An alert has the environments copied at once, as
+group fork does, and then runs the command, if any.
+
+Have your monitoring POST to http://<listen>/alert with the header
+"Authorization: Bearer <token>". Alerts are ignored while a copy with one of
+the names exists: after group destroy, the next alert makes new ones.
+GET /alert shows what the last alert set off.
+
+The command gets the copies' names in PROVINCE_COPIES, split by spaces, and the
+moment of the copy in PROVINCE_TAKEN_AT.`,
+		RunE: a.action(func(cmd *cobra.Command, args []string) error {
+			names, argv := args, []string(nil)
+			if n := cmd.ArgsLenAtDash(); n >= 0 {
+				names, argv = args[:n], args[n:]
+				if len(argv) == 0 {
+					return errs.Refusedf("there is no command after --")
+				}
+			}
+			if a.json {
+				return errs.Refusedf("group on-alert has no --json: it runs until Ctrl-C; GET /alert replies in JSON")
+			}
+			if tokenFile == "" {
+				return errs.Refusedf("group on-alert needs --token-file, a file with the token that callers must send")
+			}
+			token, err := alert.ReadToken(tokenFile)
+			if err != nil {
+				return err
+			}
+			a.red.Add(token)
+			if err := alert.CheckAddress(listen); err != nil {
+				return err
+			}
+			if len(argv) > 0 {
+				if _, err := exec.LookPath(argv[0]); err != nil {
+					return errs.Refusedf("the command after --: %v", err)
+				}
+			}
+			m, err := a.manager()
+			if err != nil {
+				return err
+			}
+			ctx, stop := orHangup(cmd.Context())
+			defer stop()
+			if err := m.GroupForkCheck(ctx, envs, names); err != nil {
+				return err
+			}
+			logf := func(format string, args ...any) { fmt.Fprintf(a.stderr, format+"\n", args...) }
+			s := &alert.Server{
+				Token: token,
+				Now:   a.deps.Now,
+				Logf:  logf,
+				Held: func() (string, error) {
+					held, err := m.GroupHeld(names)
+					if len(held) == 0 || err != nil {
+						return "", err
+					}
+					h := strings.Join(held, " ")
+					return fmt.Sprintf("copies are still there: run `province group destroy %s --yes` to be ready for the next one", h), nil
+				},
+				Fork: func(ctx context.Context) (any, error) {
+					res, err := m.GroupFork(ctx, envs, names)
+					if err != nil {
+						return nil, err
+					}
+					printFork(a.stderr, res)
+					return res, nil
+				},
+			}
+			if len(argv) > 0 {
+				s.Then = func(ctx context.Context, fork any) error {
+					return a.runOnAlert(ctx, argv, names, fork.(*env.GroupForkResult).TakenAt)
+				}
+			}
+			l, err := net.Listen("tcp", listen)
+			if err != nil {
+				return errs.Preflightf("--listen: %v", err)
+			}
+			logf("waiting for alerts at http://%s/alert", l.Addr())
+			if held, err := s.Held(); err != nil {
+				return errors.Join(err, l.Close())
+			} else if held != "" {
+				logf("alerts will be ignored for now: %s", held)
+			}
+			return s.Run(ctx, l)
+		}),
+	}
+	cmd.Flags().StringArrayVar(&envs, "env", nil, "environment to copy (repeatable)")
+	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:9099", "address to wait at, <ip>:<port>; on this computer, a private network or a tailnet")
+	cmd.Flags().StringVar(&tokenFile, "token-file", "", "file with the token that callers must send")
+	return cmd
+}
+
+// runOnAlert runs argv, with its output on stderr, until ctx is canceled: then
+// it and what it started get a SIGTERM, and 10 s later a SIGKILL.
+func (a *app) runOnAlert(ctx context.Context, argv, copies []string, takenAt time.Time) error {
+	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	c.Env = append(os.Environ(), "PROVINCE_COPIES="+strings.Join(copies, " "), "PROVINCE_TAKEN_AT="+takenAt.Format(time.RFC3339Nano))
+	c.Stdout, c.Stderr = a.stderr, a.stderr
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGTERM) }
+	c.WaitDelay = 10 * time.Second
+	err := c.Run()
+	if ctx.Err() == nil || c.Process == nil {
+		return err
+	}
+	// The command has ended; what it started may still be cleaning up.
+	group := -c.Process.Pid
+	for deadline := time.Now().Add(c.WaitDelay); syscall.Kill(group, 0) == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(group, syscall.SIGKILL)
+			break
+		}
+	}
+	return err
 }

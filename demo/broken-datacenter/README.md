@@ -11,6 +11,7 @@ One program, `shopdemo`, has all the parts:
 | `serve` | app machine | The shop: `POST /orders`, `GET /health` |
 | `stock-count` | database machine | The fault. It holds the lock until it is stopped |
 | `load` | outside | Places orders and writes a receipt for each |
+| `watch` | outside | Stands in for your monitoring: sends an alert when the shop is unhealthy |
 | `agent-tool` | outside | The one tool an AI agent gets to repair a copy (see below) |
 | `grade` | outside | The referee. Exits 1 when it rejects a repair, 2 when it can't judge |
 
@@ -134,6 +135,21 @@ Four repairs at once ran on the cloud server on 22 December, first with each scr
 The run without agents gave the same verdicts, with 406 orders lost in both copies where the shop was restarted. Copying both machines four times took 13 s in the first run and 4 s in the second.
 
 The agents (claude-opus-5-5) had one run before, in the small VM. In both runs, both agents ended the stuck session without restarting the shop and lost no order. A third run, the one in the video, gave the same verdicts with more orders waiting: 746 of 843 lost after `restart-shop.sh`, none in the other three copies. In the run in the small VM the program in the machines still named the referee, and one agent saw that. Four copies at once were too much for the small VM.
+
+## Let an alert start it
+
+Nobody has to type `group fork`. Start this after `setup.sh`, before you break the shop, in the directory where `load` writes `receipts.jsonl`:
+
+```sh
+(umask 077; openssl rand -hex 32 > alert.token)
+province group on-alert r1 r2 r3 r4 --env app --env db --token-file alert.token -- \
+  ./repair-all.sh repairs/restart-shop.sh repairs/restart-database.sh briefs/fast.md briefs/careful.md & alarm=$!
+./shopdemo watch --shop http://127.0.0.1:18080 --token-file alert.token & watch=$!
+```
+
+Then break it. The shop calls itself unhealthy once an order has waited 5 seconds. `watch` sees that within a second and sends an alert, in the form Prometheus Alertmanager uses. Province copies both machines, `repair-all.sh` runs one repair in each copy, and `summary.sh` prints the verdicts. Each agent costs up to $2 of model use (`MAX_USD`). To try it without AI, use two copies and only the two scripts.
+
+Later alerts are ignored until you remove the copies. Remove them only once the shop is repaired, or stop `on-alert` first.
 
 ## Tests
 

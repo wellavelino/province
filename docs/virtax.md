@@ -64,6 +64,35 @@ Each copy has a virtax network of its own. Its machines find each other by the n
 - `group list` and `group show` print what province recorded and do not ask the cluster.
 - If a fork is cut off, the copy is listed as not ready: run `group destroy` on it. It names any machine or disk that it does not know for certain to be its own.
 
+### Copy when an alert arrives
+
+A stuck system should be copied while it is stuck, also at night. `province group on-alert` waits for an alert from your monitoring, copies the envs at once and then runs a command of yours:
+
+```sh
+(umask 077; openssl rand -hex 32 > alert.token)
+province group on-alert w1 w2 --env app --env db --token-file alert.token -- ./look-into-it.sh
+```
+
+It listens on `http://127.0.0.1:9099/alert`. `--listen <ip>:<port>` picks another address of this computer, on a private network or your tailnet; public addresses are refused. The token is sent unencrypted, so prefer the tailnet address when the monitoring runs elsewhere. A receiver for Prometheus Alertmanager:
+
+```yaml
+receivers:
+  - name: province
+    webhook_configs:
+      - url: http://127.0.0.1:9099/alert
+        http_config:
+          authorization:
+            credentials_file: /etc/alertmanager/province.token
+```
+
+Anything else that can send a `POST` with the header `Authorization: Bearer <token>` works too, such as the program itself when it meets an error it can't recover from. `GET /alert` with the same header shows what the last alert set off: `state` is `waiting`, `copying`, `running` (the copies are there and the command runs), `done` or `failed`. A program should wait until it is no longer `copying` before it exits, or its memory is gone. A program inside an env must be able to reach the address: the tailnet policy in the [README](../README.md#tailscale-setup) does not let envs connect to your computer, so it needs a rule of its own there.
+
+- One incident at a time: alerts are ignored while the envs are being copied, while the command runs, and as long as a copy with one of the names exists. After `group destroy`, the next alert makes new copies. After a copy that failed, alerts are ignored for a minute, because each try pauses the envs.
+- The command gets the names of the copies in `PROVINCE_COPIES`, split by spaces, and the moment of the copy in `PROVINCE_TAKEN_AT`. It runs as you, on this computer.
+- Of the alert, province reads only whether it is resolved, and then ignores it. The alert's text never reaches the command: who can write into an alert could otherwise talk to an AI agent that the command starts.
+- Ctrl-C ends the command too, and keeps the copies. During the copying it lets the envs run again and removes what was begun. Nothing starts `on-alert` again after a reboot: use a service manager for that.
+- A program that has already crashed has no memory left to copy. For that, keep a [snapshot](#snapshot-and-rollback) of each env.
+
 ### Let a copy reach one service
 
 Some repairs need something from outside: a package mirror, an internal wiki, a test API. `province group door` connects a machine of a copy to the services you name, and to no others, until Ctrl-C:

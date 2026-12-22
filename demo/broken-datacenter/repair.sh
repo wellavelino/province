@@ -55,8 +55,9 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# A second signal must not cut the cleanup short: the agent would go on.
+trap 'trap "" INT TERM; exit 130' INT
+trap 'trap "" INT TERM; exit 143' TERM
 
 # An AI agent repairs the copy, as the brief asks.
 agent_repair() {
