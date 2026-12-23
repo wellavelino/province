@@ -135,7 +135,7 @@ copy() { # <copy>...
   local out
   echo "\$ province group fork $* --env app --env db --env redis --env worker"
   out=$("$province" group fork "$@" --env app --env db --env redis --env worker --json) || die "no copies: $out"
-  jq -r '"copied in \(.timings_ms.total / 100 | round / 10) s", (.copies[] | "\(.name): open connections kept: \(.connections)"), .warnings[]' <<<"$out"
+  jq -r '"copied in \(.timings_ms.total / 100 | round / 10) s; the originals stood still for at most \([.paused_ms[]] | max) ms", (.copies[] | "\(.name): open connections kept: \(.connections)"), .warnings[]' <<<"$out"
 }
 
 run_test() {
