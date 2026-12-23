@@ -225,10 +225,10 @@ It prints medians, so look at `paused_ms` of the single runs in `bench.json` too
 
 ## What has been tested
 
-All `province` commands in the README's hackathon part ran on virtax 0.1.16 with real Tailscale. Things we saw that you should know:
+The commands that copy, repair, check, open and roll back in the README's hackathon part ran on virtax 0.1.16 with real Tailscale. Things we saw that you should know:
 
 - Kept connections, once with one copy and once with four: Province kept both connections in every copy, the shop's own and one that the test had opened, and 200 of 200 new connections worked in each. In the single copy the test's transaction, open halfway at the copy, went on. Starting four copies took longer than the shop's 3 s limit on a write, so in three of them the shop dropped its connection and opened a new one. `transaction.sh` ran twice, with the same result.
-- The longer the shop is stuck, the more a restart loses: 116 of 483 orders in the run in the video, 746 of 843 in an earlier one. In every run, the referee rejected the restart of the shop and accepted the restart of the database.
+- The longer the shop is stuck, the more a restart loses: 116 of 483 orders in the run in the video, 746 of 843 in an earlier one. Whenever they were tried, the referee rejected the restart of the shop and accepted the restart of the database.
 - The agents repaired their copies in all six runs we did. Six runs don't show that an agent always gets it right, and the referee is there for when it doesn't.
 - In a nested test VM with 4 vCPUs and 4 GB copying was slower: two copies of both machines took 31 to 95 s, and four at once failed because one copy did not answer within 2 minutes. Province removed them, and the originals ran on.
 - In the run in the video, `group on-alert` ran on the server and the repairs ran on a second computer, so that no Claude login had to be on the server. A small wrapper passed the names of the copies on. Everything on one computer ran only in that small VM, with scripted repairs.

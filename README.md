@@ -42,7 +42,7 @@ t2         ROLLBACK     7478      no
 original   -            7478      no
 ```
 
-**3. Every repair gets a copy of its own, and a referee outside the copies checks every order against its receipt.** The real shop is not touched. One run, started by an alert from the stuck shop, with 483 confirmed orders. Two repairs were scripts and two were AI agents (Claude Code) that could only run commands in their own copy. It is the run in the video:
+**3. Every repair gets a copy of its own, and a referee outside the copies checks every order against its receipt.** No repair touches the real shop. One run, started by an alert that the shop was stuck, with 483 confirmed orders. Two repairs were scripts and two were AI agents (Claude Code) that could only run commands in their own copy. It is the run in the video:
 
 | Repair | Time | Confirmed orders lost | Referee |
 |---|---|---|---|
@@ -51,7 +51,7 @@ original   -            7478      no
 | AI agent, told to be fast | 58 s | 0 | accepted |
 | AI agent, told to save every order | 93 s | 0 | accepted |
 
-You apply the repair that passed. The four copies were ready 2.3 s after the alert, and the originals stood still for less than 0.1 s. That run was before Province kept connections open. In a later one with it, on a smaller server and with three scripted repairs, restarting the shop lost 524 of 662 orders; restarting the database, and ending the stuck job, lost none. [Speed](docs/virtax.md#how-fast-it-is), [what has been tested](docs/virtax.md#what-has-been-tested).
+You apply the repair that passed. The four copies were ready 2.3 s after the alert, and the originals stood still for less than 0.1 s. (About every seventh time the same machines are copied, virtax pauses them for some 9 s.) That run was before Province kept connections open. In a later one with it, on a smaller server and with three scripted repairs, restarting the shop lost 524 of 662 orders; restarting the database, and ending the stuck job, lost none. [Speed](docs/virtax.md#how-fast-it-is), [what has been tested](docs/virtax.md#what-has-been-tested).
 
 [Run it yourself](#run-it-yourself), or read about [the shop, the fault and the referee](demo/broken-datacenter/README.md).
 
@@ -61,7 +61,7 @@ virtax copies one running machine with its memory, and can cut the copy off from
 
 - **One moment for all machines.** If they were copied one after the other, an order on its way from one to the other could be missing from both copies. Province pauses all of them, captures each and lets them run again, also when a step fails or you press Ctrl-C.
 - **Connections that stay open.** Every machine in a copy gets a new address, and virtax drops packets sent from the old one. So a connection between app and database would hang in the copy, and a transaction that was open halfway could be lost. Province finds the connections that both machines still hold and translates their packets between the old and the new addresses, inside the copies. A program's own timeouts keep running, though: one that gives up after 3 s can do so in a copy that took longer to start, and then connects again. [What is kept, and what isn't](docs/virtax.md#copy-a-group-of-envs).
-- **Copies that can't disturb the original.** A copy wakes up as an exact twin, with the original's logins and keys in memory. So each has a network of its own, without internet access, and finds its own database under the same name as before.
+- **Copies sealed off from the original.** A copy wakes up as an exact twin, with the original's logins and keys in memory. So each has a network of its own, without internet access, and finds its own database under the same name as before.
 
 Made during the hackathon: the virtax backend (`internal/virtax`, `internal/env/virtax.go`, `internal/bootstrap/virtax.sh`), the `group` commands, `env fork`, `env snapshot`, `env rollback`, the demo in `demo/broken-datacenter` and the hand-run test in `scripts/virtax-lab`. Province itself, with its Incus backend, recipes and Tailscale setup, is older.
 
@@ -102,7 +102,7 @@ The entry is on the branch `hackathon/virtax`, not in a release: the installer f
    ```
 5. **Two machines, made by Province:** `province env create app --apply` and `province env create db --apply`.
 6. **The shop, the fault and the referee:** follow [Set it up on virtax](demo/broken-datacenter/README.md#set-it-up-on-virtax). To see only that connections stay open, do the two builds and `setup.sh` there and then run [`transaction.sh`](demo/broken-datacenter/README.md#see-an-open-transaction-go-on-in-the-copies).
-7. **Clean up:** `province group destroy t1 t2 --yes` (`province group list` shows the names of all copies), then `province env destroy app --yes` and `province env destroy db --yes`, and `vx network remove` with the network's id. Each destroyed env may tell you to delete it in the Tailscale admin console, unless `TS_API_KEY` is set. With an ephemeral key, Tailscale does that by itself after a while.
+7. **Clean up:** `province group destroy t1 t2 --yes` (`province group list` shows the names of all copies), then `province env destroy app --yes` and `province env destroy db --yes`, and `vx network remove` with the network's id. Each destroyed env warns `NOT revoked` unless `TS_API_KEY` is set. With an ephemeral key, Tailscale removes it by itself; otherwise delete it in the admin console.
 
 ### Also in the box
 
