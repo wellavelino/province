@@ -46,6 +46,18 @@ func TestPayloadIsAssignmentsThenScript(t *testing.T) {
 	}
 }
 
+func TestPayloadVirtaxAddsToolsLast(t *testing.T) {
+	v := params()
+	v.Virtax = true
+	p, err := Payload(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := slices.Concat(virtaxPrelude, script, []byte(virtaxTools)); !bytes.HasSuffix(p, want) {
+		t.Fatal("payload is not prelude, script, tools")
+	}
+}
+
 func TestPayloadRefusesIncompleteParams(t *testing.T) {
 	for name, mut := range map[string]func(*Params){
 		"no auth key": func(p *Params) { p.AuthKey = "" },

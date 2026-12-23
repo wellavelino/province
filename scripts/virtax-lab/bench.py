@@ -42,7 +42,7 @@ STEPS = {
     "pause": "pause all, capture all, let them run again",
     "save": "wait until the captures can be used",
     "start": "start the copies and wait until they answer",
-    "cleanup": "remove the captures",
+    "cleanup": "remove the captures and keep the open connections",
 }
 
 

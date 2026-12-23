@@ -35,6 +35,9 @@ type GroupCopy struct {
 	Network   string         `json:"network"` // virtax network id
 	CreatedAt time.Time      `json:"created_at"`
 	Machines  []GroupMachine `json:"machines"`
+	// Connections is how many TCP connections between the machines were open
+	// at the copy and go on in it.
+	Connections int `json:"connections"`
 	// Points are the captures the copy is started from, while it is made.
 	Points []string `json:"points,omitempty"`
 	// Ready is false for a copy whose fork was cut off.
@@ -276,7 +279,8 @@ func (m *Manager) GroupHeld(names []string) ([]string, error) {
 
 // GroupFork copies running envs, memory included, as they all were at one
 // moment, once for each of names. Each copy has a network of its own, on which
-// its machines find each other by the envs' names. A copy keeps the envs'
+// its machines find each other by the envs' names, and the connections that were
+// open between them go on; if that fails, it is a warning. A copy keeps the envs'
 // identities, Tailscale logins included, so it has no internet access: GroupOpen
 // gives it that. All copies are made, or none. With an error, the
 // result is nil or has only the copies that could not be removed again.
@@ -423,7 +427,27 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (out *Gro
 	// What is started from a point keeps what it shares with it.
 	clean, cancel := virtax.CleanupContext(ctx)
 	defer cancel()
-	perr := inParallel(len(points), func(i int) error { return c.RemovePoint(clean, points[i]) })
+	var perr error
+	kerrs := make([]error, len(copies))
+	_ = inParallel(1+len(copies), func(i int) error {
+		if i == len(copies) {
+			perr = inParallel(len(points), func(i int) error { return c.RemovePoint(clean, points[i]) })
+			return nil
+		}
+		copies[i].Connections, kerrs[i] = m.keepConnections(ctx, c, copies[i])
+		return nil
+	})
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+	for i, kerr := range kerrs {
+		if kerr == nil {
+			continue
+		}
+		msg := fmt.Sprintf("connections that were open between the envs are dead in copy %s, so its programs must connect again: %v", copies[i].Name, kerr)
+		res.Warnings = append(res.Warnings, msg)
+		m.logf("warning: %s", msg)
+	}
 	if perr != nil {
 		msg := fmt.Sprintf("the points %s are left behind and hold the envs' memory; group destroy of a copy removes them: %v", strings.Join(points, ", "), perr)
 		res.Warnings = append(res.Warnings, msg)
@@ -438,6 +462,7 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (out *Gro
 			return nil, err
 		}
 	}
+	timed("finish")
 	res.Timings["total"] = m.Now().Sub(start).Milliseconds()
 	return res, nil
 }

@@ -89,6 +89,9 @@ func printGroup(w io.Writer, g *env.GroupCopy) {
 		state = ", cut off while it was made: destroy it"
 	}
 	fmt.Fprintf(w, "%s (%s, network %s%s)\n", g.Name, g.Host, dash(g.Network), state)
+	if g.Connections > 0 {
+		fmt.Fprintf(w, "  %d open connections between its machines were kept\n", g.Connections)
+	}
 	for _, gm := range g.Machines {
 		internet := ""
 		if gm.Internet {
