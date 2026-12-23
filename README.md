@@ -20,7 +20,7 @@ Each environment is an Incus container or VM on your tailnet: your user, your SS
 
 **virtax copies a machine. Province copies a running system, with the connections between its machines still open.**
 
-Give every AI agent its own copy of that whole system: app, database and memory, copied at one moment. The agents each try something in a sealed copy, a check outside the copies judges the results, and you apply the repair that passed. It is for the problem where you say: "It's stuck, and if we restart it, we'll never know why."
+Give every AI agent its own copy of that whole system: app, database and memory, copied at one moment. The agents each try something in a sealed copy, a check outside the copies judges the results, and you apply the repair that passed. It is for the problem where you say: "It's stuck, and if we restart it, we'll never know why." [Run it yourself](#run-it-yourself).
 
 | Good fit | Poor fit |
 |---|---|
@@ -109,11 +109,38 @@ province env rollback demo-2 --yes           # the same name and address, the ea
 - `group on-alert` in that VM: the alert went out 6 s after the break, and copies, repairs and verdicts followed without anyone typing. Making two copies took 140 s there. The originals stood still for 0.6 s, but the shop missed 8 health checks while the copies were made.
 - In that VM, the first capture of a single env paused it for up to 17 s at a time, and once it did not answer over Tailscale for 50 s. Later captures paused it for up to 8 s. Rollbacks took 9 to 17 s.
 
-**How to run it.** You need a virtax cluster, its `vx` command and a [reusable Tailscale auth key](#tailscale-setup). [virtax hosts](docs/virtax.md) has the setup and the limits: no Docker inside the env, no publishing, and a copy holds every secret that was in the original.
+### Run it yourself
+
+The entry is on the branch `hackathon/virtax`, not in a release: the installer further down gives an older Province without any of this.
+
+1. **A virtax server.** [Install virtax](https://docs.virtax.dev/setup/install) on a Linux server with KVM and kernel 6.17 or later. The runs above used 4 or 16 CPUs. Work on that server, or on any Linux computer where `vx node list` answers. You also need `git` and `jq`.
+2. **Build Province from this branch**, with Go 1.27.5 or later ([an older Go downloads it by itself](#install)):
+
+   ```sh
+   git clone -b hackathon/virtax https://github.com/wellavelino/province
+   cd province
+   go build -o province ./cmd/province
+   sudo install province /usr/local/bin/
+   ```
+3. **A Tailscale key.** Create a tag and a reusable key for it ([steps 1 to 4](#tailscale-setup)), then `export TS_AUTHKEY='tskey-auth-…'`.
+4. **A network and a site config.** `vx network create --name envs` and `vx network list` give you a network id. Put it in `~/.config/province/province.yaml`, and name an SSH public key you have:
+
+   ```yaml
+   state_dir: ~/province-state
+   user: dev
+   ssh_public_keys: [~/.ssh/id_ed25519.pub]
+   tailscale: { tag: "tag:dev" }
+   hosts:
+     - { name: vt, backend: virtax, network: net_0123456789ab }
+   ```
+5. **Two machines, made by Province:** `province env create app --apply` and `province env create db --apply`.
+6. **The shop, the fault and the referee:** follow [Set it up on virtax](demo/broken-datacenter/README.md#set-it-up-on-virtax). To see only that connections stay open, do the two builds and `setup.sh` there and then run [`transaction.sh`](demo/broken-datacenter/README.md#see-an-open-transaction-go-on-in-the-copies).
+
+[virtax hosts](docs/virtax.md) has all commands and the limits: no Docker inside the env, no publishing, and a copy holds every secret that was in the original.
 
 ## Contents
 
-- [virtax hackathon entry: Broken Datacenter](#virtax-hackathon-entry-broken-datacenter)
+- [virtax hackathon entry: Broken Datacenter](#virtax-hackathon-entry-broken-datacenter) ([run it yourself](#run-it-yourself))
 - [How it works](#how-it-works)
 - [What you need](#what-you-need)
 - [Install](#install)
@@ -154,6 +181,8 @@ Status: v0.x releases (`province --version` prints yours). Containers (`--kind l
 **Your site config**, a YAML file in your own private repo. Province reads its path from `--config`, else `PROVINCE_CONFIG`, else `~/.config/province/province.yaml` (`$XDG_CONFIG_HOME/province/province.yaml`) if it exists, which is where `province init` writes it.
 
 ## Install
+
+For the virtax hackathon entry, [build this branch](#run-it-yourself) instead.
 
 Release binaries cover Linux, amd64 and arm64. macOS is still under development: there is no macOS build yet. The installer downloads the one for your machine from [Releases](https://github.com/wellavelino/province/releases), checks it against the release's `checksums.txt` and installs it to `/usr/local/bin` (with sudo only when that directory is not writable):
 

@@ -98,6 +98,15 @@ Without AI, this ran three times on a cloud server and once in a small VM (4 vCP
 | Cloud server | 403 of 563, 404 of 561, 404 of 561 | 0 | 0.2 to 0.4 s | about 2.5 s |
 | Small VM | 413 of 656 | 0 | 0.4 to 0.5 s | 54 s |
 
+## See an open transaction go on in the copies
+
+`transaction.sh` begins a transaction from the app machine, writes an order and stops halfway. It copies both machines twice, commits in one copy and rolls back in the other, and prints the database session that answers. That session is the same everywhere, because each copy goes on with the connection that was open. The transaction in the originals stays open until the script ends, and is then rolled back. The script stops with an error if an answer or the session is not what it should be. It leaves a Postgres client and two helper commands on the app machine.
+
+```sh
+./transaction.sh                              # after the two builds and setup.sh, with the shop not broken
+province group destroy t1 t2 --yes
+```
+
 ## Grade a copy
 
 Pause both machines before copying either. If the database is copied earlier than the shop, orders written in between are in neither copy.
