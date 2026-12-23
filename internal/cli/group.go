@@ -309,7 +309,7 @@ here. Each connection is printed. To send a name to a stand-in instead, use
 				ctx, cancel = context.WithTimeout(ctx, lasts)
 				defer cancel()
 			}
-			return m.GroupDoor(ctx, args, envName, services)
+			return m.GroupDoor(ctx, args, envName, services, nil)
 		}),
 	}
 	cmd.Flags().StringVar(&envName, "env", "", "the env whose machine in the copy gets the door")

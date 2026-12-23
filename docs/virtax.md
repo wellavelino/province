@@ -168,6 +168,7 @@ Province first removes the original's Tailscale login, SSH host keys and machine
 
 - Everything that was waiting in the copy can now go out: emails, payments, jobs. The passwords in it are the real ones, and so is every service they open. Prefer a list of services where it will do.
 - The copy is not on your tailnet. Use a door for services there. Open the copy first and then the door: `group open` ends a door that is open already.
+- `group show` says what Province did. It does not see a change you make with `vx machine egress`.
 - Open a copy before you let an AI agent or anyone else work in it. The confirmation comes from the machine itself, and someone who was root there could have kept the login.
 - `tailscale` and `sshd` are stopped in the copy. Use `group exec` or `group tunnel` to get in.
 - With `group mcp`, only you can switch this on, with `--internet`. The agent has no tool for it.

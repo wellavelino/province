@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -54,8 +55,9 @@ type Server struct {
 	// It is nil if there is no check.
 	Check func(ctx context.Context, name string, takenAt time.Time, out io.Writer) (int, error)
 
-	// Doors lets copy name reach the services in Reach until ctx is canceled.
-	Doors    func(ctx context.Context, name string) error
+	// Doors lets copy name reach the services in Reach until ctx is canceled. It
+	// calls opened once they can be reached.
+	Doors    func(ctx context.Context, name string, opened func()) error
 	Internet bool     // copies have full internet access
 	Reach    []string // such as "wiki.corp.example:443 from app"; may be empty
 
@@ -76,7 +78,8 @@ type copied struct {
 	takenAt time.Time
 	broken  bool               // its fork failed, and it could not be removed
 	shut    context.CancelFunc // closes its doors
-	doors   chan struct{}      // closed once they are
+	opened  chan struct{}      // closed once its doors are open
+	doors   chan struct{}      // closed once they are shut
 	doorErr error              // why they closed; set before doors is closed
 }
 
@@ -84,6 +87,8 @@ type copiesOut struct {
 	Copies   []string  `json:"copies"`
 	Machines []string  `json:"machines" jsonschema:"the machines each copy has"`
 	TakenAt  time.Time `json:"taken_at" jsonschema:"the moment the copies are from"`
+	// Doors has the copies that do not reach the services.
+	Doors map[string]string `json:"door_errors,omitempty" jsonschema:"copies that reach no service, and why"`
 }
 
 type listed struct {
@@ -145,7 +150,7 @@ func (s *Server) mcpServer(ctx context.Context) *mcp.Server {
 			reach += " It also reaches " + strings.Join(s.Reach, ", ") + "."
 		}
 	case len(s.Reach) > 0:
-		reach = "A copy has no internet access. Outside itself it reaches only these real services, some seconds after it is made, and what you send them counts: " + strings.Join(s.Reach, ", ") + "."
+		reach = "A copy has no internet access. Outside itself it reaches only these real services, and what you send them counts: " + strings.Join(s.Reach, ", ") + "."
 	}
 	about := fmt.Sprintf(`Private copies of a running system, to try things out in. A copy holds the machines %s with their memory and programs as they were at one moment. In a copy they find each other by those names. %s Nothing done in a copy changes the original.
 
@@ -199,7 +204,7 @@ func (s *Server) Run(ctx context.Context, t mcp.Transport) error {
 	defer cancel()
 	s.life, s.checking, s.running = calls, make(chan struct{}, 1), make(chan struct{}, maxRuns)
 	err := s.mcpServer(calls).Run(ctx, untilClosed{t, cancel})
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, syscall.EPIPE) {
 		err = nil // that is how it ends
 	}
 	s.mu.Lock()
@@ -296,6 +301,27 @@ func (s *Server) makeCopies(ctx context.Context, in makeArgs) (out copiesOut, er
 	}
 	s.Logf("the agent asks for %s", strings.Join(names, " "))
 	at, ids, err := s.Fork(ctx, names)
+	made, err := s.keep(names, ids, at, err)
+	if err != nil {
+		return out, err
+	}
+	out = copiesOut{Copies: names, Machines: s.Envs, TakenAt: at, Doors: map[string]string{}}
+	for i, c := range made {
+		select {
+		case <-c.opened:
+		case <-c.doors:
+			if c.doorErr != nil {
+				out.Doors[names[i]] = c.doorErr.Error()
+			}
+		case <-ctx.Done():
+			return out, ctx.Err()
+		}
+	}
+	return out, nil
+}
+
+// keep records what a fork made, or what it left if it failed with err.
+func (s *Server) keep(names []string, ids map[string]string, at time.Time, err error) ([]*copied, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.forking, s.lastFork = 0, s.Now()
@@ -304,17 +330,19 @@ func (s *Server) makeCopies(ctx context.Context, in makeArgs) (out copiesOut, er
 		for n, id := range ids {
 			s.copies[n] = &copied{id: id, broken: true, shut: func() {}, doors: closed}
 		}
-		return out, err
+		return nil, err
 	}
+	var made []*copied
 	for _, n := range names {
 		s.copies[n] = s.open(n, ids[n], at)
+		made = append(made, s.copies[n])
 	}
-	return copiesOut{Copies: names, Machines: s.Envs, TakenAt: at}, nil
+	return made, nil
 }
 
 // open returns the record of new copy name, with its doors opening.
 func (s *Server) open(name, id string, at time.Time) *copied {
-	c := &copied{id: id, takenAt: at, doors: make(chan struct{})}
+	c := &copied{id: id, takenAt: at, opened: make(chan struct{}), doors: make(chan struct{})}
 	ctx, cancel := context.WithCancel(s.life)
 	c.shut = cancel
 	if s.Doors == nil {
@@ -324,7 +352,7 @@ func (s *Server) open(name, id string, at time.Time) *copied {
 	go func() {
 		defer close(c.doors)
 		defer cancel()
-		if err := s.Doors(ctx, name); err != nil && ctx.Err() == nil {
+		if err := s.Doors(ctx, name, func() { close(c.opened) }); err != nil && ctx.Err() == nil {
 			c.doorErr = err
 			s.Logf("%s reaches no service any more: %v", name, err)
 		}

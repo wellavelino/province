@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wellavelino/province/internal/bootstrap"
@@ -714,11 +715,14 @@ func (m *Manager) GroupTunnel(ctx context.Context, name, env string, port, liste
 // nothing else outside its copy, until ctx is canceled. The machines stay
 // without network access: province itself connects to the services, from this
 // computer. If one machine's door fails, all close.
-func (m *Manager) GroupDoor(ctx context.Context, names []string, env string, services []door.Service) error {
+// opened, if not nil, is called once all of them can be reached.
+func (m *Manager) GroupDoor(ctx context.Context, names []string, env string, services []door.Service, opened func()) error {
 	if n := repeated(names); n != "" {
 		return errs.Refusedf("copy %s is named twice", n)
 	}
 	doors := make([]*door.Door, len(names))
+	var shut atomic.Int64
+	shut.Store(int64(len(names)))
 	for i, name := range names {
 		c, id, err := m.groupMachine(name, env)
 		if err != nil {
@@ -736,6 +740,11 @@ func (m *Manager) GroupDoor(ctx context.Context, names []string, env string, ser
 		}
 		doors[i] = &door.Door{
 			Services: services,
+			Opened: func() {
+				if shut.Add(-1) == 0 && opened != nil {
+					opened()
+				}
+			},
 			Exec: func(ctx context.Context, stdin io.Reader, stdout io.Writer, argv ...string) error {
 				return (&virtax.Client{Runner: c.Runner}).Session(ctx, id, stdin, stdout, argv...)
 			},

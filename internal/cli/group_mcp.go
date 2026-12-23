@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -149,13 +150,19 @@ such as --door app=wiki.corp.example:443; repeat it for more. With
 				}
 			}
 			if len(open) > 0 {
-				s.Doors = func(ctx context.Context, name string) error {
+				s.Doors = func(ctx context.Context, name string, opened func()) error {
 					ctx, cancel := context.WithCancel(ctx)
 					defer cancel()
 					ended := make(chan error, len(open))
+					var shut atomic.Int64
+					shut.Store(int64(len(open)))
 					for env, services := range open {
 						go func() {
-							err := m.GroupDoor(ctx, []string{name}, env, services)
+							err := m.GroupDoor(ctx, []string{name}, env, services, func() {
+								if shut.Add(-1) == 0 {
+									opened()
+								}
+							})
 							cancel() // one that fails closes all
 							ended <- err
 						}()

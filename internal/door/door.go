@@ -153,6 +153,8 @@ type Door struct {
 	// Dial connects to a service; nil means the network of this computer.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	Logf func(format string, args ...any)
+	// Opened, if not nil, is called once all services can be reached.
+	Opened func()
 }
 
 const (
@@ -266,6 +268,9 @@ func (d *Door) Run(ctx context.Context) error {
 	stop()
 	closed := false
 	if err == nil {
+		if d.Opened != nil {
+			d.Opened()
+		}
 		gone := make(chan error, 1)
 		go func() { gone <- client.Wait() }()
 		select {

@@ -394,13 +394,15 @@ func TestDoors(t *testing.T) {
 		h := &host{}
 		s := h.server()
 		s.Reach = []string{"wiki:443 from app", "mirror:80 from app"}
-		s.Doors = func(ctx context.Context, name string) error {
+		s.Doors = func(ctx context.Context, name string, opened func()) error {
+			time.Sleep(5 * time.Second)
 			if name == "agent-2" {
 				return errors.New("no python3")
 			}
 			h.mu.Lock()
 			h.open[name] = true
 			h.mu.Unlock()
+			opened()
 			<-ctx.Done()
 			h.mu.Lock()
 			h.open[name] = false
@@ -411,8 +413,10 @@ func TestDoors(t *testing.T) {
 		if about := c.s.InitializeResult().Instructions; !strings.Contains(about, "wiki:443 from app, mirror:80 from app") {
 			t.Errorf("instructions: %s", about)
 		}
-		c.ok("make_copies", m{"count": 3}, "agent-1")
-		synctest.Wait()
+		c.ok("make_copies", m{"count": 3}, `"door_errors":{"agent-2":"no python3"}`)
+		if !h.open["agent-1"] || !h.open["agent-3"] {
+			t.Errorf("open doors: %v", h.open) // they are open once the agent knows of the copies
+		}
 		c.ok("list_copies", nil, `"door_error":"no python3","name":"agent-2"`)
 		c.ok("throw_away", m{"copies": []string{"agent-1"}}, "agent-1")
 		synctest.Wait()
