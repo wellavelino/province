@@ -74,7 +74,15 @@ Made during the hackathon: the virtax backend (`internal/virtax`, `internal/env/
 | **Slow build-ups**: a memory leak, or a queue that keeps growing after days of running | **A traffic spike**: your users' traffic does not reach a copy, so you would have to generate the load |
 | **Risky fixes**: a migration or cleanup you want to try on the same data first | |
 
-**What it is not.** The system must already run as Province envs, all on one virtax host. Province does not apply the winning repair to the original; you do. Copies hold the originals' data and passwords. The repairs and the referee are yours to write, and a referee has to know what "right" means: the one here is made for this shop.
+### What it is not for
+
+- **Managed databases**, such as Amazon RDS or Cloud SQL, and anything else you don't run yourself. Province copies machines it created, and nothing outside them. A copy can reach such a service only if you let it, through [a door](docs/virtax.md#let-a-copy-reach-the-services-you-choose) or with [full internet access](docs/virtax.md#give-a-copy-full-internet-access), and then it is the real one.
+- **Systems spread over several servers.** All machines must be Province envs on one virtax host.
+- **Servers without room to spare.** Every copy has as much memory and as many processors as the originals.
+- **Large databases, for now.** We have only tried small ones. By [virtax's documentation](https://docs.virtax.dev/concepts/disks.md), a copy of a disk shares its data with the original until one of them writes, so the size on disk should matter little. We have not measured it with a large database yet.
+- **Repairing the original by itself.** You apply the repair that passed. The repairs and the referee are yours to write, and a referee has to know what "right" means: the one here is made for this shop.
+
+Copies hold the originals' data and passwords, so treat them like the originals.
 
 ### Run it yourself
 

@@ -474,20 +474,25 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (out *Gro
 	return res, nil
 }
 
+// freezeTimeout is how long freeze waits for the pauses and captures together
+// before it lets the envs run again. A pause of virtax can take some 9 s.
+var freezeTimeout = 30 * time.Second
+
 // freeze pauses all of envs, captures each and lets them run again: also when
 // a step fails, and also when ctx is canceled. It returns a point per env, ""
 // for one that was not captured, and sets res's TakenAt and PausedMs. It
 // prints nothing while the envs stand still, vx's messages included: if
 // nobody reads stderr any more, a write would end province there.
 func (m *Manager) freeze(ctx context.Context, c *virtax.Client, envs []*Metadata, res *GroupForkResult) ([]string, error) {
-	c = &virtax.Client{Runner: c.Runner}
+	by := time.Now().Add(freezeTimeout)
+	c = &virtax.Client{Runner: c.Runner, CreateBy: by}
 	points := make([]string, len(envs))
 	if err := ctx.Err(); err != nil {
 		return points, err
 	}
 	began := m.Now()
 	res.TakenAt = began.UTC()
-	work, cancel := virtax.CleanupContext(ctx)
+	work, cancel := context.WithDeadline(context.WithoutCancel(ctx), by)
 	defer cancel()
 	err := inParallel(len(envs), func(i int) error {
 		id := envs[i].Instance
@@ -502,6 +507,9 @@ func (m *Manager) freeze(ctx context.Context, c *virtax.Client, envs []*Metadata
 			points[i], err = c.StartCapture(work, envs[i].Instance, "province-group-"+envs[i].Name)
 			return err
 		})
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("pausing and capturing took longer than %s: %w", freezeTimeout, err)
 	}
 	var mu sync.Mutex // guards PausedMs
 	rerr := inParallel(len(envs), func(i int) error {
