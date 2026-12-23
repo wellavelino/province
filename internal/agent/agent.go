@@ -23,6 +23,8 @@ const (
 	// defaultRun and maxRun are how long a command may run in a copy.
 	defaultRun = 2 * time.Minute
 	maxRun     = 10 * time.Minute
+	// maxRuns is how many commands may run at once.
+	maxRuns = 16
 	// maxOutput is how many bytes of a command's output an agent gets.
 	maxOutput = 20_000
 	// cleanupTime is how long removing the copies may take at the end.
@@ -63,6 +65,7 @@ type Server struct {
 	forking  int // copies being made
 	lastFork time.Time
 	checking chan struct{} // holds one: checks may use fixed ports
+	running  chan struct{} // holds one for each command in a copy
 	calls    sync.WaitGroup
 	life     context.Context // ends when the agent is gone
 }
@@ -194,7 +197,7 @@ func (s *Server) Run(ctx context.Context, t mcp.Transport) error {
 	s.copies = map[string]*copied{}
 	calls, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s.life, s.checking = calls, make(chan struct{}, 1)
+	s.life, s.checking, s.running = calls, make(chan struct{}, 1), make(chan struct{}, maxRuns)
 	err := s.mcpServer(calls).Run(ctx, untilClosed{t, cancel})
 	if ctx.Err() != nil {
 		err = nil // that is how it ends
@@ -406,12 +409,18 @@ func (s *Server) run(ctx context.Context, in runArgs) (out commandOut, err error
 	if !slices.Contains(s.Envs, in.Machine) {
 		return out, fmt.Errorf("a copy has no machine %q: it has %s", in.Machine, strings.Join(s.Envs, ", "))
 	}
-	limit := time.Duration(in.Seconds) * time.Second
-	switch {
-	case in.Seconds == 0:
-		limit = defaultRun
-	case in.Seconds < 0 || limit > maxRun:
-		return out, fmt.Errorf("timeout_seconds must be from 1 to %d", int(maxRun.Seconds()))
+	limit := defaultRun
+	switch most := int(maxRun.Seconds()); {
+	case in.Seconds < 0 || in.Seconds > most:
+		return out, fmt.Errorf("timeout_seconds must be from 1 to %d", most)
+	case in.Seconds > 0:
+		limit = time.Duration(in.Seconds) * time.Second
+	}
+	select {
+	case s.running <- struct{}{}:
+		defer func() { <-s.running }()
+	default:
+		return out, fmt.Errorf("%d commands run already: wait for one to end", maxRuns)
 	}
 	s.Logf("%s %s$ %s", in.Copy, in.Machine, oneLine(in.Command))
 	// The guest stops the command itself; the context is for a guest that hangs.
@@ -435,15 +444,15 @@ func withOutput(err error, output string) error {
 }
 
 func (s *Server) check(ctx context.Context, in copyArgs) (out checkOut, err error) {
-	at, err := s.own(in.Copy)
-	if err != nil {
-		return out, err
-	}
 	select {
 	case s.checking <- struct{}{}:
 		defer func() { <-s.checking }()
 	case <-ctx.Done():
 		return out, ctx.Err()
+	}
+	at, err := s.own(in.Copy)
+	if err != nil {
+		return out, err
 	}
 	var buf ends
 	code, err := s.Check(ctx, in.Copy, at, &buf)

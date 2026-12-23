@@ -312,7 +312,7 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (out *Gro
 			return nil, err
 		}
 		defer unlock()
-		if src[i], b, c, err = m.groupSource(ctx, env); err != nil {
+		if src[i], b, c, err = m.virtaxEnv(env, "group fork"); err != nil {
 			return nil, err
 		}
 		if err := sameHost(src[0], src[i]); err != nil {
@@ -321,11 +321,17 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (out *Gro
 	}
 	for _, g := range copies {
 		g.Host = b.h.Name
-		for _, env := range envs {
-			if err := b.checkLeftovers(ctx, c, &Metadata{Name: g.machineLabel(env)}); err != nil {
-				return nil, err
-			}
+	}
+	if err := inParallel(len(envs)*(1+len(copies)), func(i int) error {
+		k := i % len(envs)
+		if i < len(envs) {
+			_, err := m.runningGuest(ctx, src[k], "group fork")
+			return err
 		}
+		g := copies[i/len(envs)-1]
+		return b.checkLeftovers(ctx, c, &Metadata{Name: g.machineLabel(envs[k])})
+	}); err != nil {
+		return nil, err
 	}
 
 	res := &GroupForkResult{Host: b.h.Name, Envs: envs, PausedMs: map[string]int64{}, Copies: copies, Warnings: []string{}, Timings: map[string]int64{}}
@@ -380,7 +386,14 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (out *Gro
 		return nil, err
 	}
 	m.logf("%s run again; saving their state", strings.Join(envs, ", "))
-	if err = inParallel(len(points), func(i int) error { return c.WaitPoint(ctx, points[i]) }); err != nil {
+	boots := make([]string, len(points))
+	if err = inParallel(len(points), func(i int) (err error) {
+		if err := c.WaitPoint(ctx, points[i]); err != nil {
+			return err
+		}
+		boots[i], err = c.BootDisk(ctx, points[i])
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	timed("save")
@@ -389,7 +402,7 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (out *Gro
 	var mu sync.Mutex // guards the copies' machines
 	if err = inParallel(len(copies)*len(envs), func(i int) error {
 		g, k := copies[i/len(envs)], i%len(envs)
-		_, err := b.startCopy(ctx, c, points[k], virtax.MachineSpec{
+		_, err := b.startCopy(ctx, c, points[k], boots[k], virtax.MachineSpec{
 			Name: g.machineName(envs[k]), Env: g.machineLabel(envs[k]), KnownAs: envs[k], Network: g.Network,
 		}, func(id string) error {
 			mu.Lock()
@@ -514,21 +527,25 @@ func (m *Manager) GroupDestroy(ctx context.Context, names []string) (*GroupDestr
 			return res, err
 		}
 	}
-	var failed []error
-	for _, g := range copies {
-		b, c, err := m.groupBackend(ctx, g)
+	failed := make([]error, len(copies))
+	_ = inParallel(len(copies), func(i int) error {
+		b, c, err := m.groupBackend(ctx, copies[i])
 		if err == nil {
-			err = m.destroyGroup(ctx, b, c, g)
+			err = m.destroyGroup(ctx, b, c, copies[i])
 		}
-		if err != nil {
-			failed = append(failed, fmt.Errorf("copy %s is not fully removed: %w", g.Name, err))
+		failed[i] = err
+		return nil
+	})
+	for i, g := range copies {
+		if failed[i] != nil {
+			failed[i] = fmt.Errorf("copy %s is not fully removed: %w", g.Name, failed[i])
 			continue
 		}
 		m.logf("destroyed copy %s", g.Name)
 		res.Destroyed = append(res.Destroyed, g.Name)
 	}
-	if len(failed) > 0 {
-		return res, &errs.Error{Kind: errs.Failed, Err: errors.Join(failed...)}
+	if err := errors.Join(failed...); err != nil {
+		return res, &errs.Error{Kind: errs.Failed, Err: err}
 	}
 	return res, nil
 }

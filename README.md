@@ -65,7 +65,7 @@ Four copies were ready 3 s after the alert, and the originals stood still for ab
 **Your agents can ask for copies themselves.** `province group mcp` is an MCP server, so Claude Code, Cursor or an agent of your own can make copies, run commands in them, have them checked and throw them away. You set the limits when you start it: which envs, how many copies, which services they reach, and the check:
 
 ```sh
-claude mcp add shop -- province group mcp --env app --env db --max 3 --door app=wiki.corp.example:443 -- ./check.sh
+claude mcp add shop -- province group mcp --env app --env db --max 3 --door app=wiki.corp.example:443 -- ~/shop/check.sh
 ```
 
 The agent cannot touch the originals through it, except that they stand still for a moment when it asks for copies, at most once a minute. [How to set it up](docs/virtax.md#let-an-agent-ask-for-copies).

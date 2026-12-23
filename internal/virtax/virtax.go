@@ -288,8 +288,8 @@ func (c *Client) RemovePoint(ctx context.Context, id string) error {
 	return ignoreNotFound(c.vx(ctx, io.Discard, "point", "remove", id))
 }
 
-// CopyBootDisk copies point's boot disk for machine name with env label env.
-func (c *Client) CopyBootDisk(ctx context.Context, point, name, env string) (string, error) {
+// BootDisk returns the disk that holds point's boot disk.
+func (c *Client) BootDisk(ctx context.Context, point string) (string, error) {
 	var p struct {
 		Disks []struct {
 			Name string `json:"name"`
@@ -302,7 +302,12 @@ func (c *Client) CopyBootDisk(ctx context.Context, point, name, env string) (str
 	if len(p.Disks) != 1 || p.Disks[0].Name != "boot" || p.Disks[0].Disk == "" {
 		return "", fmt.Errorf("point %s has %d disks: only a machine with just its boot disk can be copied", point, len(p.Disks))
 	}
-	id, err := c.create(ctx, "disk", "copy", p.Disks[0].Disk, "--name", name+"-boot", "--label", EnvLabel+"="+env)
+	return p.Disks[0].Disk, nil
+}
+
+// CopyDisk copies disk for machine name with env label env.
+func (c *Client) CopyDisk(ctx context.Context, disk, name, env string) (string, error) {
+	id, err := c.create(ctx, "disk", "copy", disk, "--name", name+"-boot", "--label", EnvLabel+"="+env)
 	if err != nil {
 		return "", fmt.Errorf("%w (if `vx disk list --unused` shows a disk %s-boot, remove it: it holds a copy of the machine's data)", err, name)
 	}

@@ -136,7 +136,11 @@ func (b forkBackend) provision(ctx context.Context, md *Metadata, _ planned, _ s
 		}
 	}()
 	b.m.logf("starting the copy %s with its internet access blocked", md.Name)
-	if id, err = b.startCopy(ctx, c, point, b.spec(md.Name), nil); err != nil {
+	boot, err := c.BootDisk(ctx, point)
+	if err != nil {
+		return err
+	}
+	if id, err = b.startCopy(ctx, c, point, boot, b.spec(md.Name), nil); err != nil {
 		return err
 	}
 	var out strings.Builder

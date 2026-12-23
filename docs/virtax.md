@@ -98,7 +98,7 @@ Anything else that can send a `POST` with the header `Authorization: Bearer <tok
 `province group mcp` is an [MCP](https://modelcontextprotocol.io) server. An AI agent that supports MCP starts it and can then make copies of your running system by itself, for example one for each idea it wants to try:
 
 ```sh
-claude mcp add shop -- province group mcp --env app --env db --max 3 -- ./check.sh
+claude mcp add shop -- province group mcp --env app --env db --max 3 -- ~/shop/check.sh
 ```
 
 | Tool | What it does |
@@ -111,9 +111,9 @@ claude mcp add shop -- province group mcp --env app --env db --max 3 -- ./check.
 
 You set the limits, and the agent cannot change them:
 
-- It copies only the envs you name with `--env`, and has at most `--max` copies at once (3 if you don't say).
+- It copies only the envs you name with `--env`, and has at most `--max` copies at once (3 if you don't say). Each agent you start has its own server with its own limits.
 - It reaches only copies it made itself in this session, not the originals and not other people's copies. This holds for these tools: an agent that also has a shell on your computer can do there what you can.
-- The originals stand still for a moment for each `make_copies`, so it works at most once a minute.
+- The originals stand still for a moment for each `make_copies`, so it works at most once a minute. At most 16 commands run at once.
 - A copy reaches nothing outside itself, unless you name services with `--door app=wiki.corp.example:443`, repeated for each service, or give all copies [full internet access](#give-a-copy-full-internet-access) with `--internet`. [What to watch out for](#let-a-copy-reach-the-services-you-choose) applies here too.
 - When the agent disconnects, its copies are removed. `--keep` leaves them. If `province` itself is killed or the computer goes down, remove them with `province group destroy`.
 

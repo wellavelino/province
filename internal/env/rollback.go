@@ -145,7 +145,11 @@ func (m *Manager) Rollback(ctx context.Context, name string) (*SnapshotResult, e
 		md.Instance, md.Extra = instance, extra
 		return m.writeMetadata(m.dir(name), md)
 	}
-	id, err := b.startCopy(ctx, c, md.Snapshot.Point, b.spec(name), func(id string) error {
+	boot, err := c.BootDisk(ctx, md.Snapshot.Point)
+	if err != nil {
+		return nil, err
+	}
+	id, err := b.startCopy(ctx, c, md.Snapshot.Point, boot, b.spec(name), func(id string) error {
 		return record(old.Instance, append([]string{id}, old.Extra...)...)
 	})
 	if err != nil {

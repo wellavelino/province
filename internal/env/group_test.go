@@ -410,3 +410,20 @@ func TestGroupOpen(t *testing.T) {
 		})
 	}
 }
+
+func TestGroupForkReturnsWhatItCouldNotRemove(t *testing.T) {
+	r, _ := newGroupRig(t, func(f *runtest.Fake) {
+		f.On(vx("machine create db2"), runtest.Response{Code: 1}) // c2 fails
+		f.On(vx("machine remove a1"), runtest.Response{Code: 1})  // and c1 stays
+	})
+	res, err := r.m.GroupFork(ctx, []string{"app", "db"}, []string{"c1", "c2"})
+	if err == nil || res == nil || len(res.Copies) != 1 || res.Copies[0].Name != "c1" {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	if id, err := r.m.GroupID("c1"); err != nil || id != res.Copies[0].ID() {
+		t.Errorf("id %q, %v; want %q", id, err, res.Copies[0].ID())
+	}
+	if id, err := r.m.GroupID("c2"); err != nil || id != "" {
+		t.Errorf("c2 is still there: %q, %v", id, err)
+	}
+}

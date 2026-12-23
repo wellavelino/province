@@ -191,6 +191,7 @@ func TestAgentWorksInItsOwnCopies(t *testing.T) {
 		}
 		c.refused("run", m{"copy": "agent-3", "machine": "web", "command": "x"}, "it has app, db")
 		c.refused("run", m{"copy": "agent-3", "machine": "db", "command": "x", "timeout_seconds": 601}, "600")
+		c.refused("run", m{"copy": "agent-3", "machine": "db", "command": "x", "timeout_seconds": 18446744074}, "600")
 		for _, name := range []string{"theirs", "agent-2", "app", ""} {
 			c.refused("run", m{"copy": name, "machine": "db", "command": "x"}, "you have no copy")
 			c.refused("throw_away", m{"copies": []string{"agent-3", name}}, "you have no copy")
@@ -258,6 +259,19 @@ func TestFailedForkCountsNoCopies(t *testing.T) {
 		h.forkErr = nil
 		time.Sleep(betweenForks)
 		c.ok("make_copies", m{"count": 3}, `["agent-4","agent-5","agent-6"]`)
+		c.end()
+	})
+}
+
+func TestAtMostSoManyCommands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := connect(t, (&host{}).server())
+		c.ok("make_copies", m{"count": 1}, "agent-1")
+		for range maxRuns {
+			go func() { _, _ = c.call("run", m{"copy": "agent-1", "machine": "app", "command": "hang"}) }()
+		}
+		synctest.Wait()
+		c.refused("run", m{"copy": "agent-1", "machine": "app", "command": "x"}, "run already")
 		c.end()
 	})
 }
