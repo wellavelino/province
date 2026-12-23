@@ -165,7 +165,7 @@ export WIKI_KEY=...    # on your computer
 province group door w1 --env app --to wiki.corp.example:443 --key wiki.corp.example=WIKI_KEY
 ```
 
-A program in the copy calls `https://wiki.corp.example` with a placeholder, such as `Authorization: Bearer placeholder`. Province replaces it with the real key on the way and prints that it did. For a key that goes into another header, name the header: `--key git.corp.example=GIT_KEY:Private-Token`. `group mcp` takes `--key` too, and tells the agent that any key will do.
+A program in the copy calls `https://wiki.corp.example` with a placeholder, such as `Authorization: Bearer placeholder`. Province replaces it with the real key on the way and prints that it did. For a key that goes into another header, name the header: `--key git.corp.example=GIT_KEY:Private-Token`. `group mcp` takes `--key` too, and tells the agent to send a placeholder.
 
 - **The agent must not be able to read your environment.** With `group mcp`, the variable is in the environment of the MCP server, which the agent's program often starts and configures. An agent that can also run commands on your computer could read it there.
 - **It does not hide keys the copy already has.** A copy holds everything the original had in memory and on disk. Give the original a key with few rights, or keep the key out of it and use `--key` only in copies.
