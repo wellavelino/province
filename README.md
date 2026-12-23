@@ -52,7 +52,7 @@ One run on a cloud server with 16 vCPUs and 64 GB, two repairs by script and two
 | AI agent, told to be fast | 58 s | 0 | accepted |
 | AI agent, told to save every order | 93 s | 0 | accepted |
 
-Four copies were ready 2.3 s after the alert, and the originals stood still for less than 0.1 s. The longer the shop is stuck, the more a restart loses: in an earlier run, with more orders waiting, it was 746 of 843. Four earlier runs with agents gave the same verdict on each repair they tried. [demo/broken-datacenter](demo/broken-datacenter/README.md) has the shop, the fault, the agents, the referee and the steps to run it yourself.
+Four copies were ready 2.3 s after the alert, and the originals stood still for less than 0.1 s. The longer the shop is stuck, the more a restart loses: in an earlier run, with more orders waiting, it was 746 of 843. Copying both machines four times at once took 13 s in an earlier run with new envs, and 4 s in the next. Four earlier runs with agents gave the same verdict on each repair they tried. [demo/broken-datacenter](demo/broken-datacenter/README.md) has the shop, the fault, the agents, the referee and the steps to run it yourself.
 
 **How fast it is.** Both machines copied while the healthy shop took orders, on the same server. The first number is the median of one round of five runs, the second that of another round:
 

@@ -196,10 +196,10 @@ Province first removes the original's Tailscale login, SSH host keys and machine
 [scripts/virtax-lab/bench.py](../scripts/virtax-lab/bench.py) copies envs of yours again and again and prints how long each step took, and how much of that was virtax's work and how much Province's own. The envs stand still for a moment in every run.
 
 ```sh
-scripts/virtax-lab/bench.py --env app --env db --copies 1,2,4 --runs 5
+scripts/virtax-lab/bench.py --env app --env db --copies 1,2,4 --runs 5 --out bench.json
 ```
 
-It prints medians, so look at the longest run too. With virtax 0.1.16, every seventh copy of the same machines paused them for about 9 s instead of 0.08 s. `vx` alone showed the same: after seven captures, the next pause took 2.8 s instead of 0.02 s. An alert or an agent can hit that moment too.
+It prints medians, so look at `paused_ms` of the single runs in `bench.json` too. With virtax 0.1.16, every seventh time the same machines were copied, they paused for about 9 s instead of 0.08 s. `vx` alone showed the same: after seven captures, the next pause took 2.8 s instead of 0.02 s. An alert or an agent can hit that moment too.
 
 ## How it differs from Incus
 
