@@ -2,6 +2,7 @@ package env
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,9 +22,21 @@ import (
 )
 
 // netnsRunner runs a `vx machine exec <id>` in the network namespace pt-<id>.
-type netnsRunner struct{ run.Runner }
+// A script for machine fail that holds "chain outgoing" fails.
+type netnsRunner struct {
+	run.Runner
+	fail string
+}
 
-func (netnsRunner) Run(ctx context.Context, c run.Cmd) error {
+func (r netnsRunner) Run(ctx context.Context, c run.Cmd) error {
+	b, err := io.ReadAll(c.Stdin)
+	if err != nil {
+		return err
+	}
+	if c.Args[2] == r.fail && bytes.Contains(b, []byte("chain outgoing")) {
+		return errors.New("failed on purpose")
+	}
+	c.Stdin = bytes.NewReader(b)
 	args := append([]string{"netns", "exec", "pt-" + c.Args[2]}, c.Args[6:]...)
 	cmd := exec.CommandContext(ctx, "ip", args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, c.Stdout, os.Stderr
@@ -150,6 +163,22 @@ ip netns exec pt-net nft 'add table netdev g; add chain netdev g %[1]s { type fi
 	time.Sleep(300 * time.Millisecond)
 
 	m := &Manager{}
+	state := func() string {
+		out, err := exec.Command("bash", "-ec", `for id in app db cache; do ip netns exec pt-$id bash -ec '
+			ip -4 -o addr show dev lo; cat /proc/sys/net/ipv4/ip_local_reserved_ports; nft list ruleset'; done`).CombinedOutput()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	was := state()
+	// When it fails halfway, nothing of it stays, and it can be tried again.
+	if kept, err := m.keepConnections(ctx, &virtax.Client{Runner: netnsRunner{fail: "db"}, Log: io.Discard}, g); err == nil || kept != 0 || strings.Contains(err.Error(), "new copy") {
+		t.Fatalf("kept %d, %v", kept, err)
+	}
+	if is := state(); is != was {
+		t.Fatalf("before:\n%s\nafter it failed:\n%s", was, is)
+	}
 	kept, err := m.keepConnections(ctx, &virtax.Client{Runner: netnsRunner{}, Log: io.Discard}, g)
 	if err != nil || kept != len(open) {
 		t.Fatalf("kept %d of %d: %v", kept, len(open), err)

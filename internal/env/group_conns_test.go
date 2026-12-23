@@ -1,21 +1,28 @@
 package env
 
 import (
+	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/run"
 	"github.com/wellavelino/province/internal/run/runtest"
+	"github.com/wellavelino/province/internal/virtax"
 )
 
 func TestParseConnProbe(t *testing.T) {
 	e := parseConnProbe(`tools
 addr lo 127.0.0.1
 addr eth0 10.64.1.2
+addr eth0 ::1%x;}}table"q"{
 addr tailscale0 100.64.0.7
+reserved 1,2-3
   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 00000000:1538 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0 100 0 0 10 0
    1: 0100007F:1538 0100007F:9C40 01 00000000:00000000 00:00000000 00000000     0        0 1 1 0 100 0 0 10 0
@@ -28,7 +35,7 @@ addr tailscale0 100.64.0.7
 `)
 	db := netip.MustParseAddrPort("10.64.0.3:5432")
 	want := []conn{{netip.MustParseAddrPort("10.64.0.2:40001"), db}, {netip.MustParseAddrPort("10.64.0.2:40004"), db}}
-	if got := e.conns; !slices.Equal(got, want) || !e.tools || e.now != netip.MustParseAddr("10.64.1.2") {
+	if got := e.conns; !slices.Equal(got, want) || !e.tools || e.reserved != "1,2-3" || e.now != netip.MustParseAddr("10.64.1.2") {
 		t.Fatalf("%v, tools %v, now %v; want %v", got, e.tools, e.now, want)
 	}
 }
@@ -53,7 +60,7 @@ func scripts(f *runtest.Fake, id, probe string) {
 func TestGroupForkKeepsConnections(t *testing.T) {
 	r, f := newGroupRig(t, func(f *runtest.Fake) {
 		scripts(f, "a1", probe(2, appToDB))
-		scripts(f, "b1", probe(3, dbToApp, halfOpen))
+		scripts(f, "b1", probe(3, "reserved 39000-39005", dbToApp, halfOpen))
 	})
 	res, err := r.m.GroupFork(ctx, []string{"app", "db"}, []string{"c1", "c2"})
 	if err != nil || len(res.Warnings) > 0 {
@@ -71,9 +78,7 @@ func TestGroupForkKeepsConnections(t *testing.T) {
 		case strings.Contains(c.Stdin, "chain incoming"):
 			in[id] = i
 			if id == "b1" && !strings.Contains(c.Stdin, `ip addr replace 10.64.0.3/32 dev lo
-f=/proc/sys/net/ipv4/ip_local_reserved_ports
-had=$(cat $f)
-echo "${had:+$had,}5432" >$f
+echo 5432,39000-39005 >/proc/sys/net/ipv4/ip_local_reserved_ports
 `) {
 				t.Errorf("incoming of the db:\n%s", c.Stdin)
 			}
@@ -112,7 +117,11 @@ func TestGroupForkCannotKeepConnections(t *testing.T) {
 		"no nft":         {strings.TrimPrefix(probe(2, appToDB), "tools\n"), probe(3, dbToApp), "nftables"},
 		"two addresses":  {probe(2, "addr eth0 10.64.1.9", appToDB), probe(3, dbToApp), "exactly one"},
 		"address in use": {probe(2, "addr docker0 10.64.0.3", appToDB), probe(3, dbToApp), "in use"},
-		"too many":       {probe(2, many("0200400A", "0300400A", false)...), probe(3, many("0300400A", "0200400A", true)...), "at most 500"},
+		// The db also says it had the app's address, to get its connections.
+		"address claimed twice": {probe(2, appToDB), probe(3, dbToApp, appToDB), "had the same address"},
+		"several addresses":     {probe(2, appToDB, " 1: 0900400A:9C41 0300400A:1538 01 x"), probe(3, dbToApp, " 1: 0300400A:1538 0900400A:9C41 01 x"), "several addresses"},
+		"new address twice":     {probe(2, appToDB), probe(2, dbToApp), "have the same address"},
+		"too many":              {probe(2, many("0200400A", "0300400A", false)...), probe(3, many("0300400A", "0200400A", true)...), "at most 500"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, _ := newGroupRig(t, func(f *runtest.Fake) {
@@ -128,6 +137,30 @@ func TestGroupForkCannotKeepConnections(t *testing.T) {
 			}
 		})
 	}
+	// Half of the rules would let the db get what the app sends, unanswered.
+	t.Run("rules fail in one machine", func(t *testing.T) {
+		r, f := newGroupRig(t, func(f *runtest.Fake) {
+			scripts(f, "a1", probe(2, appToDB))
+			scripts(f, "b1", probe(3, "reserved 7", dbToApp))
+		})
+		failing := &failOn{Fake: f, id: "b1", stdin: "chain outgoing"}
+		r.m.Virtax = func(config.Host) *virtax.Client { return &virtax.Client{Runner: failing, Log: io.Discard} }
+		res, err := r.m.GroupFork(ctx, []string{"app", "db"}, []string{"c1"})
+		if err != nil || len(res.Warnings) != 1 || res.Copies[0].Connections != 0 {
+			t.Fatal(err, res)
+		}
+		undone := ""
+		for _, c := range f.Calls() {
+			if strings.Contains(c.Stdin, "nft delete table") {
+				undone += c.Argv[3] + c.Stdin
+			}
+		}
+		for _, want := range []string{"a1", "b1", "ip addr del 10.64.0.2/32 dev lo", "ip addr del 10.64.0.3/32 dev lo", "echo '7' >"} {
+			if !strings.Contains(undone, want) {
+				t.Errorf("no %q in:\n%s", want, undone)
+			}
+		}
+	})
 	t.Run("exec fails", func(t *testing.T) {
 		r, _ := newGroupRig(t, func(f *runtest.Fake) {
 			f.On(vx("machine exec a1 --no-terminal --input"), runtest.Response{Err: &run.ExitError{Cmd: "vx", Code: 1}})
@@ -137,4 +170,34 @@ func TestGroupForkCannotKeepConnections(t *testing.T) {
 			t.Fatal(err, res)
 		}
 	})
+}
+
+// failOn fails the commands in machine id whose stdin holds stdin.
+type failOn struct {
+	*runtest.Fake
+	id, stdin string
+}
+
+func (f *failOn) Run(ctx context.Context, c run.Cmd) error {
+	if len(c.Args) > 2 && c.Args[2] == f.id && c.Stdin != nil {
+		b, err := io.ReadAll(c.Stdin)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(b), f.stdin) {
+			return &run.ExitError{Cmd: "vx", Code: 1}
+		}
+		c.Stdin = bytes.NewReader(b)
+	}
+	return f.Fake.Run(ctx, c)
+}
+
+func TestLimitedBuffer(t *testing.T) {
+	b := limitedBuffer{left: 5}
+	if n, err := io.Copy(&b, strings.NewReader("12345")); n != 5 || err != nil || b.buf.String() != "12345" {
+		t.Fatal(n, err)
+	}
+	if _, err := io.Copy(&b, strings.NewReader("6")); err == nil || b.buf.Len() != 5 {
+		t.Fatal("took more than its limit")
+	}
 }

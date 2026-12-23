@@ -59,7 +59,7 @@ Connections that were open between the machines stay open in each copy, so a tra
 
 - Only TCP over IPv4 on the group's own network is kept. Connections over Tailscale, to anything outside the group, or from a container with a network of its own are dead in the copy, and so is one that was still being opened. More than 500 connections in one copy are not kept.
 - The machines need `ip` and `nft` before the copy. Envs that this version of province creates have them. In an older env, run `apt-get install iproute2 nftables`.
-- A program in the copy that empties the nftables rules (`nft flush ruleset`) ends the kept connections.
+- A program in the copy that empties the nftables rules (`nft flush ruleset`) ends the kept connections. A firewall in a machine that lets in only what connection tracking knows (`ct state established`) blocks them, because they are not tracked.
 
 More about the copies:
 
