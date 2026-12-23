@@ -151,6 +151,20 @@ Then break it. The shop calls itself unhealthy once an order has waited 5 second
 
 Later alerts are ignored until you remove the copies. Remove them only once the shop is repaired, or stop `on-alert` first.
 
+## Let an agent do all of it
+
+In the runs above, somebody else makes the copies and each agent gets one. With `province group mcp` an agent makes them itself. `ask.sh` gives Claude Code the problem and that MCP server, and no other tools. The agent decides how many copies it needs, what to try in each, and when to have one checked. `check.sh` has the referee judge a copy, from outside.
+
+```sh
+./ask.sh                             # after breaking the shop; prints what the agent does, then its report
+```
+
+The receipts must be in this directory (`receipts.jsonl`). The agent has at most three copies at once, and they are removed when it ends. It never touches the stuck shop: its report says what to run there. If Claude Code is on another computer than `province`, start the MCP server over ssh:
+
+```sh
+MCP_COMMAND='ssh server "cd demo/broken-datacenter && province group mcp --env app --env db -- ./check.sh"' ./ask.sh
+```
+
 ## Tests
 
 The tests that need Postgres are skipped unless `SHOP_TEST_DB` is set. They create and drop databases named after each test.
