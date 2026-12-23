@@ -43,16 +43,27 @@ province group exec r2 db -- psql -U postgres shop -c 'select count(*) from orde
 province group destroy r1 r2 r3 r4 --yes
 ```
 
-One run on a cloud server with 4 vCPUs and 16 GB, two repairs by script and two by AI agents (Claude Code) that could only run commands in their own copy. An alert started it: the shop got stuck, the alert went out 5 s later, and nobody typed anything until the verdicts were there. 773 orders were confirmed before the copy. It is the run in the video:
+One run on a cloud server with 16 vCPUs and 64 GB, two repairs by script and two by AI agents (Claude Code) that could only run commands in their own copy. An alert started it: the shop got stuck, the alert went out 6 s later, and nobody typed anything until the verdicts were there. 483 orders were confirmed before the copy. It is the run in the video:
 
 | Repair | Time | Confirmed orders lost | Referee |
 |---|---|---|---|
-| Restart the shop | 1 s | 107 | rejected |
-| Restart the database | 4 s | 0 | accepted |
-| AI agent, told to be fast | 38 s | 0 | accepted |
-| AI agent, told to save every order | 54 s | 0 | accepted |
+| Restart the shop | 1 s | 116 | rejected |
+| Restart the database | 3 s | 0 | accepted |
+| AI agent, told to be fast | 58 s | 0 | accepted |
+| AI agent, told to save every order | 93 s | 0 | accepted |
 
-Four copies were ready 3 s after the alert, and the originals stood still for about 0.3 s. The longer the shop is stuck, the more a restart loses: in an earlier run, with more orders waiting, it was 746 of 843. The first fork of new envs is slower: 13 s and 0.5 s in an earlier run. Three earlier runs with agents gave the same verdict on each repair they tried. [demo/broken-datacenter](demo/broken-datacenter/README.md) has the shop, the fault, the agents, the referee and the steps to run it yourself.
+Four copies were ready 2.3 s after the alert, and the originals stood still for less than 0.1 s. The longer the shop is stuck, the more a restart loses: in an earlier run, with more orders waiting, it was 746 of 843. Copying both machines four times at once took 13 s in an earlier run with new envs, and 4 s in the next. Four earlier runs with agents gave the same verdict on each repair they tried. [demo/broken-datacenter](demo/broken-datacenter/README.md) has the shop, the fault, the agents, the referee and the steps to run it yourself.
+
+**How fast it is.** Both machines copied while the healthy shop took orders, on the same server. The first number is the median of one round of five runs, the second that of another round:
+
+| Copies at once | All copies answer after | The originals stand still for |
+|---|---|---|
+| 1 | 0.52 and 0.54 s | 0.08 and 0.08 s |
+| 2 | 0.75 and 0.65 s | 0.09 and 0.08 s |
+| 4 | 0.88 and 0.93 s | 0.07 and 0.08 s |
+| 8 | 1.69 and 1.71 s | 0.08 and 0.08 s |
+
+With one copy, about 0.13 s of the 0.5 s is Province's own work and the rest is virtax's. The medians hide one thing: every seventh time the same machines were copied, the originals stood still for about 9 s, all of it inside `vx machine pause` of virtax 0.1.16. That happened in 11 of 80 runs, with an older Province too. [Measure it yourself](docs/virtax.md#measure-it).
 
 **What virtax does and what Province adds.** virtax copies a running machine with its memory, and can cut a copy off from the internet. Province adds what you need around that for a whole system: it copies several machines at one moment and lets each copy find its own database, starts on an alert, connects a copy to the services you choose, and lets AI agents ask for copies themselves. The repairs and the referee that judges them are yours to write; the ones here belong to the demo.
 
@@ -60,13 +71,15 @@ Four copies were ready 3 s after the alert, and the originals stood still for ab
 
 **It starts by itself.** Your monitoring calls Province, and the system is copied while it is still stuck, even if nobody is awake: `province group on-alert r1 r2 --env app --env db --token-file alert.token -- ./repair-all.sh ...`. The repairs then start in the copies, and the verdicts wait for you. [How to connect it](docs/virtax.md#copy-when-an-alert-arrives).
 
-**Sealed by default. You choose what it can reach.** An agent may need something from outside, such as an internal wiki and a package mirror on your tailnet. `province group door r3 --env app --to wiki.corp.example:443 --to mirror.corp.example:443` lets the copy reach those services and nothing else. Name one, or as many as it needs. With a list the copy stays without a network: Province connects from your computer, passes the data on over virtax's own channel to the machine, and prints each connection. Use a test version of the service where there is one: a copy holds real orders and passwords, and could charge someone twice. [What to watch out for](docs/virtax.md#let-a-copy-reach-the-services-you-choose). If a list is not enough, `province group open r3` gives a copy full internet access, after removing the original's Tailscale login from it. That is never on by itself.
+**Sealed by default. You choose what it can reach.** An agent may need something from outside, such as an internal wiki and a package mirror on your tailnet. `province group door r3 --env app --to wiki.corp.example:443 --to mirror.corp.example:443` lets the copy reach those services and nothing else. Name one, or as many as it needs. With a list the copy stays without a network: Province connects from your computer, passes the data on over virtax's own channel to the machine, and prints each connection. Use a test version of the service where there is one: a copy holds real orders and passwords, and could charge someone twice. If the service needs a key, add `--key wiki.corp.example=WIKI_KEY`: the agent's calls carry a placeholder, and Province puts the real key in on the way. [What to watch out for](docs/virtax.md#let-a-copy-reach-the-services-you-choose). If a list is not enough, `province group open r3` gives a copy full internet access, after removing the original's Tailscale login from it. That is never on by itself.
 
 **Your agents can ask for copies themselves.** `province group mcp` is an MCP server, so Claude Code, Cursor or an agent of your own can make copies, run commands in them, have them checked and throw them away. You set the limits when you start it: which envs, how many copies, which services they reach, and the check:
 
 ```sh
 claude mcp add shop -- province group mcp --env app --env db --max 3 --door app=wiki.corp.example:443 -- ~/shop/check.sh
 ```
+
+In one recorded run, an agent with only these tools and the problem made two copies in 2 s, found the stuck job, ended it in a copy, and had the copy checked: 684 confirmed orders, none lost. It took 63 s in total, and its report gave the commands for the real shop.
 
 The agent cannot touch the originals through it, except that they stand still for a moment when it asks for copies, at most once a minute. [How to set it up](docs/virtax.md#let-an-agent-ask-for-copies).
 
@@ -85,9 +98,10 @@ province env rollback demo-2 --yes           # the same name and address, the ea
 
 **What has been tested.** All `province` commands shown here ran on virtax 0.1.16 with real Tailscale. Things we saw that you should know:
 
-- The agents repaired their copies in all four runs we did. Four runs don't show that an agent always gets it right, and the referee is there for when it doesn't.
+- The agents repaired their copies in all six runs we did. Six runs don't show that an agent always gets it right, and the referee is there for when it doesn't.
 - In a nested test VM with 4 vCPUs and 4 GB copying was slower: two copies of both machines took 31 to 95 s, and four at once failed because one copy did not answer within 2 minutes. Province removed them, and the originals ran on.
-- In the recorded run, `group on-alert` ran on the server and the repairs ran on a second computer, so that no Claude login had to be on the server. A small wrapper passed the names of the copies on. Everything on one computer ran only in that small VM, with scripted repairs.
+- In the run in the video, `group on-alert` ran on the server and the repairs ran on a second computer, so that no Claude login had to be on the server. A small wrapper passed the names of the copies on. Everything on one computer ran only in that small VM, with scripted repairs.
+- `--key` ran only in that small VM, with a made-up key and one test service.
 - `group on-alert` in that VM: the alert went out 6 s after the break, and copies, repairs and verdicts followed without anyone typing. Making two copies took 140 s there. The originals stood still for 0.6 s, but the shop missed 8 health checks while the copies were made.
 - In that VM, the first capture of a single env paused it for up to 17 s at a time, and once it did not answer over Tailscale for 50 s. Later captures paused it for up to 8 s. Rollbacks took 9 to 17 s.
 
@@ -509,8 +523,8 @@ Every command also takes `-v` / `--verbose`. Without it stderr stays short, with
 | `group exec <copy> <env> -- <command>` | Runs a command as root in one machine of a copy, and ends with its exit code (125 becomes 1). No `--json`. |
 | `group tunnel <copy> <env> <port> [--listen <port>]` | Reaches a port of one machine of a copy at a local port until Ctrl-C; without `--listen` at a free one, printed on stderr. No `--json`. |
 | `group open <copy>...` | Gives copies [full internet access](docs/virtax.md#give-a-copy-full-internet-access), after removing the originals' Tailscale login, SSH host keys and machine ID from them. It cannot be closed again. |
-| `group mcp --env <name>... [--max <n>] [--door <env>=<service>:<port>]... [--internet] [--name <prefix>] [--keep] [-- <check>...]` | An MCP server on stdin and stdout: an AI agent can copy the envs you name, run commands in its copies, have them checked and throw them away. When it disconnects, its copies are removed. See [how to set it up](docs/virtax.md#let-an-agent-ask-for-copies). No `--json`. |
-| `group door <copy>... --env <name> --to <service>:<port>[=<host>:<port>]... [--for <time>]` | Lets one machine of each copy reach the named services, through this computer, until Ctrl-C or for the given time, and prints each connection. The copy stays without a network of its own to the outside; see [what to watch out for](docs/virtax.md#let-a-copy-reach-the-services-you-choose). No `--json`. |
+| `group mcp --env <name>... [--max <n>] [--door <env>=<service>:<port>]... [--key <service>=<variable>[:<header>]]... [--internet] [--name <prefix>] [--keep] [-- <check>...]` | An MCP server on stdin and stdout: an AI agent can copy the envs you name, run commands in its copies, have them checked and throw them away. When it disconnects, its copies are removed. See [how to set it up](docs/virtax.md#let-an-agent-ask-for-copies). No `--json`. |
+| `group door <copy>... --env <name> --to <service>:<port>[=<host>:<port>]... [--key <service>=<variable>[:<header>]]... [--for <time>]` | Lets one machine of each copy reach the named services, through this computer, until Ctrl-C or for the given time, and prints each connection. The copy stays without a network of its own to the outside; see [what to watch out for](docs/virtax.md#let-a-copy-reach-the-services-you-choose). No `--json`. |
 | `group destroy <copy>... --yes` | Removes copies with their machines, disks and networks. The envs stay. JSON: `destroyed`. |
 | `env destroy <name> --yes` | Deletes the env's tailnet node (directly by recorded device ID in parallel with force-stopping when `TS_API_KEY` is set, else runs `tailscale logout` in the guest with a 30s timeout), force-stops and deletes the instance (and isolated ACL, if any) verified as the env's own through the Incus API, and removes the state dir. Refuses (exit 2) a protected env. JSON: `timings_ms`, the milliseconds each phase took (`logout`, `revoke` and `stop` when they ran, `delete`, and `total`); the same line goes to stderr as `province: timings of <name>: …`, also on failure. |
 | `env gc [--yes]` | Destroys every expired env through `env destroy`. Without `--yes` it changes nothing: it refuses (exit 2), naming the envs it would destroy, or exits 0 when there is nothing to destroy (expired protected envs are listed as `skipped`). With `--yes` it destroys expired envs in parallel (up to 4 at once), goes on past a failure and returns `{"envs":[{"name","host","expires_at","outcome":"destroyed\|failed\|skipped","error","code","guest_output","warnings"}],"failed":n}` (`guest_output`, data from the guest: a failed destroy's, or a failed logout's); corrupt or legacy Proxmox records are reported `failed` and kept; exit 1 if any destroy failed. Protected envs are `skipped` (`reason: "protected"`); so is an env renewed (or protected) after `env gc` listed it, which it rechecks right before each destroy (`reason: "not expired"` or `"protected"`). |

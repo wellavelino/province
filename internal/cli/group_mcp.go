@@ -27,11 +27,11 @@ import (
 
 func (a *app) groupMCPCmd() *cobra.Command {
 	var (
-		envs, doors []string
-		prefix      string
-		most        int
-		keep, inner bool
-		internet    bool
+		envs, doors, keys []string
+		prefix            string
+		most              int
+		keep, inner       bool
+		internet          bool
 	)
 	cmd := &cobra.Command{
 		Use:   "mcp --env <name>... [-- <check>...]",
@@ -48,7 +48,9 @@ it prints.
 
 A copy reaches nothing outside itself but the services you open with --door,
 such as --door app=wiki.corp.example:443; repeat it for more. With
---internet it reaches everything.`,
+--key wiki.corp.example=WIKI_KEY province puts the key of that service into the
+calls, and the copy never gets it. With --internet a copy
+reaches everything.`,
 		RunE: a.action(func(cmd *cobra.Command, args []string) error {
 			var check []string
 			if n := cmd.ArgsLenAtDash(); n >= 0 {
@@ -73,6 +75,21 @@ such as --door app=wiki.corp.example:443; repeat it for more. With
 			open, reach, err := parseDoors(doors, envs)
 			if err != nil {
 				return err
+			}
+			var all []door.Service
+			for _, services := range open {
+				all = append(all, services...)
+			}
+			secret, err := door.ParseKeys(keys, all, a.deps.Getenv)
+			if err != nil {
+				return err
+			}
+			a.red.Add(secret.Values()...)
+			for i, line := range reach {
+				name, _, _ := strings.Cut(line, ":")
+				if key, ok := secret[name]; ok {
+					reach[i] += " (over HTTPS, with a placeholder in the header " + key.Header + " in the form the service expects, such as " + key.Example() + ": the real key is put in on the way)"
+				}
 			}
 			if !inner {
 				return a.inOwnSession(cmd.Context())
@@ -158,7 +175,7 @@ such as --door app=wiki.corp.example:443; repeat it for more. With
 					shut.Store(int64(len(open)))
 					for env, services := range open {
 						go func() {
-							err := m.GroupDoor(ctx, []string{name}, env, services, func() {
+							err := m.GroupDoor(ctx, []string{name}, env, services, secret, func() {
 								if shut.Add(-1) == 0 {
 									opened()
 								}
@@ -180,6 +197,7 @@ such as --door app=wiki.corp.example:443; repeat it for more. With
 	}
 	cmd.Flags().StringArrayVar(&envs, "env", nil, "environment the agent may copy (repeatable; a copy holds them all)")
 	cmd.Flags().StringArrayVar(&doors, "door", nil, "service that a copy may reach, <env>=<name>:<port> or <env>=<name>:<port>=<host>:<port> (repeatable)")
+	cmd.Flags().StringArrayVar(&keys, "key", nil, keyUsage)
 	cmd.Flags().StringVar(&prefix, "name", "agent", "copies are named <name>-1, <name>-2 and so on")
 	cmd.Flags().IntVar(&most, "max", 3, "how many copies the agent may have at once")
 	cmd.Flags().BoolVar(&keep, "keep", false, "keep the copies when the agent disconnects")

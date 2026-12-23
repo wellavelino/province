@@ -12,6 +12,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -123,13 +125,20 @@ func loopbacks(services []Service) map[string]string {
 // guest starts the session's sshd. It adds the names to /etc/hosts, in front
 // so that they win, and takes out exactly those lines at the end.
 //
-//	$1 public key, $2 lines for /etc/hosts, $3 PermitListen
+// With $4 it also makes the machine trust that certificate until then.
+//
+//	$1 public key, $2 lines for /etc/hosts, $3 PermitListen, $4 certificate
 const guest = `set -eu
 dir=$(mktemp -d /run/province-door.XXXXXX)
 tag="# province door ${dir##*.}"
+ca=/usr/local/share/ca-certificates/province-door-${dir##*.}.crt
 cleanup() {
   grep -vF "$tag" /etc/hosts >"$dir/hosts" || true
   cat "$dir/hosts" >/etc/hosts
+  if [ -e "$ca" ]; then
+    rm -f "$ca"
+    update-ca-certificates --fresh </dev/null >/dev/null 2>&1 || true
+  fi
   rm -rf "$dir"
 }
 trap cleanup EXIT
@@ -137,6 +146,12 @@ trap 'exit 1' HUP INT TERM
 printf '%s\n' "$1" >"$dir/key"
 { printf '%s\n' "$2" | sed "s/\$/ $tag/"; cat /etc/hosts; } >"$dir/hosts"
 cat "$dir/hosts" >/etc/hosts
+if [ -n "$4" ]; then
+  command -v update-ca-certificates >/dev/null || { echo "a service with a key needs the package ca-certificates in the machine" >&2; exit 1; }
+  mkdir -p "${ca%/*}"
+  printf '%s' "$4" >"$ca"
+  said=$(update-ca-certificates </dev/null 2>&1) || { printf '%s\n' "$said" >&2; exit 1; }
+fi
 mkdir -p /run/sshd
 /usr/sbin/sshd -i -e -f /dev/null -o LogLevel=ERROR -o UsePAM=yes -o StrictModes=no \
   -o HostKey=/etc/ssh/ssh_host_ed25519_key -o AuthorizedKeysFile="$dir/key" \
@@ -148,6 +163,7 @@ mkdir -p /run/sshd
 // Door is an open door of one machine.
 type Door struct {
 	Services []Service
+	Keys     Keys // of the services that need one
 	// Exec runs argv as root in the machine.
 	Exec func(ctx context.Context, stdin io.Reader, stdout io.Writer, argv ...string) error
 	// Dial connects to a service; nil means the network of this computer.
@@ -155,12 +171,16 @@ type Door struct {
 	Logf func(format string, args ...any)
 	// Opened, if not nil, is called once all services can be reached.
 	Opened func()
+
+	roots *x509.CertPool // that a service with a key is checked against; nil means this computer's
 }
 
 const (
 	openTimeout  = 30 * time.Second
 	dialTimeout  = 10 * time.Second
 	closeTimeout = 10 * time.Second
+	// A machine with Java takes long to change what it trusts.
+	trustTimeout = 30 * time.Second
 	// maxConns bounds what a machine can cost this computer. Each connection
 	// holds up to 2 MB that its other end has not read.
 	maxConns = 64
@@ -179,6 +199,15 @@ func (d *Door) Run(ctx context.Context) error {
 	sshPub, err := ssh.NewPublicKey(pub)
 	if err != nil {
 		return err
+	}
+	trust, certs, err := d.certificates()
+	if err != nil {
+		return err
+	}
+	openTimeout, closeTimeout := openTimeout, closeTimeout
+	if trust != "" {
+		openTimeout += trustTimeout
+		closeTimeout += trustTimeout
 	}
 	ips := loopbacks(d.Services)
 	var hosts, listen []string
@@ -208,7 +237,7 @@ func (d *Door) Run(ctx context.Context) error {
 	ended := make(chan error, 1)
 	go func() {
 		err := d.Exec(execCtx, inR, outW, "sh", "-c", guest, "province-door",
-			strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))), strings.Join(hosts, "\n"), strings.Join(listen, " "))
+			strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))), strings.Join(hosts, "\n"), strings.Join(listen, " "), trust)
 		if err == nil {
 			err = errors.New("the session in the machine ended")
 		}
@@ -219,12 +248,15 @@ func (d *Door) Run(ctx context.Context) error {
 	conn := &stdio{outR, inW}
 	// finish ends the session and returns why it had ended before that, if so.
 	finish := func() error {
+		if trust != "" {
+			d.Logf("closing: the machine takes out the certificate, which can take some seconds")
+		}
 		conn.Close()
 		select {
 		case err := <-ended:
 			return err
 		case <-time.After(closeTimeout):
-			d.Logf("warning: the machine did not end the session in %s: its /etc/hosts may still name the services", closeTimeout)
+			d.Logf("warning: the machine did not end the session in %s: its /etc/hosts may still name the services, and it may still trust the certificate for those with a key", closeTimeout)
 			kill()
 			return <-ended
 		}
@@ -263,7 +295,13 @@ func (d *Door) Run(ctx context.Context) error {
 		}
 		d.Logf("%s is open", s)
 		// At once: connections nobody accepts would block the next Listen.
-		wg.Go(func() { d.serve(serving, l, s, slots) })
+		dial := func(ctx context.Context) (net.Conn, error) { return d.dial(ctx, s.Target) }
+		if key, ok := d.Keys[s.Name]; ok {
+			web := d.serveKeyed(s, key, certs[strings.TrimSuffix(s.Name, ".")])
+			defer web.stop()
+			dial = web.connect
+		}
+		wg.Go(func() { d.serve(serving, l, s, slots, dial) })
 	}
 	stop()
 	closed := false
@@ -296,13 +334,43 @@ func (d *Door) Run(ctx context.Context) error {
 	return errors.Join(err, serr)
 }
 
+// certificates makes one for each service with a key, by its name, and returns
+// what the machine has to trust for them: nothing if there are none.
+func (d *Door) certificates() (trust string, certs map[string]tls.Certificate, err error) {
+	var names []string
+	for _, s := range d.Services {
+		if _, ok := d.Keys[s.Name]; ok {
+			names = append(names, strings.TrimSuffix(s.Name, "."))
+		}
+	}
+	if names == nil {
+		return "", nil, nil
+	}
+	ca, err := newAuthority(names)
+	if err != nil {
+		return "", nil, err
+	}
+	certs = map[string]tls.Certificate{}
+	for _, name := range names {
+		if certs[name], err = ca.issue(name); err != nil {
+			return "", nil, err
+		}
+	}
+	return ca.pem, certs, nil
+}
+
+func (d *Door) dial(ctx context.Context, target string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	defer cancel()
+	if d.Dial != nil {
+		return d.Dial(ctx, "tcp", target)
+	}
+	return (&net.Dialer{}).DialContext(ctx, "tcp", target)
+}
+
 // serve connects what the machine opens to s, until the session ends. slots
 // holds one entry per connection of the door.
-func (d *Door) serve(ctx context.Context, l net.Listener, s Service, slots chan struct{}) {
-	dial := d.Dial
-	if dial == nil {
-		dial = (&net.Dialer{}).DialContext
-	}
+func (d *Door) serve(ctx context.Context, l net.Listener, s Service, slots chan struct{}, dial func(context.Context) (net.Conn, error)) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	full := false
@@ -328,9 +396,7 @@ func (d *Door) serve(ctx context.Context, l net.Listener, s Service, slots chan 
 		wg.Go(func() {
 			defer func() { <-slots }()
 			defer discard(in)
-			dctx, cancel := context.WithTimeout(ctx, dialTimeout)
-			out, err := dial(dctx, "tcp", s.Target)
-			cancel()
+			out, err := dial(ctx)
 			if err != nil {
 				d.Logf("%s: no connection: %v", s, err)
 				return

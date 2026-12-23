@@ -258,11 +258,13 @@ func (a *app) groupTunnelCmd() *cobra.Command {
 	return cmd
 }
 
+const keyUsage = "put a key into the machine's calls to a service, <name>=<environment variable>, or <name>=<environment variable>:<header> if it does not go into Authorization (repeatable)"
+
 func (a *app) groupDoorCmd() *cobra.Command {
 	var (
-		envName string
-		to      []string
-		lasts   time.Duration
+		envName  string
+		to, keys []string
+		lasts    time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:   "door <copy>... --env <name> --to <service>:<port>",
@@ -272,7 +274,11 @@ func (a *app) groupDoorCmd() *cobra.Command {
 The copy stays sealed: province makes each connection itself, from this
 computer, so a service on your tailnet or intranet works if you can reach it
 here. Each connection is printed. To send a name to a stand-in instead, use
---to payments.example.com:443=localhost:9000.`,
+--to payments.example.com:443=localhost:9000.
+
+With --key api.example.com=API_KEY the machine never gets the key of that
+service. It calls the service with a placeholder, and province puts in the key
+from the environment variable API_KEY of this computer.`,
 		Args: atLeastArgs(1, "the name of at least one copy"),
 		RunE: a.action(func(cmd *cobra.Command, args []string) error {
 			if envName == "" || len(to) == 0 {
@@ -298,6 +304,11 @@ here. Each connection is printed. To send a name to a stand-in instead, use
 				seen[key] = true
 				services = append(services, s)
 			}
+			secret, err := door.ParseKeys(keys, services, a.deps.Getenv)
+			if err != nil {
+				return err
+			}
+			a.red.Add(secret.Values()...)
 			m, err := a.manager()
 			if err != nil {
 				return err
@@ -309,11 +320,12 @@ here. Each connection is printed. To send a name to a stand-in instead, use
 				ctx, cancel = context.WithTimeout(ctx, lasts)
 				defer cancel()
 			}
-			return m.GroupDoor(ctx, args, envName, services, nil)
+			return m.GroupDoor(ctx, args, envName, services, secret, nil)
 		}),
 	}
 	cmd.Flags().StringVar(&envName, "env", "", "the env whose machine in the copy gets the door")
 	cmd.Flags().StringArrayVar(&to, "to", nil, "a service, <name>:<port> or <name>:<port>=<host>:<port>; repeat for more")
+	cmd.Flags().StringArrayVar(&keys, "key", nil, keyUsage)
 	cmd.Flags().DurationVar(&lasts, "for", 0, "close by itself after this time, such as 10m")
 	return cmd
 }

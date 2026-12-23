@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -88,8 +89,10 @@ func TestGroupMCPKilled(t *testing.T) {
 		write("envs/"+env+"/province.json", `{"name":"`+env+`","kind":"vm","backend":"virtax","host":"vt","instance":"`+id+`","status":"bootstrapped"}`, 0o600)
 	}
 
-	for _, verbose := range []string{"--verbose=false", "--verbose"} {
-		c := exec.Command(bin, verbose, "--config", dir+"/province.yaml", "group", "mcp", "--env", "app", "--env", "db")
+	for i, verbose := range []string{"--verbose=false", "--verbose"} {
+		// Names of its own: the server before still holds its locks for a
+		// moment after its last record is gone.
+		c := exec.Command(bin, verbose, "--config", dir+"/province.yaml", "group", "mcp", "--env", "app", "--env", "db", "--name", fmt.Sprint("run", i))
 		c.Env = append(os.Environ(), "PATH="+dir+"/bin:"+os.Getenv("PATH"))
 		in, err := c.StdinPipe()
 		if err != nil {
@@ -113,7 +116,7 @@ func TestGroupMCPKilled(t *testing.T) {
 		}
 		res, err := s.CallTool(t.Context(), &mcp.CallToolParams{Name: "make_copies", Arguments: map[string]any{"count": 2}})
 		if err != nil || res.IsError {
-			t.Fatalf("make_copies: %+v, %v", res, err)
+			t.Fatalf("make_copies: %s, %v", said(res), err)
 		}
 		records := func() []string {
 			found, err := filepath.Glob(dir + "/envs/.groups/*.json")
@@ -138,4 +141,18 @@ func TestGroupMCPKilled(t *testing.T) {
 			}
 		}
 	}
+}
+
+// said is the text of a tool's answer.
+func said(res *mcp.CallToolResult) string {
+	if res == nil {
+		return ""
+	}
+	var all []string
+	for _, c := range res.Content {
+		if t, ok := c.(*mcp.TextContent); ok {
+			all = append(all, t.Text)
+		}
+	}
+	return strings.Join(all, "\n")
 }

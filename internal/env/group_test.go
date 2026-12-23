@@ -323,11 +323,11 @@ func TestGroupDoorRefusesAndFails(t *testing.T) {
 	}
 	r.m.Virtax = func(config.Host) *virtax.Client { return &virtax.Client{Runner: noSSHD{f}, Log: io.Discard} }
 	own := []door.Service{{Name: "db", Port: 5432, Target: "db:5432"}}
-	if err := r.m.GroupDoor(ctx, []string{"c1"}, "app", own, nil); err == nil || !strings.Contains(err.Error(), "machine db of its own") {
+	if err := r.m.GroupDoor(ctx, []string{"c1"}, "app", own, nil, nil); err == nil || !strings.Contains(err.Error(), "machine db of its own") {
 		t.Errorf("a door over the copy's own db: %v", err)
 	}
 	wiki := []door.Service{{Name: "wiki", Port: 80, Target: "wiki:80"}}
-	err := r.m.GroupDoor(ctx, []string{"c1", "c2"}, "app", wiki, nil)
+	err := r.m.GroupDoor(ctx, []string{"c1", "c2"}, "app", wiki, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "copy c") || strings.Contains(err.Error(), "sshd -i") {
 		t.Errorf("a machine without sshd: %v", err)
 	}

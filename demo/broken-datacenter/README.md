@@ -134,7 +134,7 @@ Four repairs at once ran on the cloud server on 22 December, first with each scr
 
 The run without agents gave the same verdicts, with 406 orders lost in both copies where the shop was restarted. Copying both machines four times took 13 s in the first run and 4 s in the second.
 
-The agents (claude-opus-5-5) had one run before, in the small VM. In both runs, both agents ended the stuck session without restarting the shop and lost no order. A third run gave the same verdicts with more orders waiting: 746 of 843 lost after `restart-shop.sh`, none in the other three copies. The fourth run, the one in the video, was started by an alert: 107 of 773 lost after `restart-shop.sh`, none in the others. In the run in the small VM the program in the machines still named the referee, and one agent saw that. Four copies at once were too much for the small VM.
+The agents (claude-opus-5-5 in these first runs) had one run before, in the small VM. In both runs, both agents ended the stuck session without restarting the shop and lost no order. A third run gave the same verdicts with more orders waiting: 746 of 843 lost after `restart-shop.sh`, none in the other three copies. The fourth and the fifth run were started by an alert: 107 of 773 and 116 of 483 lost after `restart-shop.sh`, none in the others. The fifth is the one in the video. In the sixth, `ask.sh`, one agent made its copies itself and lost no order. In the run in the small VM the program in the machines still named the referee, and one agent saw that. Four copies at once were too much for the small VM.
 
 ## Let an alert start it
 
@@ -150,6 +150,20 @@ province group on-alert r1 r2 r3 r4 --env app --env db --token-file alert.token 
 Then break it. The shop calls itself unhealthy once an order has waited 5 seconds. `watch` sees that within a second and sends an alert, in the form Prometheus Alertmanager uses. Province copies both machines, `repair-all.sh` runs one repair in each copy, and `summary.sh` prints the verdicts. Each agent costs up to $2 of model use (`MAX_USD`). To try it without AI, use two copies and only the two scripts.
 
 Later alerts are ignored until you remove the copies. Remove them only once the shop is repaired, or stop `on-alert` first.
+
+## Let an agent do all of it
+
+In the runs above, somebody else makes the copies and each agent gets one. With `province group mcp` an agent makes them itself. `ask.sh` gives Claude Code the problem and that MCP server, and no other tools. The agent decides how many copies it needs, what to try in each, and when to have one checked. `check.sh` has the referee judge a copy, from outside.
+
+```sh
+./ask.sh                             # after breaking the shop; prints what the agent does, then its report
+```
+
+The receipts must be in this directory (`receipts.jsonl`). The agent has at most three copies at once, and they are removed when it ends. It never touches the stuck shop: its report says what to run there. If Claude Code is on another computer than `province`, start the MCP server over ssh:
+
+```sh
+MCP_COMMAND='ssh server "cd demo/broken-datacenter && province group mcp --env app --env db -- ./check.sh"' ./ask.sh
+```
 
 ## Tests
 
