@@ -714,9 +714,10 @@ func (m *Manager) GroupTunnel(ctx context.Context, name, env string, port, liste
 // GroupDoor lets env's machine in each copy of names reach services, and
 // nothing else outside its copy, until ctx is canceled. The machines stay
 // without network access: province itself connects to the services, from this
-// computer. If one machine's door fails, all close.
+// computer, and puts keys into the calls to theirs. If one machine's door
+// fails, all close.
 // opened, if not nil, is called once all of them can be reached.
-func (m *Manager) GroupDoor(ctx context.Context, names []string, env string, services []door.Service, opened func()) error {
+func (m *Manager) GroupDoor(ctx context.Context, names []string, env string, services []door.Service, keys door.Keys, opened func()) error {
 	if n := repeated(names); n != "" {
 		return errs.Refusedf("copy %s is named twice", n)
 	}
@@ -740,6 +741,7 @@ func (m *Manager) GroupDoor(ctx context.Context, names []string, env string, ser
 		}
 		doors[i] = &door.Door{
 			Services: services,
+			Keys:     keys,
 			Opened: func() {
 				if shut.Add(-1) == 0 && opened != nil {
 					opened()

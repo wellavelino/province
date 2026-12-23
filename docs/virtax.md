@@ -153,8 +153,26 @@ To give the copy a stand-in, name both: `--to payments.example.com:80=localhost:
 - A service that takes uploads is a way out for the copy's data.
 - Do not name a proxy, a VPN or an SSH server: through it, the copy can reach whatever that reaches.
 - Only TCP services are possible. Tailscale's own servers are refused, because the copy holds the original's login, and so are the names of the copy's own machines. A door carries at most 64 connections at once.
-- The door adds lines to the copy's `/etc/hosts` and removes them when it closes. If province is killed, they can stay, and those names then lead nowhere in that copy.
+- The door adds lines to the copy's `/etc/hosts` and removes them when it closes. If province is killed, they can stay, and those names then lead nowhere in that copy. The certificate for services with a [key](#keep-a-services-key-out-of-the-copy) can stay as well. It is of no use to anyone: only that province could sign with it.
 - A program that has already looked up the name may need a restart to see the door.
+
+#### Keep a service's key out of the copy
+
+An agent may have to call a service that needs a key. With `--key`, the copy never gets it:
+
+```sh
+export WIKI_KEY=...    # on your computer
+province group door w1 --env app --to wiki.corp.example:443 --key wiki.corp.example=WIKI_KEY
+```
+
+A program in the copy calls `https://wiki.corp.example` with a placeholder, such as `Authorization: Bearer placeholder`. Province replaces it with the real key on the way and prints that it did. For a key that goes into another header, name the header: `--key git.corp.example=GIT_KEY:Private-Token`. `group mcp` takes `--key` too, and tells the agent that any key will do.
+
+- **The agent must not be able to read your environment.** With `group mcp`, the variable is in the environment of the MCP server, which the agent's program often starts and configures. An agent that can also run commands on your computer could read it there.
+- **It does not hide keys the copy already has.** A copy holds everything the original had in memory and on disk. Give the original a key with few rights, or keep the key out of it and use `--key` only in copies.
+- While the door is open, the copy can do everything the key allows. Use one that can do little, such as read only.
+- Province puts the key only into the header you name, and sends it only to a server that proves with its certificate that it is that service. A service that repeats its caller's key in an answer still gives it to the copy.
+- For this, Province sees the calls to that service, which it otherwise only passes on. The copy trusts a certificate Province makes for the time the door is open, valid for the services with a key only. That needs the package `ca-certificates` in the env. Programs with their own list of authorities, such as Node.js, Firefox and Python's `requests`, must be told to use the system's: `NODE_EXTRA_CA_CERTS` or `REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt`.
+- Only HTTPS with HTTP/1.1 works. A key in the address of a call is not replaced, and neither is a signature made with a key, as Amazon's services use. A parameter in the address with a `;` or a wrong `%` is dropped.
 
 ### Give a copy full internet access
 

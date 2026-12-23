@@ -59,6 +59,8 @@ func TestGroupExecAndTunnel(t *testing.T) {
 		{"door c1 --env web --to wiki:80", 2, "", "it has db"},
 		{"door c1 --env db --to db:5432", 2, "", "machine db of its own"},
 		{"door c1 c1 --env db --to wiki:80", 2, "", "twice"},
+		{"door c1 --env db --to wiki:443 --key wiki=NO_SUCH_KEY", 2, "", "not set"},
+		{"door c1 --env db --to wiki:443 --key pay=NO_SUCH_KEY", 2, "", "no service of that name"},
 		{"destroy c1", 2, "", "--yes"},
 	} {
 		o := w.run(append([]string{"group"}, strings.Fields(c.args)...)...)

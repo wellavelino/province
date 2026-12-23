@@ -58,5 +58,9 @@ wait "$watcher" || true
 jq -rR 'fromjson? | select(.type == "result") | .result // empty' "$out/agent.jsonl" >"$out/report.md"
 echo
 cat "$out/report.md"
+grep -q '"type":"tool_use"' "$out/agent.jsonl" || {
+  echo "the agent never asked for a copy, see $out" >&2
+  exit 1
+}
 [ "$status" -eq 0 ] || echo "the agent ended with exit code $status, see $out" >&2
 exit "$status"
