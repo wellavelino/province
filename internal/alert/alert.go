@@ -233,7 +233,7 @@ func (s *Server) handle(ctx context.Context, in *Incident) {
 	s.update(func() { in.State, in.Fork = Running, fork })
 	if err := s.Then(ctx, fork); err != nil {
 		if ctx.Err() != nil {
-			s.Logf("stopped the command")
+			s.Logf("stopped the command; the copies are kept")
 		} else {
 			s.Logf("the command failed: %v", err)
 		}

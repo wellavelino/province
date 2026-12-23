@@ -55,8 +55,8 @@ Province pauses all the envs, captures each, and lets them run again. So no copy
 
 Each copy has a virtax network of its own. Its machines find each other by the names of the envs, `app` and `db` here. The envs have those names on their own network too, if this version of province created them: use the names, not addresses, because every machine in a copy has a new address. A connection that was open between the machines is dead in the copy, and the programs must connect again.
 
-- A copy keeps the originals' identities: Tailscale login, SSH host keys and machine ID. That is safe only because it never gets internet access. Do not open it with `vx machine egress`: two machines online with one Tailscale login break each other.
-- Without internet access you cannot install anything in a copy, and it is not on your tailnet. Put the tools you need in the envs first, use `group exec` and `group tunnel`, or open a [door](#let-a-copy-reach-one-service) to one service.
+- A copy keeps the originals' identities: Tailscale login, SSH host keys and machine ID. That is safe only while it has no internet access: two machines online with one Tailscale login break each other. So do not open it with `vx machine egress` yourself. [`group open`](#give-a-copy-full-internet-access) removes the login first.
+- Without internet access you cannot install anything in a copy, and it is not on your tailnet. Put the tools you need in the envs first, use `group exec` and `group tunnel`, open a [door](#let-a-copy-reach-the-services-you-choose) to the services it needs, or give it [full internet access](#give-a-copy-full-internet-access).
 - A program that keeps its own cache of name lookups may go on using an old address in a copy.
 - `group exec` runs as root and ends with the command's exit code, except that 125 becomes 1. It passes stdin on, but gives no terminal; for a shell, use `vx machine exec` with a machine id from `group show`.
 - Copies hold everything that was in the envs' memory and disk, tokens included. `group destroy` removes them.
@@ -93,12 +93,49 @@ Anything else that can send a `POST` with the header `Authorization: Bearer <tok
 - Ctrl-C ends the command too, and keeps the copies. During the copying it lets the envs run again and removes what was begun. Nothing starts `on-alert` again after a reboot: use a service manager for that.
 - A program that has already crashed has no memory left to copy. For that, keep a [snapshot](#snapshot-and-rollback) of each env.
 
-### Let a copy reach one service
+### Let an agent ask for copies
+
+`province group mcp` is an [MCP](https://modelcontextprotocol.io) server. An AI agent that supports MCP starts it and can then make copies of your running system by itself, for example one for each idea it wants to try:
+
+```sh
+claude mcp add shop -- province group mcp --env app --env db --max 3 -- ./check.sh
+```
+
+| Tool | What it does |
+|---|---|
+| `make_copies` | Copies all the envs, as they are at one moment, one or more times. |
+| `list_copies` | Lists its copies and what they can reach. |
+| `run` | Runs a command line as root in one machine of a copy, for at most 10 minutes. The agent gets the first and last 10,000 bytes of the output. |
+| `check` | Runs your check on a copy. It is there only if you give one after `--`. |
+| `throw_away` | Removes copies. |
+
+You set the limits, and the agent cannot change them:
+
+- It copies only the envs you name with `--env`, and has at most `--max` copies at once (3 if you don't say).
+- It reaches only copies it made itself in this session, not the originals and not other people's copies. This holds for these tools: an agent that also has a shell on your computer can do there what you can.
+- The originals stand still for a moment for each `make_copies`, so it works at most once a minute.
+- A copy reaches nothing outside itself, unless you name services with `--door app=wiki.corp.example:443`, repeated for each service, or give all copies [full internet access](#give-a-copy-full-internet-access) with `--internet`. [What to watch out for](#let-a-copy-reach-the-services-you-choose) applies here too.
+- When the agent disconnects, its copies are removed. `--keep` leaves them. If `province` itself is killed or the computer goes down, remove them with `province group destroy`.
+
+The check is a command of yours. It runs on your computer, outside the copy, so the agent cannot change it. It gets the copy's name in `PROVINCE_COPY` and the moment of the copy in `PROVINCE_TAKEN_AT`, and exits with 0 if the copy is right. The agent sees what it prints. For example:
+
+```sh
+#!/bin/sh
+# check.sh: the app answers, and the database takes new orders
+province group exec "$PROVINCE_COPY" app -- curl -fsS localhost:8080/health &&
+  province group exec "$PROVINCE_COPY" db -- psql -U postgres shop -c 'begin; insert into orders default values; rollback'
+```
+
+The agent sees what is in the copies: real data goes to the company that runs the model. What the agent does is on stderr, which most agents keep in a log.
+
+### Let a copy reach the services you choose
 
 Some repairs need something from outside: a package mirror, an internal wiki, a test API. `province group door` connects a machine of a copy to the services you name, and to no others, until Ctrl-C:
 
 ```sh
-province group door w1 w2 --env app --to wiki.corp.example:443 --for 30m
+province group door w1 --env app --to wiki.corp.example:443    # one service
+province group door w2 --env app --for 30m \
+  --to wiki.corp.example:443 --to mirror.corp.example:443 --to logs.corp.example:9200   # as many as it needs
 ```
 
 The copy still has no network to the outside. Province makes each connection itself, from the computer you run it on, and passes the data on through virtax's channel to the machine. So a service on your tailnet or intranet works in the copy if it works on your computer, under the same name and with its normal TLS certificate, and the copy never joins that network. Province prints each connection with the bytes that went each way:
@@ -118,6 +155,30 @@ To give the copy a stand-in, name both: `--to payments.example.com:80=localhost:
 - Only TCP services are possible. Tailscale's own servers are refused, because the copy holds the original's login, and so are the names of the copy's own machines. A door carries at most 64 connections at once.
 - The door adds lines to the copy's `/etc/hosts` and removes them when it closes. If province is killed, they can stay, and those names then lead nowhere in that copy.
 - A program that has already looked up the name may need a restart to see the door.
+
+### Give a copy full internet access
+
+If a list of services is not enough, for example because an agent must install packages or search the web:
+
+```sh
+province group open w1
+```
+
+Province first removes the original's Tailscale login, SSH host keys and machine ID from every machine of the copy. Only when all of them have confirmed it does it open the internet for them. If one doesn't, none is opened. It cannot be closed again: throw the copy away when you are done.
+
+- Everything that was waiting in the copy can now go out: emails, payments, jobs. The passwords in it are the real ones, and so is every service they open. Prefer a list of services where it will do.
+- The copy is not on your tailnet. Use a door for services there. Open the copy first and then the door: `group open` ends a door that is open already.
+- Open a copy before you let an AI agent or anyone else work in it. The confirmation comes from the machine itself, and someone who was root there could have kept the login.
+- `tailscale` and `sshd` are stopped in the copy. Use `group exec` or `group tunnel` to get in.
+- With `group mcp`, only you can switch this on, with `--internet`. The agent has no tool for it.
+
+### Measure it
+
+[scripts/virtax-lab/bench.py](../scripts/virtax-lab/bench.py) copies envs of yours again and again and prints how long each step took, and how much of that was virtax's work and how much Province's own. The envs stand still for a moment in every run.
+
+```sh
+scripts/virtax-lab/bench.py --env app --env db --copies 1,2,4 --runs 5
+```
 
 ## How it differs from Incus
 

@@ -26,7 +26,7 @@ import (
 
 func (a *app) groupCmd() *cobra.Command {
 	c := &cobra.Command{Use: "group", Short: "Copy running environments together, each copy on a sealed network (virtax hosts)"}
-	c.AddCommand(a.groupForkCmd(), a.groupOnAlertCmd(), a.groupListCmd(), a.groupShowCmd(), a.groupExecCmd(), a.groupTunnelCmd(), a.groupDoorCmd(), a.groupDestroyCmd())
+	c.AddCommand(a.groupForkCmd(), a.groupOnAlertCmd(), a.groupOpenCmd(), a.groupMCPCmd(), a.groupListCmd(), a.groupShowCmd(), a.groupExecCmd(), a.groupTunnelCmd(), a.groupDoorCmd(), a.groupDestroyCmd())
 	return c
 }
 
@@ -90,7 +90,11 @@ func printGroup(w io.Writer, g *env.GroupCopy) {
 	}
 	fmt.Fprintf(w, "%s (%s, network %s%s)\n", g.Name, g.Host, dash(g.Network), state)
 	for _, gm := range g.Machines {
-		fmt.Fprintf(w, "  %s  %s\n", gm.Env, dash(gm.Instance))
+		internet := ""
+		if gm.Internet {
+			internet = "  full internet access"
+		}
+		fmt.Fprintf(w, "  %s  %s%s\n", gm.Env, dash(gm.Instance), internet)
 	}
 }
 
@@ -121,13 +125,15 @@ func (a *app) groupListCmd() *cobra.Command {
 					return
 				}
 				tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-				fmt.Fprintln(tw, "NAME\tHOST\tENVS\tCREATED\tREADY")
+				fmt.Fprintln(tw, "NAME\tHOST\tENVS\tCREATED\tREADY\tINTERNET")
 				for _, g := range copies {
 					var envs []string
+					internet := false
 					for _, gm := range g.Machines {
 						envs = append(envs, gm.Env)
+						internet = internet || gm.Internet
 					}
-					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%t\n", g.Name, g.Host, strings.Join(envs, ","), g.CreatedAt.Format("2006-01-02 15:04"), g.Ready)
+					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%t\t%t\n", g.Name, g.Host, strings.Join(envs, ","), g.CreatedAt.Format("2006-01-02 15:04"), g.Ready, internet)
 				}
 				tw.Flush()
 			})
@@ -312,6 +318,30 @@ here. Each connection is printed. To send a name to a stand-in instead, use
 	return cmd
 }
 
+func (a *app) groupOpenCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "open <copy>...",
+		Short: "Give copies full internet access, after removing the originals' Tailscale login and SSH host keys from them",
+		Long: `Give copies full internet access. The copies wake up in the middle of the
+originals' work with their real passwords, so they may send the emails and
+payments that were waiting once more. To let a copy reach only some services,
+use group door.`,
+		Args: atLeastArgs(1, "the name of at least one copy"),
+		RunE: a.action(func(cmd *cobra.Command, args []string) error {
+			m, err := a.manager()
+			if err != nil {
+				return err
+			}
+			if err := m.GroupOpen(cmd.Context(), args); err != nil {
+				return err
+			}
+			return a.emit(map[string]any{"opened": args}, func(w io.Writer) {
+				fmt.Fprintf(w, "Opened %s\n", strings.Join(args, ", "))
+			})
+		}),
+	}
+}
+
 func (a *app) groupOnAlertCmd() *cobra.Command {
 	var (
 		envs              []string
@@ -390,7 +420,7 @@ moment of the copy in PROVINCE_TAKEN_AT.`,
 			}
 			if len(argv) > 0 {
 				s.Then = func(ctx context.Context, fork any) error {
-					return a.runOnAlert(ctx, argv, names, fork.(*env.GroupForkResult).TakenAt)
+					return runCommand(ctx, argv, a.stderr, "PROVINCE_COPIES="+strings.Join(names, " "), takenAtVar(fork.(*env.GroupForkResult).TakenAt))
 				}
 			}
 			l, err := net.Listen("tcp", listen)
@@ -412,12 +442,16 @@ moment of the copy in PROVINCE_TAKEN_AT.`,
 	return cmd
 }
 
-// runOnAlert runs argv, with its output on stderr, until ctx is canceled: then
-// it and what it started get a SIGTERM, and 10 s later a SIGKILL.
-func (a *app) runOnAlert(ctx context.Context, argv, copies []string, takenAt time.Time) error {
+// takenAtVar tells a command the moment that a copy is from.
+func takenAtVar(t time.Time) string { return "PROVINCE_TAKEN_AT=" + t.Format(time.RFC3339Nano) }
+
+// runCommand runs a command of the user's with vars added to its environment
+// and all its output to out. When ctx is canceled it and what it started get a
+// SIGTERM, and a SIGKILL if they are still there 10 to 20 s later.
+func runCommand(ctx context.Context, argv []string, out io.Writer, vars ...string) error {
 	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	c.Env = append(os.Environ(), "PROVINCE_COPIES="+strings.Join(copies, " "), "PROVINCE_TAKEN_AT="+takenAt.Format(time.RFC3339Nano))
-	c.Stdout, c.Stderr = a.stderr, a.stderr
+	c.Env = append(os.Environ(), vars...)
+	c.Stdout, c.Stderr = out, out
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGTERM) }
 	c.WaitDelay = 10 * time.Second

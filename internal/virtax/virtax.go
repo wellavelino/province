@@ -328,6 +328,11 @@ func (c *Client) StartCopy(ctx context.Context, point string, s MachineSpec) (st
 		"--egress", NetDevice+"=none")
 }
 
+// CloseEgress keeps machine id from sending anything to the internet.
+func (c *Client) CloseEgress(ctx context.Context, id string) error {
+	return c.vx(ctx, io.Discard, "machine", "egress", id, NetDevice, "--none")
+}
+
 // OpenEgress lets machine id reach the internet.
 func (c *Client) OpenEgress(ctx context.Context, id string) error {
 	return c.vx(ctx, io.Discard, "machine", "egress", id, NetDevice, "--all")
