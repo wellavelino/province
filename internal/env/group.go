@@ -1,6 +1,7 @@
 package env
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,8 +13,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/wellavelino/province/internal/bootstrap"
 	"github.com/wellavelino/province/internal/config"
 	"github.com/wellavelino/province/internal/door"
 	"github.com/wellavelino/province/internal/errs"
@@ -38,10 +41,15 @@ type GroupCopy struct {
 	Ready bool `json:"ready"`
 }
 
+// ID tells the copy from a later one with the same name.
+func (g *GroupCopy) ID() string { return g.CreatedAt.Format(time.RFC3339Nano) }
+
 // GroupMachine is the copy of one env.
 type GroupMachine struct {
 	Env      string `json:"env"`
 	Instance string `json:"instance"`
+	// Internet is true once the machine may reach the internet.
+	Internet bool `json:"internet"`
 }
 
 // GroupForkResult is the outcome of group fork.
@@ -242,6 +250,18 @@ func (m *Manager) GroupForkCheck(ctx context.Context, envs, names []string) erro
 	return nil
 }
 
+// GroupID returns the ID of copy name, or "" if there is none.
+func (m *Manager) GroupID(name string) (string, error) {
+	g, err := m.readGroup(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return g.ID(), nil
+}
+
 // GroupHeld returns those of names that a copy has.
 func (m *Manager) GroupHeld(names []string) ([]string, error) {
 	copies, err := m.GroupList()
@@ -257,9 +277,10 @@ func (m *Manager) GroupHeld(names []string) ([]string, error) {
 // GroupFork copies running envs, memory included, as they all were at one
 // moment, once for each of names. Each copy has a network of its own, on which
 // its machines find each other by the envs' names. A copy keeps the envs'
-// identities, Tailscale logins included, so it never gets internet access. All
-// copies are made, or none.
-func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (_ *GroupForkResult, err error) {
+// identities, Tailscale logins included, so it has no internet access: GroupOpen
+// gives it that. All copies are made, or none. With an error, the
+// result is nil or has only the copies that could not be removed again.
+func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (out *GroupForkResult, err error) {
 	start := m.Now()
 	if err := checkGroupNames(envs, names); err != nil {
 		return nil, err
@@ -292,7 +313,7 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (_ *Group
 			return nil, err
 		}
 		defer unlock()
-		if src[i], b, c, err = m.groupSource(ctx, env); err != nil {
+		if src[i], b, c, err = m.virtaxEnv(env, "group fork"); err != nil {
 			return nil, err
 		}
 		if err := sameHost(src[0], src[i]); err != nil {
@@ -301,11 +322,17 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (_ *Group
 	}
 	for _, g := range copies {
 		g.Host = b.h.Name
-		for _, env := range envs {
-			if err := b.checkLeftovers(ctx, c, &Metadata{Name: g.machineLabel(env)}); err != nil {
-				return nil, err
-			}
+	}
+	if err := inParallel(len(envs)*(1+len(copies)), func(i int) error {
+		k := i % len(envs)
+		if i < len(envs) {
+			_, err := m.runningGuest(ctx, src[k], "group fork")
+			return err
 		}
+		g := copies[i/len(envs)-1]
+		return b.checkLeftovers(ctx, c, &Metadata{Name: g.machineLabel(envs[k])})
+	}); err != nil {
+		return nil, err
 	}
 
 	res := &GroupForkResult{Host: b.h.Name, Envs: envs, PausedMs: map[string]int64{}, Copies: copies, Warnings: []string{}, Timings: map[string]int64{}}
@@ -322,10 +349,12 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (_ *Group
 			return
 		}
 		all := []error{err}
+		out = &GroupForkResult{}
 		for _, g := range copies {
 			ctx, cancel := virtax.CleanupContext(ctx)
 			defer cancel()
 			if derr := m.destroyGroup(ctx, b, c, g); derr != nil {
+				out.Copies = append(out.Copies, g)
 				all = append(all, fmt.Errorf("copy %s is not fully removed; run `province group destroy %s --yes`: %w", g.Name, g.Name, derr))
 			}
 		}
@@ -358,7 +387,14 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (_ *Group
 		return nil, err
 	}
 	m.logf("%s run again; saving their state", strings.Join(envs, ", "))
-	if err = inParallel(len(points), func(i int) error { return c.WaitPoint(ctx, points[i]) }); err != nil {
+	boots := make([]string, len(points))
+	if err = inParallel(len(points), func(i int) (err error) {
+		if err := c.WaitPoint(ctx, points[i]); err != nil {
+			return err
+		}
+		boots[i], err = c.BootDisk(ctx, points[i])
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	timed("save")
@@ -367,7 +403,7 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (_ *Group
 	var mu sync.Mutex // guards the copies' machines
 	if err = inParallel(len(copies)*len(envs), func(i int) error {
 		g, k := copies[i/len(envs)], i%len(envs)
-		_, err := b.startCopy(ctx, c, points[k], virtax.MachineSpec{
+		_, err := b.startCopy(ctx, c, points[k], boots[k], virtax.MachineSpec{
 			Name: g.machineName(envs[k]), Env: g.machineLabel(envs[k]), KnownAs: envs[k], Network: g.Network,
 		}, func(id string) error {
 			mu.Lock()
@@ -492,21 +528,25 @@ func (m *Manager) GroupDestroy(ctx context.Context, names []string) (*GroupDestr
 			return res, err
 		}
 	}
-	var failed []error
-	for _, g := range copies {
-		b, c, err := m.groupBackend(ctx, g)
+	failed := make([]error, len(copies))
+	_ = inParallel(len(copies), func(i int) error {
+		b, c, err := m.groupBackend(ctx, copies[i])
 		if err == nil {
-			err = m.destroyGroup(ctx, b, c, g)
+			err = m.destroyGroup(ctx, b, c, copies[i])
 		}
-		if err != nil {
-			failed = append(failed, fmt.Errorf("copy %s is not fully removed: %w", g.Name, err))
+		failed[i] = err
+		return nil
+	})
+	for i, g := range copies {
+		if failed[i] != nil {
+			failed[i] = fmt.Errorf("copy %s is not fully removed: %w", g.Name, failed[i])
 			continue
 		}
 		m.logf("destroyed copy %s", g.Name)
 		res.Destroyed = append(res.Destroyed, g.Name)
 	}
-	if len(failed) > 0 {
-		return res, &errs.Error{Kind: errs.Failed, Err: errors.Join(failed...)}
+	if err := errors.Join(failed...); err != nil {
+		return res, &errs.Error{Kind: errs.Failed, Err: err}
 	}
 	return res, nil
 }
@@ -565,6 +605,92 @@ func (m *Manager) groupMachine(name, env string) (*virtax.Client, string, error)
 	return c, g.Machines[i].Instance, err
 }
 
+// GroupOpen gives every machine of copies full internet access. A copy holds
+// the envs' identities, and two machines online with one Tailscale login break
+// each other. So they are removed first, and nothing is opened until every
+// machine has confirmed that they are gone. What fails is closed again.
+func (m *Manager) GroupOpen(ctx context.Context, names []string) error {
+	if n := repeated(names); n != "" {
+		return errs.Refusedf("copy %s is named twice", n)
+	}
+	type machine struct {
+		g *GroupCopy
+		c *virtax.Client
+		*GroupMachine
+	}
+	var all, twins []machine // twins still have the originals' identity
+	for _, name := range names {
+		unlock, err := m.lockGroup(name)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		g, err := m.GroupShow(name)
+		if err != nil {
+			return err
+		}
+		for i := range g.Machines {
+			gm := &g.Machines[i]
+			c, _, err := m.groupMachine(name, gm.Env)
+			if err != nil {
+				return err
+			}
+			all = append(all, machine{g, c, gm})
+			if !gm.Internet {
+				twins = append(twins, machine{g, c, gm})
+			}
+		}
+	}
+	record := func(internet bool) error {
+		for _, t := range twins {
+			t.Internet = internet
+		}
+		var failed []error
+		for _, t := range twins {
+			failed = append(failed, m.writeGroup(t.g))
+		}
+		return errors.Join(failed...)
+	}
+	m.logf("removing the originals' logins from %s", strings.Join(names, ", "))
+	if err := inParallel(len(twins), func(i int) error {
+		t := twins[i]
+		var out strings.Builder
+		err := t.c.Exec(ctx, t.Instance, bytes.NewReader(bootstrap.IdentityScript()), &out, "bash", "-s")
+		if err == nil && !bootstrap.IdentityReset(out.String()) {
+			err = errors.New("the machine did not confirm it")
+		}
+		if err != nil {
+			return fmt.Errorf("copy %s, env %s stays without internet access, because the original's identity could not be removed: %w", t.g.Name, t.Env, err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	// Recorded first: a province that is killed here leaves a record that says
+	// too much, not too little. Once more opens what is not open yet.
+	err := record(true)
+	if err == nil {
+		err = inParallel(len(all), func(i int) error { return all[i].c.OpenEgress(ctx, all[i].Instance) })
+	}
+	if err == nil {
+		m.logf("%s: full internet access", strings.Join(names, ", "))
+		return nil
+	}
+	clean, cancel := virtax.CleanupContext(ctx)
+	defer cancel()
+	cerr := inParallel(len(twins), func(i int) error {
+		t := twins[i]
+		if err := t.c.CloseEgress(clean, t.Instance); err != nil {
+			return fmt.Errorf("copy %s, env %s may have internet access now: %w", t.g.Name, t.Env, err)
+		}
+		return nil
+	})
+	if cerr == nil {
+		cerr = record(false)
+	}
+	return errors.Join(err, cerr)
+}
+
 // GroupExec runs argv as root in env's machine of copy name. The error of a
 // command that failed holds a *run.ExitError with its exit code.
 func (m *Manager) GroupExec(ctx context.Context, name, env string, stdin io.Reader, stdout, stderr io.Writer, argv ...string) error {
@@ -589,11 +715,14 @@ func (m *Manager) GroupTunnel(ctx context.Context, name, env string, port, liste
 // nothing else outside its copy, until ctx is canceled. The machines stay
 // without network access: province itself connects to the services, from this
 // computer. If one machine's door fails, all close.
-func (m *Manager) GroupDoor(ctx context.Context, names []string, env string, services []door.Service) error {
+// opened, if not nil, is called once all of them can be reached.
+func (m *Manager) GroupDoor(ctx context.Context, names []string, env string, services []door.Service, opened func()) error {
 	if n := repeated(names); n != "" {
 		return errs.Refusedf("copy %s is named twice", n)
 	}
 	doors := make([]*door.Door, len(names))
+	var shut atomic.Int64
+	shut.Store(int64(len(names)))
 	for i, name := range names {
 		c, id, err := m.groupMachine(name, env)
 		if err != nil {
@@ -611,6 +740,11 @@ func (m *Manager) GroupDoor(ctx context.Context, names []string, env string, ser
 		}
 		doors[i] = &door.Door{
 			Services: services,
+			Opened: func() {
+				if shut.Add(-1) == 0 && opened != nil {
+					opened()
+				}
+			},
 			Exec: func(ctx context.Context, stdin io.Reader, stdout io.Writer, argv ...string) error {
 				return (&virtax.Client{Runner: c.Runner}).Session(ctx, id, stdin, stdout, argv...)
 			},

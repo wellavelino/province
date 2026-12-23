@@ -18,14 +18,29 @@ online() {
     timeout 3 bash -c ': </dev/tcp/1.1.1.1/443' 2>/dev/null
 }
 
-# pids prints the processes named $1. The image may have no pgrep.
+# ended reports whether no thread of process $1 is left. The first one can have
+# ended while others run.
+ended() {
+  local f stat
+  for f in /proc/"$1"/task/[0-9]*/stat; do
+    { read -r stat <"$f"; } 2>/dev/null || continue
+    case ${stat##*) } in
+      [ZX]*) ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
+# pids prints the processes named $1. The image may have no pgrep. One that has
+# ended, and that its parent has not collected yet, does not count: no signal
+# removes it.
 pids() {
-  local f name
-  for f in /proc/[0-9]*/comm; do
-    if { read -r name <"$f"; } 2>/dev/null && [ "$name" = "$1" ]; then
-      f=${f%/comm}
-      echo "${f#/proc/}"
-    fi
+  local f stat name
+  for f in /proc/[0-9]*/stat; do
+    { read -r stat <"$f"; } 2>/dev/null || continue
+    name=${stat#*(}
+    name=${name%)*} # the name itself can hold a )
+    if [ "$name" = "$1" ] && ! ended "${stat%% *}"; then echo "${stat%% *}"; fi
   done
 }
 

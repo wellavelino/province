@@ -118,7 +118,7 @@ func TestGroupFork(t *testing.T) {
 	}
 	g, err := r.m.GroupShow("c2")
 	if err != nil || !g.Ready || g.Network != "w2" || len(g.Points) != 0 ||
-		!slices.Equal(g.Machines, []GroupMachine{{"app", "a2"}, {"db", "b2"}}) {
+		!slices.Equal(g.Machines, []GroupMachine{{Env: "app", Instance: "a2"}, {Env: "db", Instance: "b2"}}) {
 		t.Fatalf("record = %+v, %v", g, err)
 	}
 	if list, err := r.m.GroupList(); err != nil || len(list) != 2 || list[0].Name != "c1" {
@@ -323,11 +323,11 @@ func TestGroupDoorRefusesAndFails(t *testing.T) {
 	}
 	r.m.Virtax = func(config.Host) *virtax.Client { return &virtax.Client{Runner: noSSHD{f}, Log: io.Discard} }
 	own := []door.Service{{Name: "db", Port: 5432, Target: "db:5432"}}
-	if err := r.m.GroupDoor(ctx, []string{"c1"}, "app", own); err == nil || !strings.Contains(err.Error(), "machine db of its own") {
+	if err := r.m.GroupDoor(ctx, []string{"c1"}, "app", own, nil); err == nil || !strings.Contains(err.Error(), "machine db of its own") {
 		t.Errorf("a door over the copy's own db: %v", err)
 	}
 	wiki := []door.Service{{Name: "wiki", Port: 80, Target: "wiki:80"}}
-	err := r.m.GroupDoor(ctx, []string{"c1", "c2"}, "app", wiki)
+	err := r.m.GroupDoor(ctx, []string{"c1", "c2"}, "app", wiki, nil)
 	if err == nil || !strings.Contains(err.Error(), "copy c") || strings.Contains(err.Error(), "sshd -i") {
 		t.Errorf("a machine without sshd: %v", err)
 	}
@@ -355,5 +355,75 @@ func TestGroupForkCheckAndHeld(t *testing.T) {
 	}
 	if held, err := r.m.GroupHeld([]string{"c2", "c1"}); err != nil || !slices.Equal(held, []string{"c1"}) {
 		t.Errorf("held %v, %v", held, err)
+	}
+}
+
+func TestGroupOpen(t *testing.T) {
+	const reset = "PROVINCE_IDENTITY_RESET=1\n"
+	for name, tc := range map[string]struct {
+		app, db runtest.Response // of the identity script
+		egress  runtest.Response // of opening db
+		err     string
+	}{
+		"opened":        {app: runtest.Response{Stdout: reset}, db: runtest.Response{Stdout: reset}},
+		"not confirmed": {app: runtest.Response{Stdout: reset}, db: runtest.Response{Stdout: "?"}, err: "did not confirm"},
+		"failed":        {app: runtest.Response{Stdout: reset}, db: runtest.Response{Stdout: reset, Code: 1}, err: "env db stays without"},
+		"not opened":    {app: runtest.Response{Stdout: reset}, db: runtest.Response{Stdout: reset}, egress: runtest.Response{Code: 4}, err: "egress"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, f := newGroupRig(t, func(f *runtest.Fake) {
+				f.On(vx("machine exec a1 --no-terminal --input -- bash -s"), tc.app)
+				f.On(vx("machine exec b1 --no-terminal --input -- bash -s"), tc.db)
+				f.On(vx("machine egress b1 eth0 --all"), tc.egress)
+				f.On(vx("machine egress"), runtest.Response{})
+			})
+			if _, err := r.m.GroupFork(ctx, []string{"app", "db"}, []string{"c1"}); err != nil {
+				t.Fatal(err)
+			}
+			err := r.m.GroupOpen(ctx, []string{"c1"})
+			g, serr := r.m.GroupShow("c1")
+			if serr != nil {
+				t.Fatal(serr)
+			}
+			cmds := f.Commands()
+			ran := func(cmd string) bool { return slices.Contains(cmds, "vx "+cmd) }
+			open := g.Machines[0].Internet || g.Machines[1].Internet
+			switch {
+			case tc.err == "":
+				if err != nil || !open || index(t, cmds, "vx machine egress") < last(t, cmds, "vx machine exec b1") ||
+					!ran("machine egress a1 eth0 --all") || !ran("machine egress b1 eth0 --all") {
+					t.Fatalf("%v, %+v\n%s", err, g, strings.Join(cmds, "\n"))
+				}
+				// Once more opens them again, but the identity is gone already.
+				if err := r.m.GroupOpen(ctx, []string{"c1"}); err != nil || slices.Contains(f.Commands()[len(cmds):], cmds[last(t, cmds, "vx machine exec b1")]) {
+					t.Errorf("once more: %v, %q", err, f.Commands()[len(cmds):])
+				}
+			case err == nil || !strings.Contains(err.Error(), tc.err) || open:
+				t.Fatalf("%v, %+v; want %q", err, g, tc.err)
+			case tc.egress.Code == 0: // nothing may be opened
+				if ran("machine egress a1 eth0 --all") {
+					t.Error("one machine got internet access")
+				}
+			case !ran("machine egress a1 eth0 --none") || !ran("machine egress b1 eth0 --none"):
+				t.Errorf("not closed again:\n%s", strings.Join(cmds, "\n"))
+			}
+		})
+	}
+}
+
+func TestGroupForkReturnsWhatItCouldNotRemove(t *testing.T) {
+	r, _ := newGroupRig(t, func(f *runtest.Fake) {
+		f.On(vx("machine create db2"), runtest.Response{Code: 1}) // c2 fails
+		f.On(vx("machine remove a1"), runtest.Response{Code: 1})  // and c1 stays
+	})
+	res, err := r.m.GroupFork(ctx, []string{"app", "db"}, []string{"c1", "c2"})
+	if err == nil || res == nil || len(res.Copies) != 1 || res.Copies[0].Name != "c1" {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	if id, err := r.m.GroupID("c1"); err != nil || id != res.Copies[0].ID() {
+		t.Errorf("id %q, %v; want %q", id, err, res.Copies[0].ID())
+	}
+	if id, err := r.m.GroupID("c2"); err != nil || id != "" {
+		t.Errorf("c2 is still there: %q, %v", id, err)
 	}
 }

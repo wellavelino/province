@@ -170,8 +170,8 @@ func (b virtaxBackend) others(ctx context.Context, md *Metadata) ([]string, erro
 // disk, with its internet access blocked, and waits until it runs commands.
 // made, if not nil, is called with its id first, to record it. On failure it
 // removes what it made; the id is returned with the error if that failed too.
-func (b virtaxBackend) startCopy(ctx context.Context, c *virtax.Client, point string, s virtax.MachineSpec, made func(id string) error) (id string, err error) {
-	disk, err := c.CopyBootDisk(ctx, point, s.Name, s.Env)
+func (b virtaxBackend) startCopy(ctx context.Context, c *virtax.Client, point, boot string, s virtax.MachineSpec, made func(id string) error) (id string, err error) {
+	disk, err := c.CopyDisk(ctx, boot, s.Name, s.Env)
 	if err != nil {
 		return "", err
 	}

@@ -13,8 +13,9 @@ port=${PORT:-18000} # and up: each repair uses two
 
 pids=()
 trap '[ ${#pids[@]} -eq 0 ] || kill "${pids[@]}" 2>/dev/null || true' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# A second signal must not cut this short.
+trap 'trap "" INT TERM; exit 130' INT
+trap 'trap "" INT TERM; exit 143' TERM
 for copy in "${copies[@]}"; do
   BEFORE=$PROVINCE_TAKEN_AT "$here/repair.sh" "$copy" "$1" "$port" &
   pids+=($!)

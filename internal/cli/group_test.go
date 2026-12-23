@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,17 +99,16 @@ func TestGroupOnAlertRefusals(t *testing.T) {
 	}
 }
 
-func TestRunOnAlert(t *testing.T) {
+func TestRunCommand(t *testing.T) {
 	var out strings.Builder
-	a := &app{stderr: &out}
 	at := time.Date(2026, 12, 23, 9, 0, 0, 5e6, time.UTC)
-	if err := a.runOnAlert(t.Context(), []string{"sh", "-c", `echo "$PROVINCE_COPIES at $PROVINCE_TAKEN_AT"`}, []string{"r1", "r2"}, at); err != nil {
+	if err := runCommand(t.Context(), []string{"sh", "-c", `echo "$PROVINCE_COPIES at $PROVINCE_TAKEN_AT"`}, &out, "PROVINCE_COPIES=r1 r2", takenAtVar(at)); err != nil {
 		t.Fatal(err)
 	}
 	if want := "r1 r2 at 2026-12-23T09:00:00.005Z\n"; out.String() != want {
 		t.Errorf("%q, want %q", out.String(), want)
 	}
-	if err := a.runOnAlert(t.Context(), []string{"false"}, nil, at); err == nil {
+	if err := runCommand(t.Context(), []string{"false"}, io.Discard); err == nil {
 		t.Error("a command that failed gave no error")
 	}
 
@@ -126,7 +126,7 @@ func TestRunOnAlert(t *testing.T) {
 		}
 	}()
 	began := time.Now()
-	if err := a.runOnAlert(ctx, []string{"sh", "-c", child + " wait"}, nil, at); err == nil {
+	if err := runCommand(ctx, []string{"sh", "-c", child + " wait"}, io.Discard); err == nil {
 		t.Error("a canceled command gave no error")
 	}
 	if d := time.Since(began); d > 5*time.Second {
@@ -135,7 +135,7 @@ func TestRunOnAlert(t *testing.T) {
 	if _, err := os.Stat(cleaned); err != nil {
 		t.Errorf("the child was killed during its cleanup: %v", err)
 	}
-	if err := a.runOnAlert(ctx, []string{"true"}, nil, at); err == nil {
+	if err := runCommand(ctx, []string{"true"}, io.Discard); err == nil {
 		t.Error("a command started after the cancel")
 	}
 }

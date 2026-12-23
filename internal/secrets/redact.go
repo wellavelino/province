@@ -56,12 +56,26 @@ func (r *Redactor) Scrub(s string) string {
 	return s
 }
 
+// longest is the length of the longest secret.
+func (r *Redactor) longest() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.values) == 0 {
+		return 0
+	}
+	return len(r.values[0])
+}
+
 // Writer returns a writer that scrubs each line before passing it to w.
 // Secrets never contain newlines, so line buffering catches values split
-// across writes. Call Flush to emit a trailing partial line.
+// across writes; a line of more than maxLine bytes comes in parts. Call Flush
+// to emit a trailing partial line.
 func (r *Redactor) Writer(w io.Writer) *Writer {
 	return &Writer{r: r, w: w}
 }
+
+// maxLine is how much of a line a Writer holds.
+const maxLine = 64 << 10
 
 // Writer is a line-buffered scrubbing writer, safe for concurrent use.
 type Writer struct {
@@ -76,6 +90,16 @@ func (w *Writer) Write(p []byte) (int, error) {
 	defer w.mu.Unlock()
 	w.buf = append(w.buf, p...)
 	i := bytes.LastIndexByte(w.buf, '\n')
+	if i < 0 && len(w.buf) > maxLine {
+		// The end may be the start of a secret, so it stays.
+		s := w.r.Scrub(string(w.buf))
+		keep := min(w.r.longest(), len(s))
+		w.buf = append(w.buf[:0], s[len(s)-keep:]...)
+		if _, err := io.WriteString(w.w, s[:len(s)-keep]); err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	}
 	if i < 0 {
 		return len(p), nil
 	}

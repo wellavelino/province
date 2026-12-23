@@ -658,6 +658,7 @@ func (m *Manager) bootstrap(ctx context.Context, h config.Host, md *Metadata, ke
 const (
 	DefaultAgentTimeout = 2 * time.Minute
 	agentPoll           = 250 * time.Millisecond
+	virtaxPoll          = 50 * time.Millisecond // a copy answers sooner
 	agentQuiet          = 5 * time.Second
 )
 
@@ -675,6 +676,10 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 	probe := func(ctx context.Context) error { return g.Exec(ctx, nil, nil, "true") }
 	if p, ok := g.(agentPinger); ok {
 		probe = p.ping
+	}
+	poll := agentPoll
+	if h.IsVirtax() {
+		poll = virtaxPoll
 	}
 	start := m.Now()
 	deadline := start.Add(timeout)
@@ -705,7 +710,7 @@ func (m *Manager) waitAgent(ctx context.Context, g guest, md *Metadata, h config
 		}
 		left := deadline.Sub(m.Now())
 		if left > 0 {
-			if err := m.sleep(ctx, min(agentPoll, left)); err != nil {
+			if err := m.sleep(ctx, min(poll, left)); err != nil {
 				return err
 			}
 			left = deadline.Sub(m.Now())
