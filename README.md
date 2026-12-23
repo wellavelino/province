@@ -43,16 +43,27 @@ province group exec r2 db -- psql -U postgres shop -c 'select count(*) from orde
 province group destroy r1 r2 r3 r4 --yes
 ```
 
-One run on a cloud server with 4 vCPUs and 16 GB, two repairs by script and two by AI agents (Claude Code) that could only run commands in their own copy. An alert started it: the shop got stuck, the alert went out 5 s later, and nobody typed anything until the verdicts were there. 773 orders were confirmed before the copy. It is the run in the video:
+One run on a cloud server with 16 vCPUs and 64 GB, two repairs by script and two by AI agents (Claude Code) that could only run commands in their own copy. An alert started it: the shop got stuck, the alert went out 6 s later, and nobody typed anything until the verdicts were there. 483 orders were confirmed before the copy. It is the run in the video:
 
 | Repair | Time | Confirmed orders lost | Referee |
 |---|---|---|---|
-| Restart the shop | 1 s | 107 | rejected |
-| Restart the database | 4 s | 0 | accepted |
-| AI agent, told to be fast | 38 s | 0 | accepted |
-| AI agent, told to save every order | 54 s | 0 | accepted |
+| Restart the shop | 1 s | 116 | rejected |
+| Restart the database | 3 s | 0 | accepted |
+| AI agent, told to be fast | 58 s | 0 | accepted |
+| AI agent, told to save every order | 93 s | 0 | accepted |
 
-Four copies were ready 3 s after the alert, and the originals stood still for about 0.3 s. The longer the shop is stuck, the more a restart loses: in an earlier run, with more orders waiting, it was 746 of 843. The first fork of new envs is slower: 13 s and 0.5 s in an earlier run. Three earlier runs with agents gave the same verdict on each repair they tried. [demo/broken-datacenter](demo/broken-datacenter/README.md) has the shop, the fault, the agents, the referee and the steps to run it yourself.
+Four copies were ready 2.3 s after the alert, and the originals stood still for less than 0.1 s. The longer the shop is stuck, the more a restart loses: in an earlier run, with more orders waiting, it was 746 of 843. Four earlier runs with agents gave the same verdict on each repair they tried. [demo/broken-datacenter](demo/broken-datacenter/README.md) has the shop, the fault, the agents, the referee and the steps to run it yourself.
+
+**How fast it is.** Both machines copied while the healthy shop took orders, on the same server. The first number is the median of one round of five runs, the second that of another round:
+
+| Copies at once | All copies answer after | The originals stand still for |
+|---|---|---|
+| 1 | 0.52 and 0.54 s | 0.08 and 0.08 s |
+| 2 | 0.75 and 0.65 s | 0.09 and 0.08 s |
+| 4 | 0.88 and 0.93 s | 0.07 and 0.08 s |
+| 8 | 1.69 and 1.71 s | 0.08 and 0.08 s |
+
+With one copy, about 0.13 s of the 0.5 s is Province's own work and the rest is virtax's. The medians hide one thing: every seventh time the same machines were copied, the originals stood still for about 9 s, all of it inside `vx machine pause` of virtax 0.1.16. That happened in 11 of 80 runs, with an older Province too. [Measure it yourself](docs/virtax.md#measure-it).
 
 **What virtax does and what Province adds.** virtax copies a running machine with its memory, and can cut a copy off from the internet. Province adds what you need around that for a whole system: it copies several machines at one moment and lets each copy find its own database, starts on an alert, connects a copy to the services you choose, and lets AI agents ask for copies themselves. The repairs and the referee that judges them are yours to write; the ones here belong to the demo.
 
@@ -67,6 +78,8 @@ Four copies were ready 3 s after the alert, and the originals stood still for ab
 ```sh
 claude mcp add shop -- province group mcp --env app --env db --max 3 --door app=wiki.corp.example:443 -- ~/shop/check.sh
 ```
+
+In one recorded run, an agent with only these tools and the problem made two copies in 2 s, found the stuck job, ended it in a copy, and had the copy checked: 684 confirmed orders, none lost. It took 63 s in total, and its report gave the commands for the real shop.
 
 The agent cannot touch the originals through it, except that they stand still for a moment when it asks for copies, at most once a minute. [How to set it up](docs/virtax.md#let-an-agent-ask-for-copies).
 
@@ -85,9 +98,10 @@ province env rollback demo-2 --yes           # the same name and address, the ea
 
 **What has been tested.** All `province` commands shown here ran on virtax 0.1.16 with real Tailscale. Things we saw that you should know:
 
-- The agents repaired their copies in all four runs we did. Four runs don't show that an agent always gets it right, and the referee is there for when it doesn't.
+- The agents repaired their copies in all six runs we did. Six runs don't show that an agent always gets it right, and the referee is there for when it doesn't.
 - In a nested test VM with 4 vCPUs and 4 GB copying was slower: two copies of both machines took 31 to 95 s, and four at once failed because one copy did not answer within 2 minutes. Province removed them, and the originals ran on.
-- In the recorded run, `group on-alert` ran on the server and the repairs ran on a second computer, so that no Claude login had to be on the server. A small wrapper passed the names of the copies on. Everything on one computer ran only in that small VM, with scripted repairs.
+- In the run in the video, `group on-alert` ran on the server and the repairs ran on a second computer, so that no Claude login had to be on the server. A small wrapper passed the names of the copies on. Everything on one computer ran only in that small VM, with scripted repairs.
+- `--key` ran only in that small VM, with a made-up key and one test service.
 - `group on-alert` in that VM: the alert went out 6 s after the break, and copies, repairs and verdicts followed without anyone typing. Making two copies took 140 s there. The originals stood still for 0.6 s, but the shop missed 8 health checks while the copies were made.
 - In that VM, the first capture of a single env paused it for up to 17 s at a time, and once it did not answer over Tailscale for 50 s. Later captures paused it for up to 8 s. Rollbacks took 9 to 17 s.
 

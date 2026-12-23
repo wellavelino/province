@@ -199,6 +199,8 @@ Province first removes the original's Tailscale login, SSH host keys and machine
 scripts/virtax-lab/bench.py --env app --env db --copies 1,2,4 --runs 5
 ```
 
+It prints medians, so look at the longest run too. With virtax 0.1.16, every seventh copy of the same machines paused them for about 9 s instead of 0.08 s. `vx` alone showed the same: after seven captures, the next pause took 2.8 s instead of 0.02 s. An alert or an agent can hit that moment too.
+
 ## How it differs from Incus
 
 - Every env is a VM: `--kind lxc` is refused.

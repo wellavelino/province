@@ -134,7 +134,7 @@ Four repairs at once ran on the cloud server on 22 December, first with each scr
 
 The run without agents gave the same verdicts, with 406 orders lost in both copies where the shop was restarted. Copying both machines four times took 13 s in the first run and 4 s in the second.
 
-The agents (claude-opus-5-5) had one run before, in the small VM. In both runs, both agents ended the stuck session without restarting the shop and lost no order. A third run gave the same verdicts with more orders waiting: 746 of 843 lost after `restart-shop.sh`, none in the other three copies. The fourth run, the one in the video, was started by an alert: 107 of 773 lost after `restart-shop.sh`, none in the others. In the run in the small VM the program in the machines still named the referee, and one agent saw that. Four copies at once were too much for the small VM.
+The agents (claude-opus-5-5) had one run before, in the small VM. In both runs, both agents ended the stuck session without restarting the shop and lost no order. A third run gave the same verdicts with more orders waiting: 746 of 843 lost after `restart-shop.sh`, none in the other three copies. The fourth and the fifth run were started by an alert: 107 of 773 and 116 of 483 lost after `restart-shop.sh`, none in the others. The fifth is the one in the video. In the sixth, `ask.sh`, one agent made its copies itself and lost no order. In the run in the small VM the program in the machines still named the referee, and one agent saw that. Four copies at once were too much for the small VM.
 
 ## Let an alert start it
 
