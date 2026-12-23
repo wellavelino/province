@@ -248,6 +248,9 @@ func (d *Door) Run(ctx context.Context) error {
 	conn := &stdio{outR, inW}
 	// finish ends the session and returns why it had ended before that, if so.
 	finish := func() error {
+		if trust != "" {
+			d.Logf("closing: the machine takes out the certificate, which can take some seconds")
+		}
 		conn.Close()
 		select {
 		case err := <-ended:
