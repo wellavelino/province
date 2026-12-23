@@ -109,7 +109,7 @@ row original "" ""
 echo
 echo "\$ province group fork $first $second --env $app --env $db"
 copied=$("$province" group fork "$first" "$second" --env "$app" --env "$db" --json) || die "no copies: $copied"
-jq -r '"copied in \(.timings_ms.total / 100 | round / 10) s", (.copies[] | "\(.name): \(.connections) open connections kept"), .warnings[]' <<<"$copied"
+jq -r '"copied in \(.timings_ms.total / 100 | round / 10) s", (.copies[] | "\(.name): \(.connections) open connection\(if .connections == 1 then "" else "s" end) kept"), .warnings[]' <<<"$copied"
 echo
 row "$first" "$first" COMMIT
 row "$second" "$second" ROLLBACK

@@ -200,6 +200,19 @@ Province first removes the original's Tailscale login, SSH host keys and machine
 - `tailscale` and `sshd` are stopped in the copy. Use `group exec` or `group tunnel` to get in.
 - With `group mcp`, only you can switch this on, with `--internet`. The agent has no tool for it.
 
+### How fast it is
+
+Both machines of the [demo](../demo/broken-datacenter/README.md) copied while the healthy shop took orders, on a cloud server with 16 vCPUs and 64 GB. The first number is the median of one round of five runs, the second that of another round:
+
+| Copies at once | All copies answer after | The originals stand still for |
+|---|---|---|
+| 1 | 0.52 and 0.54 s | 0.08 and 0.08 s |
+| 2 | 0.75 and 0.65 s | 0.09 and 0.08 s |
+| 4 | 0.88 and 0.93 s | 0.07 and 0.08 s |
+| 8 | 1.69 and 1.71 s | 0.08 and 0.08 s |
+
+With one copy, about 0.13 s of the 0.5 s is Province's own work and the rest is virtax's. The medians hide one thing: every seventh time the same machines were copied, the originals stood still for about 9 s, all of it inside `vx machine pause` of virtax 0.1.16. That happened in 11 of 80 runs, with an older Province too. These rounds were run before Province kept connections open, which adds up to three short commands in each machine at the end. In the first runs with it, on a server with 4 vCPUs and new envs, one copy took 12 s, most of it virtax saving the memory, the next four took 3.6 s, and the originals stood still for 0.2 to 0.5 s. On another such server, two copies took 12.9 s the first time and 2.2 s the next.
+
 ### Measure it
 
 [scripts/virtax-lab/bench.py](../scripts/virtax-lab/bench.py) copies envs of yours again and again and prints how long each step took, and how much of that was virtax's work and how much Province's own. The envs stand still for a moment in every run.
@@ -209,6 +222,19 @@ scripts/virtax-lab/bench.py --env app --env db --copies 1,2,4 --runs 5 --out ben
 ```
 
 It prints medians, so look at `paused_ms` of the single runs in `bench.json` too. With virtax 0.1.16, every seventh time the same machines were copied, they paused for about 9 s instead of 0.08 s. `vx` alone showed the same: after seven captures, the next pause took 2.8 s instead of 0.02 s. An alert or an agent can hit that moment too.
+
+## What has been tested
+
+All `province` commands in the README's hackathon part ran on virtax 0.1.16 with real Tailscale. Things we saw that you should know:
+
+- Kept connections, once with one copy and once with four: Province kept both connections in every copy, the shop's own and one that the test had opened, and 200 of 200 new connections worked in each. In the single copy the test's transaction, open halfway at the copy, went on. Starting four copies took longer than the shop's 3 s limit on a write, so in three of them the shop dropped its connection and opened a new one. `transaction.sh` ran twice, with the same result.
+- The longer the shop is stuck, the more a restart loses: 116 of 483 orders in the run in the video, 746 of 843 in an earlier one. In every run, the referee rejected the restart of the shop and accepted the restart of the database.
+- The agents repaired their copies in all six runs we did. Six runs don't show that an agent always gets it right, and the referee is there for when it doesn't.
+- In a nested test VM with 4 vCPUs and 4 GB copying was slower: two copies of both machines took 31 to 95 s, and four at once failed because one copy did not answer within 2 minutes. Province removed them, and the originals ran on.
+- In the run in the video, `group on-alert` ran on the server and the repairs ran on a second computer, so that no Claude login had to be on the server. A small wrapper passed the names of the copies on. Everything on one computer ran only in that small VM, with scripted repairs.
+- `--key` ran only in that small VM, with a made-up key and one test service.
+- `group on-alert` in that VM: the alert went out 6 s after the break, and copies, repairs and verdicts followed without anyone typing. Making two copies took 140 s there. The originals stood still for 0.6 s, but the shop missed 8 health checks while the copies were made.
+- In that VM, the first capture of a single env paused it for up to 17 s at a time, and once it did not answer over Tailscale for 50 s. Later captures paused it for up to 8 s. Rollbacks took 9 to 17 s.
 
 ## How it differs from Incus
 
