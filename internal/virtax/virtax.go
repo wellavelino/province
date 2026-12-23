@@ -86,6 +86,9 @@ type MachineSpec struct {
 type Client struct {
 	Runner run.Runner
 	Log    io.Writer // vx's own messages and the guest's stderr
+	// CreateBy is when a create call is given up, if that is before
+	// createTimeout.
+	CreateBy time.Time
 }
 
 // vx runs one vx command. A thing that does not exist is ErrNotFound. A
@@ -134,7 +137,11 @@ func (c *Client) create(ctx context.Context, args ...string) (string, error) {
 	var made struct {
 		ID string `json:"id"`
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
+	by := time.Now().Add(createTimeout)
+	if !c.CreateBy.IsZero() && c.CreateBy.Before(by) {
+		by = c.CreateBy
+	}
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), by)
 	defer cancel()
 	if err := c.query(ctx, &made, args...); err != nil {
 		return "", err

@@ -202,6 +202,44 @@ func TestGroupForkCanceledWhilePaused(t *testing.T) {
 	untouched(t, f)
 }
 
+// hangsAt lets the vx command hang until province gives it up.
+type hangsAt struct {
+	run.Runner
+	cmd string
+}
+
+func (r hangsAt) Run(ctx context.Context, c run.Cmd) error {
+	if strings.HasPrefix(c.String(), "vx "+r.cmd) {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return r.Runner.Run(ctx, c)
+}
+
+// A pause or capture that hangs must not keep the envs standing still.
+func TestGroupForkGivesUpAHangingFreeze(t *testing.T) {
+	defer func(d time.Duration) { freezeTimeout = d }(freezeTimeout)
+	freezeTimeout = 50 * time.Millisecond
+	for _, cmd := range []string{"machine pause m2", "machine capture m2"} {
+		t.Run(cmd, func(t *testing.T) {
+			r, f := newGroupRig(t, nil)
+			r.m.Virtax = func(config.Host) *virtax.Client {
+				return &virtax.Client{Runner: hangsAt{f, cmd}, Log: io.Discard}
+			}
+			began := time.Now()
+			_, err := r.m.GroupFork(ctx, []string{"app", "db"}, []string{"c1"})
+			if err == nil || !strings.Contains(err.Error(), "took longer than 50ms") {
+				t.Fatalf("err = %v", err)
+			}
+			if d := time.Since(began); d > 20*time.Second {
+				t.Fatalf("gave up after %s", d)
+			}
+			mustHave(t, f, "machine resume m1 ", "machine resume m2 ", "network remove w1")
+			untouched(t, f)
+		})
+	}
+}
+
 // stderr is where vx's messages go with --verbose; a write to it while the
 // envs stand still could end province there.
 func TestGroupForkWritesNothingWhilePaused(t *testing.T) {

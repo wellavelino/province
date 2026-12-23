@@ -31,6 +31,14 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - run: bash .claude/verify.sh
+      # Real connections in network namespaces, which need root.
+      - name: Connections stay open in a copy (nftables)
+        run: |
+          set -o pipefail
+          sudo apt-get update -q && sudo apt-get install -y -q nftables iproute2
+          go test -c -o /tmp/env.test ./internal/env
+          cd internal/env && sudo PROVINCE_TEST_NETNS=1 /tmp/env.test -test.run ForReal -test.v | tee /tmp/netns.log
+          grep -q -- '--- PASS: TestKeepConnectionsForReal' /tmp/netns.log
 
   goreleaser:
     name: goreleaser (config check and a snapshot of the release archives)
