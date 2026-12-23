@@ -53,7 +53,15 @@ province group destroy w1 w2 --yes
 
 Province pauses all the envs, captures each, and lets them run again. So no copy can hold something in the database that its app had not sent yet. `taken_at` in the JSON is just before the first pause: whatever the envs had finished by then is in every copy. If a step fails, or you press Ctrl-C, province lets the envs run again and removes the copies it had begun. If province itself is killed or suspended (Ctrl-Z) during the pause, an env can stay paused: `vx machine resume` with its machine id lets it run on. A killed fork can also leave points named `province-group-<env>`, which hold the envs' memory: `vx point list` shows them, `vx point remove` removes them.
 
-Each copy has a virtax network of its own. Its machines find each other by the names of the envs, `app` and `db` here. The envs have those names on their own network too, if this version of province created them: use the names, not addresses, because every machine in a copy has a new address. A connection that was open between the machines is dead in the copy, and the programs must connect again.
+Each copy has a virtax network of its own. Its machines find each other by the names of the envs, `app` and `db` here. The envs have those names on their own network too, if this version of province created them: use the names, not addresses, because every machine in a copy has a new address.
+
+Connections that were open between the machines stay open in each copy, so a transaction that was waiting still waits. Province gives each machine its old address back inside the machine only, and translates the packets of those connections with nftables. The result says how many it kept. If it can't keep them all, for example because one machine lacks `nft`, it warns and keeps none: then those connections hang in that copy until the programs give up on them and connect again.
+
+- Only TCP over IPv4 on the group's own network is kept. Connections over Tailscale, to anything outside the group, or from a container with a network of its own are dead in the copy, and so is one that was still being opened. More than 500 connections in one copy are not kept.
+- The machines need `ip` and `nft` before the copy. Envs that this version of province creates have them. In an older env, run `apt-get install iproute2 nftables`.
+- A program in the copy that empties the nftables rules (`nft flush ruleset`) ends the kept connections. A firewall in a machine that lets in only what connection tracking knows (`ct state established`) blocks them, because they are not tracked.
+
+More about the copies:
 
 - A copy keeps the originals' identities: Tailscale login, SSH host keys and machine ID. That is safe only while it has no internet access: two machines online with one Tailscale login break each other. So do not open it with `vx machine egress` yourself. [`group open`](#give-a-copy-full-internet-access) removes the login first.
 - Without internet access you cannot install anything in a copy, and it is not on your tailnet. Put the tools you need in the envs first, use `group exec` and `group tunnel`, open a [door](#let-a-copy-reach-the-services-you-choose) to the services it needs, or give it [full internet access](#give-a-copy-full-internet-access).

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"slices"
 	"strconv"
 	"time"
@@ -45,6 +46,25 @@ type Machine struct {
 	Name   string            `json:"name"`
 	Phase  string            `json:"phase"`
 	Labels map[string]string `json:"labels"`
+	Shape  struct {
+		Devices []struct {
+			Kind    string `json:"kind"`
+			Name    string `json:"name"`
+			Address string `json:"address"`
+		} `json:"devices"`
+	} `json:"shape"`
+}
+
+// Address is the machine's address on its network, not valid if the cluster
+// does not report one.
+func (m Machine) Address() netip.Addr {
+	for _, d := range m.Shape.Devices {
+		if d.Kind == "net" && d.Name == NetDevice {
+			a, _ := netip.ParseAddr(d.Address)
+			return a
+		}
+	}
+	return netip.Addr{}
 }
 
 // Env is the name of the province env the machine belongs to, or "".

@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/wellavelino/province/internal/sshx"
@@ -18,6 +19,15 @@ var script []byte
 //
 //go:embed virtax.sh
 var virtaxPrelude []byte
+
+// virtaxTools runs after the script in a virtax machine. A copy that group
+// fork makes needs these tools to keep its open connections, and can't install
+// them itself. The env works without them.
+const virtaxTools = `
+if ! { command -v ip && command -v nft; } >/dev/null; then
+  apt_install iproute2 nftables </dev/null || log "could not install iproute2 and nftables: open connections will not survive a group fork"
+fi
+`
 
 //go:embed identity.sh
 var identityScript []byte
@@ -117,15 +127,15 @@ func Assignments(p Params) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-// Payload is Assignments, on virtax the prelude, and the script, for `bash -s`
-// on stdin.
+// Payload is Assignments and the script, on virtax with the prelude before it
+// and virtaxTools after it, for `bash -s` on stdin.
 func Payload(p Params) ([]byte, error) {
 	a, err := Assignments(p)
 	if err != nil {
 		return nil, err
 	}
-	if p.Virtax {
-		a = append(a, virtaxPrelude...)
+	if !p.Virtax {
+		return append(a, script...), nil
 	}
-	return append(a, script...), nil
+	return slices.Concat(a, virtaxPrelude, script, []byte(virtaxTools)), nil
 }
