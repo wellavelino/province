@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
@@ -139,6 +140,18 @@ ip -n pt-%[1]s addr add 10.64.0.%[2]d/24 dev eth0`, id, i+2))
 	for range 30 {
 		open = append(open, dial("app", "10.64.0.3"))
 	}
+	// So many that the list of their ports is long.
+	for i := range 250 {
+		inNetns(t, "db", func() error {
+			d := net.Dialer{LocalAddr: &net.TCPAddr{Port: 20000 + 7*i}, Timeout: 3 * time.Second}
+			c, err := d.Dial("tcp", "10.64.0.4:5432")
+			if err == nil {
+				t.Cleanup(func() { _ = c.Close() })
+				open = append(open, c)
+			}
+			return err
+		})
+	}
 	open = append(open, dial("app", "10.64.0.4"), dial("db", "10.64.0.4"), dial("db", "10.64.0.3")) // the last to itself
 	for _, c := range open {
 		if err := talk(c, "before"); err != nil {
@@ -147,8 +160,10 @@ ip -n pt-%[1]s addr add 10.64.0.%[2]d/24 dev eth0`, id, i+2))
 	}
 
 	g := &GroupCopy{}
+	var nets []connNet
 	for i, id := range ids {
 		g.Machines = append(g.Machines, GroupMachine{Env: id, Instance: id})
+		nets = append(nets, connNet{netip.AddrFrom4([4]byte{10, 64, 0, byte(i + 2)}), netip.AddrFrom4([4]byte{10, 64, 1, byte(i + 2)})})
 		// Like virtax, the network drops packets from any other address.
 		sh(t, fmt.Sprintf(`ip -n pt-%[1]s addr flush dev eth0; ip -n pt-%[1]s addr add 10.64.1.%[2]d/24 dev eth0
 ip -n pt-%[1]s route add default via 10.64.1.1
@@ -173,13 +188,13 @@ ip netns exec pt-net nft 'add table netdev g; add chain netdev g %[1]s { type fi
 	}
 	was := state()
 	// When it fails halfway, nothing of it stays, and it can be tried again.
-	if kept, err := m.keepConnections(ctx, &virtax.Client{Runner: netnsRunner{fail: "db"}, Log: io.Discard}, g); err == nil || kept != 0 || strings.Contains(err.Error(), "new copy") {
+	if kept, err := m.keepConnections(ctx, &virtax.Client{Runner: netnsRunner{fail: "db"}, Log: io.Discard}, g, nets); err == nil || kept != 0 || strings.Contains(err.Error(), "new copy") {
 		t.Fatalf("kept %d, %v", kept, err)
 	}
 	if is := state(); is != was {
 		t.Fatalf("before:\n%s\nafter it failed:\n%s", was, is)
 	}
-	kept, err := m.keepConnections(ctx, &virtax.Client{Runner: netnsRunner{}, Log: io.Discard}, g)
+	kept, err := m.keepConnections(ctx, &virtax.Client{Runner: netnsRunner{}, Log: io.Discard}, g, nets)
 	if err != nil || kept != len(open) {
 		t.Fatalf("kept %d of %d: %v", kept, len(open), err)
 	}
@@ -199,9 +214,24 @@ ip netns exec pt-net nft 'add table netdev g; add chain netdev g %[1]s { type fi
 			t.Fatal(err)
 		}
 	}
-	out, err := exec.Command("ip", "netns", "exec", "pt-app", "cat", "/proc/sys/net/ipv4/ip_local_reserved_ports").Output()
-	if err != nil || !strings.Contains(","+string(out), ",39000,") {
-		t.Fatalf("reserved ports: %s, %v", out, err)
+	reserved := func(id string) string {
+		out, err := exec.Command("ip", "netns", "exec", "pt-"+id, "cat", reservedPorts).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "," + strings.TrimSpace(string(out)) + ","
+	}
+	if got := reserved("app"); !strings.Contains(got, ",39000,") {
+		t.Fatalf("app: %s", got)
+	}
+	db := reserved("db")
+	for i := range 250 {
+		if want := fmt.Sprintf(",%d,", 20000+7*i); !strings.Contains(db, want) {
+			t.Errorf("port %s is not reserved", want)
+		}
+	}
+	if n := strings.Count(db, ","); n != 252+1 { // the 250, 5432 and the one it reached the cache from
+		t.Errorf("%d ports reserved: %s", n-1, db)
 	}
 	for _, c := range open {
 		if err := talk(c, "still"); err != nil {

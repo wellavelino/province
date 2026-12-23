@@ -2,6 +2,7 @@ package env
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -429,13 +430,19 @@ func (m *Manager) GroupFork(ctx context.Context, envs, names []string) (out *Gro
 	defer cancel()
 	var perr error
 	kerrs := make([]error, len(copies))
-	_ = inParallel(1+len(copies), func(i int) error {
-		if i == len(copies) {
+	_ = inParallel(2, func(i int) error {
+		if i == 0 {
 			perr = inParallel(len(points), func(i int) error { return c.RemovePoint(clean, points[i]) })
 			return nil
 		}
-		copies[i].Connections, kerrs[i] = m.keepConnections(ctx, c, copies[i])
-		return nil
+		list, err := c.Machines(ctx)
+		return inParallel(len(copies), func(i int) error {
+			nets, nerr := connNets(list, src, copies[i])
+			if kerrs[i] = cmp.Or(err, nerr); kerrs[i] == nil {
+				copies[i].Connections, kerrs[i] = m.keepConnections(ctx, c, copies[i], nets)
+			}
+			return nil
+		})
 	})
 	if err = ctx.Err(); err != nil {
 		return nil, err

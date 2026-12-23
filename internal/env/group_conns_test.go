@@ -3,6 +3,7 @@ package env
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/netip"
@@ -18,10 +19,6 @@ import (
 
 func TestParseConnProbe(t *testing.T) {
 	e := parseConnProbe(`tools
-addr lo 127.0.0.1
-addr eth0 10.64.1.2
-addr eth0 ::1%x;}}table"q"{
-addr tailscale0 100.64.0.7
 reserved 1,2-3
   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 00000000:1538 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0 100 0 0 10 0
@@ -33,18 +30,17 @@ reserved 1,2-3
    0: 0000000000000000FFFF00000200400A:9C44 0000000000000000FFFF00000300400A:1538 08 00000000:00000000
    1: 000080FE000000000000000001000000:9C45 000080FE000000000000000002000000:1538 01 00000000:00000000
 `)
-	db := netip.MustParseAddrPort("10.64.0.3:5432")
-	want := []conn{{netip.MustParseAddrPort("10.64.0.2:40001"), db}, {netip.MustParseAddrPort("10.64.0.2:40004"), db}}
-	if got := e.conns; !slices.Equal(got, want) || !e.tools || e.reserved != "1,2-3" || e.now != netip.MustParseAddr("10.64.1.2") {
-		t.Fatalf("%v, tools %v, now %v; want %v", got, e.tools, e.now, want)
+	at := netip.MustParseAddrPort
+	db := at("10.64.0.3:5432")
+	want := []conn{{at("127.0.0.1:5432"), at("127.0.0.1:40000")}, {at("10.64.0.2:40001"), db}, {at("100.64.0.7:40003"), at("100.64.0.8:5432")}, {at("10.64.0.2:40004"), db}}
+	if !slices.Equal(e.conns, want) || !e.tools || e.reserved != "1,2-3" {
+		t.Fatalf("%+v; want %v", e, want)
 	}
 }
 
-// probe is what connProbe prints in a machine now at 10.64.1.<n> that was at
-// 10.64.0.<n> and has a connection for each of lines.
-func probe(n int, lines ...string) string {
-	return fmt.Sprintf("tools\naddr lo 127.0.0.1\naddr eth0 10.64.1.%d\n%s\n", n, strings.Join(lines, "\n"))
-}
+// probe is what connProbe prints in a machine with a connection for each of
+// lines. The app was at 10.64.0.2 and the db at 10.64.0.3.
+func probe(lines ...string) string { return "tools\n" + strings.Join(lines, "\n") + "\n" }
 
 const (
 	appToDB  = " 1: 0200400A:9C41 0300400A:1538 01 x"
@@ -54,13 +50,13 @@ const (
 
 // scripts answers the commands in machine id in turn.
 func scripts(f *runtest.Fake, id, probe string) {
-	f.On(vx("machine exec "+id+" --no-terminal --input -- bash -s"), runtest.Response{Stdout: probe})
+	f.On(vx("machine exec "+id+" --no-terminal --input -- timeout -k 1 5 bash -s"), runtest.Response{Stdout: probe})
 }
 
 func TestGroupForkKeepsConnections(t *testing.T) {
 	r, f := newGroupRig(t, func(f *runtest.Fake) {
-		scripts(f, "a1", probe(2, appToDB))
-		scripts(f, "b1", probe(3, "reserved 39000-39005", dbToApp, halfOpen))
+		scripts(f, "a1", probe(appToDB))
+		scripts(f, "b1", probe("reserved 39000-39005", dbToApp, halfOpen))
 	})
 	res, err := r.m.GroupFork(ctx, []string{"app", "db"}, []string{"c1", "c2"})
 	if err != nil || len(res.Warnings) > 0 {
@@ -78,7 +74,7 @@ func TestGroupForkKeepsConnections(t *testing.T) {
 		case strings.Contains(c.Stdin, "chain incoming"):
 			in[id] = i
 			if id == "b1" && !strings.Contains(c.Stdin, `ip addr replace 10.64.0.3/32 dev lo
-echo 5432,39000-39005 >/proc/sys/net/ipv4/ip_local_reserved_ports
+echo '5432,39000-39005' | cat >/proc/sys/net/ipv4/ip_local_reserved_ports
 `) {
 				t.Errorf("incoming of the db:\n%s", c.Stdin)
 			}
@@ -114,14 +110,8 @@ func TestGroupForkCannotKeepConnections(t *testing.T) {
 		app, db string
 		want    string
 	}{
-		"no nft":         {strings.TrimPrefix(probe(2, appToDB), "tools\n"), probe(3, dbToApp), "nftables"},
-		"two addresses":  {probe(2, "addr eth0 10.64.1.9", appToDB), probe(3, dbToApp), "exactly one"},
-		"address in use": {probe(2, "addr docker0 10.64.0.3", appToDB), probe(3, dbToApp), "in use"},
-		// The db also says it had the app's address, to get its connections.
-		"address claimed twice": {probe(2, appToDB), probe(3, dbToApp, appToDB), "had the same address"},
-		"several addresses":     {probe(2, appToDB, " 1: 0900400A:9C41 0300400A:1538 01 x"), probe(3, dbToApp, " 1: 0300400A:1538 0900400A:9C41 01 x"), "several addresses"},
-		"new address twice":     {probe(2, appToDB), probe(2, dbToApp), "have the same address"},
-		"too many":              {probe(2, many("0200400A", "0300400A", false)...), probe(3, many("0300400A", "0200400A", true)...), "at most 500"},
+		"no nft":   {strings.TrimPrefix(probe(appToDB), "tools\n"), probe(dbToApp), "nftables"},
+		"too many": {probe(many("0200400A", "0300400A", false)...), probe(many("0300400A", "0200400A", true)...), "at most 500"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, _ := newGroupRig(t, func(f *runtest.Fake) {
@@ -140,8 +130,8 @@ func TestGroupForkCannotKeepConnections(t *testing.T) {
 	// Half of the rules would let the db get what the app sends, unanswered.
 	t.Run("rules fail in one machine", func(t *testing.T) {
 		r, f := newGroupRig(t, func(f *runtest.Fake) {
-			scripts(f, "a1", probe(2, appToDB))
-			scripts(f, "b1", probe(3, "reserved 7", dbToApp))
+			scripts(f, "a1", probe(appToDB))
+			scripts(f, "b1", probe("reserved 7", dbToApp))
 		})
 		failing := &failOn{Fake: f, id: "b1", stdin: "chain outgoing"}
 		r.m.Virtax = func(config.Host) *virtax.Client { return &virtax.Client{Runner: failing, Log: io.Discard} }
@@ -155,7 +145,7 @@ func TestGroupForkCannotKeepConnections(t *testing.T) {
 				undone += c.Argv[3] + c.Stdin
 			}
 		}
-		for _, want := range []string{"a1", "b1", "ip addr del 10.64.0.2/32 dev lo", "ip addr del 10.64.0.3/32 dev lo", "echo '7' >"} {
+		for _, want := range []string{"a1", "b1", "ip addr del 10.64.0.2/32 dev lo", "ip addr del 10.64.0.3/32 dev lo", "echo '7' | cat >"} {
 			if !strings.Contains(undone, want) {
 				t.Errorf("no %q in:\n%s", want, undone)
 			}
@@ -199,5 +189,51 @@ func TestLimitedBuffer(t *testing.T) {
 	}
 	if _, err := io.Copy(&b, strings.NewReader("6")); err == nil || b.buf.Len() != 5 {
 		t.Fatal("took more than its limit")
+	}
+}
+
+// A machine can say what it likes about its connections. That must not get it
+// one of another machine's, nor one to a machine outside the group.
+func TestPlanConnsIgnoresFalseClaims(t *testing.T) {
+	var nets []connNet
+	for i := range 3 {
+		nets = append(nets, connNet{netip.AddrFrom4([4]byte{10, 64, 0, byte(i + 2)}), netip.AddrFrom4([4]byte{10, 64, 1, byte(i + 2)})})
+	}
+	const (
+		appToOther = " 1: 0200400A:9C41 0900400A:1538 01 x"
+		otherToApp = " 1: 0900400A:1538 0200400A:9C41 01 x"
+	)
+	plan := func(app, db, cache string) ([]connPlan, int) {
+		plans, kept, reason := planConns(nets, []connEnd{parseConnProbe(app), parseConnProbe(db), parseConnProbe(cache)})
+		if reason != "" {
+			t.Fatal(reason)
+		}
+		return plans, kept
+	}
+	plans, kept := plan(probe(appToDB, appToOther), probe(dbToApp), probe(dbToApp, appToDB, otherToApp))
+	if script := plans[0].outgoing(); kept != 1 || plans[2].kept || strings.Contains(script, "10.64.1.4") || strings.Contains(script, "10.64.0.9") {
+		t.Fatalf("kept %d, app:\n%s", kept, script)
+	}
+	// The app no longer has its end.
+	if _, kept := plan(probe(), probe(dbToApp), probe(appToDB)); kept != 0 {
+		t.Fatalf("kept %d", kept)
+	}
+}
+
+func TestConnNets(t *testing.T) {
+	var list []virtax.Machine
+	if err := json.Unmarshal([]byte(`[{"id":"m1","shape":{"devices":[{"kind":"block","name":"boot"},{"kind":"net","name":"eth0","address":"10.64.0.2"}]}},
+		{"id":"a1","shape":{"devices":[{"kind":"net","name":"eth0","address":"10.64.1.2"}]}}, {"id":"b1"}]`), &list); err != nil {
+		t.Fatal(err)
+	}
+	env := []*Metadata{{Name: "app", Instance: "m1"}}
+	nets, err := connNets(list, env, &GroupCopy{Machines: []GroupMachine{{Instance: "a1"}}})
+	if err != nil || fmt.Sprint(nets[0].old, nets[0].now) != "10.64.0.2 10.64.1.2" {
+		t.Fatal(nets, err)
+	}
+	for _, id := range []string{"b1", "gone"} {
+		if _, err := connNets(list, env, &GroupCopy{Machines: []GroupMachine{{Instance: id}}}); err == nil {
+			t.Errorf("no error for %s", id)
+		}
 	}
 }

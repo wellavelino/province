@@ -44,9 +44,15 @@ func newGroupRig(t *testing.T, first func(f *runtest.Fake)) (*rig, *runtest.Fake
 		made("machine create db"+n, "b"+n)
 	}
 	f.On(vx("machine list --label"), runtest.Response{Stdout: `{"machines":[]}`})
-	f.On(vx("machine list"), runtest.Response{Stdout: `{"machines":[
-		{"id":"m1","name":"app","phase":"running","labels":{"province-env":"app"}},
-		{"id":"m2","name":"db","phase":"running","labels":{"province-env":"db"}}]}`})
+	machine := func(id, name, label, address string) string {
+		return `{"id":"` + id + `","name":"` + name + `","phase":"running","labels":{"province-env":"` + label + `"},"shape":{"devices":[
+			{"disk":"d","kind":"block","name":"boot"},{"address":"` + address + `","kind":"net","name":"eth0"}]}}`
+	}
+	f.On(vx("machine list"), runtest.Response{Stdout: `{"machines":[` + strings.Join([]string{
+		machine("m1", "app", "app", "10.64.0.2"), machine("m2", "db", "db", "10.64.0.3"),
+		machine("a1", "c1-app", "c1.app", "10.64.1.2"), machine("b1", "c1-db", "c1.db", "10.64.1.3"),
+		machine("a2", "c2-app", "c2.app", "10.64.2.2"), machine("b2", "c2-db", "c2.db", "10.64.2.3"),
+	}, ",") + `]}`})
 	f.On(vx("disk list"), runtest.Response{Stdout: `{"disks":[]}`})
 	f.On(vx("machine exec"), runtest.Response{Stdout: "PROVINCE_TS_IP=100.64.0.7\n"})
 	for _, cmd := range []string{"network", "disk", "point", "machine pause", "machine resume", "machine stop", "machine remove"} {

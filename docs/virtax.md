@@ -55,7 +55,7 @@ Province pauses all the envs, captures each, and lets them run again. So no copy
 
 Each copy has a virtax network of its own. Its machines find each other by the names of the envs, `app` and `db` here. The envs have those names on their own network too, if this version of province created them: use the names, not addresses, because every machine in a copy has a new address.
 
-Connections that were open between the machines stay open in each copy, so a transaction that was waiting still waits. Province gives each machine its old address back inside the machine only, and translates the packets of those connections with nftables. The result says how many it kept. If it can't, it warns: then those connections hang in that copy until the programs give up on them and connect again.
+Connections that were open between the machines stay open in each copy, so a transaction that was waiting still waits. Province gives each machine its old address back inside the machine only, and translates the packets of those connections with nftables. The result says how many it kept. If it can't keep them all, for example because one machine lacks `nft`, it warns and keeps none: then those connections hang in that copy until the programs give up on them and connect again.
 
 - Only TCP over IPv4 on the group's own network is kept. Connections over Tailscale, to anything outside the group, or from a container with a network of its own are dead in the copy, and so is one that was still being opened. More than 500 connections in one copy are not kept.
 - The machines need `ip` and `nft` before the copy. Envs that this version of province creates have them. In an older env, run `apt-get install iproute2 nftables`.

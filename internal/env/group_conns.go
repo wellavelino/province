@@ -2,7 +2,6 @@ package env
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/hex"
@@ -27,7 +26,7 @@ import (
 
 const (
 	// maxKept is the most connections of one copy that are kept: their ports
-	// must fit in one write to ip_local_reserved_ports, of a page at most.
+	// must fit in one write to reservedPorts, of a page at most.
 	maxKept = 500
 	// keepTimeout is how long keepConnections may take for one copy.
 	keepTimeout = 20 * time.Second
@@ -40,9 +39,8 @@ const (
 )
 
 // connProbe prints whether the tools are there, the ports that new connections
-// don't get, the machine's addresses and its connections.
+// don't get, and the machine's connections.
 const connProbe = guestPath + `command -v ip >/dev/null && command -v nft >/dev/null && echo tools
-ip -4 -o addr show 2>/dev/null | while read -r _ dev _ addr _; do echo "addr $dev ${addr%/*}"; done
 echo "reserved $(cat ` + reservedPorts + `)"
 cat /proc/net/tcp /proc/net/tcp6 2>/dev/null
 true
@@ -51,19 +49,38 @@ true
 // conn is a TCP connection as the machine on one end of it sees it.
 type conn struct{ self, peer netip.AddrPort }
 
+// connNet is where a machine was on the group's network, and where its copy
+// is. It comes from virtax: a machine could claim another's address, and get
+// what is sent to it.
+type connNet struct{ old, now netip.Addr }
+
+// connNets finds the addresses of envs and of their copies in g in list, the
+// cluster's machines.
+func connNets(list []virtax.Machine, envs []*Metadata, g *GroupCopy) ([]connNet, error) {
+	at := map[string]netip.Addr{}
+	for _, v := range list {
+		at[v.ID] = v.Address()
+	}
+	nets := make([]connNet, len(envs))
+	for i, md := range envs {
+		nets[i] = connNet{old: at[md.Instance], now: at[g.Machines[i].Instance]}
+		if !nets[i].old.Is4() || !nets[i].now.Is4() {
+			return nil, fmt.Errorf("virtax does not give an IPv4 address for env %s or its copy", md.Name)
+		}
+	}
+	return nets, nil
+}
+
 // connEnd is what connProbe found in a machine.
 type connEnd struct {
 	tools bool
 	// reserved is ip_local_reserved_ports, digits, commas and hyphens.
 	reserved string
-	addrs    []netip.Addr
-	now      netip.Addr // on the copy's network; not valid if there is none, or several
 	conns    []conn
 }
 
 func parseConnProbe(out string) connEnd {
 	var e connEnd
-	eth0 := 0
 	for line := range strings.Lines(out) {
 		f := strings.Fields(line)
 		switch {
@@ -71,16 +88,6 @@ func parseConnProbe(out string) connEnd {
 			e.tools = true
 		case len(f) == 2 && f[0] == "reserved" && strings.Trim(f[1], "0123456789,-") == "":
 			e.reserved = f[1]
-		case len(f) == 3 && f[0] == "addr":
-			a, err := netip.ParseAddr(f[2])
-			if err != nil || !a.Is4() {
-				continue
-			}
-			e.addrs = append(e.addrs, a)
-			if f[1] == "eth0" {
-				eth0++
-				e.now = a
-			}
 		case len(f) > 3 && strings.HasSuffix(f[0], ":"):
 			self, ok1 := parseProcAddr(f[1])
 			peer, ok2 := parseProcAddr(f[2])
@@ -89,14 +96,6 @@ func parseConnProbe(out string) connEnd {
 			}
 		}
 	}
-	if eth0 != 1 {
-		e.now = netip.Addr{}
-	}
-	// The group's network has private addresses. A machine still has the ones
-	// of its other networks.
-	e.conns = slices.DeleteFunc(e.conns, func(c conn) bool {
-		return !c.self.Addr().IsPrivate() || slices.Contains(e.addrs, c.self.Addr())
-	})
 	return e
 }
 
@@ -125,116 +124,87 @@ func parseProcAddr(s string) (netip.AddrPort, bool) {
 	return netip.AddrPortFrom(a, uint16(p)), ok && a.Is4()
 }
 
-// connPath is a pair of old addresses, and where the peer is now.
-type connPath struct{ self, peer, peerNow netip.Addr }
-
 // connPlan is what one machine needs to keep its connections.
 type connPlan struct {
-	old   map[netip.Addr]bool // its old addresses
-	ports map[uint16]bool     // its own ports
-	pairs map[connPath][]conn
+	connNet
+	kept     bool            // it has some
+	reserved string          // as in connEnd
+	ports    map[uint16]bool // its own ports
+	peers    map[connNet][]conn
 }
 
 // planConns finds the connections that both ends still have, and what each
 // machine needs for them. The reason is not "" if there are some, but they
 // can't be kept.
-//
-// What a machine says about itself may be false. So no two may say they had
-// one address, or have one: else one could get another's connections.
-func planConns(ends []connEnd) (plans []connPlan, kept int, reason string) {
-	at := map[conn]int{}
-	had, twice := map[netip.Addr]int{}, map[netip.Addr]bool{}
+func planConns(nets []connNet, ends []connEnd) (plans []connPlan, kept int, reason string) {
+	at := map[netip.Addr]int{}
+	has := make([]map[conn]bool, len(ends))
 	for i, e := range ends {
+		at[nets[i].old] = i
+		has[i] = map[conn]bool{}
 		for _, c := range e.conns {
-			at[c] = i
-			a := c.self.Addr()
-			if k, ok := had[a]; ok && k != i {
-				twice[a] = true
+			if c.self.Addr() == nets[i].old {
+				has[i][c] = true
 			}
-			had[a] = i
 		}
 	}
-	claimed := false
-	plans = make([]connPlan, len(ends))
-	for i, e := range ends {
-		p := connPlan{old: map[netip.Addr]bool{}, ports: map[uint16]bool{}, pairs: map[connPath][]conn{}}
-		for _, c := range e.conns {
-			k, ok := at[conn{c.peer, c.self}]
-			if !ok {
+	for i := range ends {
+		p := connPlan{connNet: nets[i], reserved: ends[i].reserved, ports: map[uint16]bool{}, peers: map[connNet][]conn{}}
+		for c := range has[i] {
+			k, ok := at[c.peer.Addr()]
+			if !ok || !has[k][conn{c.peer, c.self}] {
 				continue
 			}
 			kept++
-			claimed = claimed || twice[c.self.Addr()] || twice[c.peer.Addr()]
-			p.old[c.self.Addr()] = true
-			if k == i { // to itself, by its own address
-				continue
+			p.kept = true
+			if k != i { // to itself, by its own address, it needs no more
+				p.ports[c.self.Port()] = true
+				p.peers[nets[k]] = append(p.peers[nets[k]], c)
 			}
-			p.ports[c.self.Port()] = true
-			path := connPath{c.self.Addr(), c.peer.Addr(), ends[k].now}
-			p.pairs[path] = append(p.pairs[path], c)
 		}
-		plans[i] = p
+		if p.kept && !ends[i].tools {
+			reason = "a machine lacks the ip or nft command: install iproute2 and nftables in the envs before you copy them"
+		}
+		plans = append(plans, p)
 	}
 	kept /= 2 // each was seen from both ends
-	if kept == 0 {
-		return nil, 0, ""
-	}
 	if kept > maxKept {
-		return nil, 0, fmt.Sprintf("there are %d, and province keeps at most %d", kept, maxKept)
+		reason = fmt.Sprintf("there are %d, and province keeps at most %d", kept, maxKept)
 	}
-	if claimed {
-		return nil, 0, "two machines say they had the same address"
-	}
-	for i, p := range plans {
-		if len(p.old) == 0 {
-			continue
-		}
-		if len(p.old) > 1 {
-			return nil, 0, "a machine says it had several addresses"
-		}
-		if !ends[i].tools {
-			return nil, 0, "a machine lacks the ip or nft command: install iproute2 and nftables in the envs before you copy them"
-		}
-		if !ends[i].now.IsValid() {
-			return nil, 0, "a machine does not have exactly one IPv4 address on eth0"
-		}
-		for k, e := range ends {
-			if k != i && e.now == ends[i].now {
-				return nil, 0, "two machines say they have the same address"
-			}
-			if slices.ContainsFunc(e.addrs, func(a netip.Addr) bool { return p.old[a] }) {
-				return nil, 0, "an address of an original is in use in the copy"
-			}
-		}
-	}
-	return plans, kept, ""
+	return plans, kept, reason
 }
 
-// incoming is the script that lets the machine, now at the address now, take
-// the packets of its connections. The ports are reserved so that no new
-// connection gets one: it would be translated too.
-func (p connPlan) incoming(e connEnd) string {
-	now := e.now
-	var b strings.Builder
-	b.WriteString(guestPath + "set -e\n")
-	for _, a := range slices.SortedFunc(maps.Keys(p.old), netip.Addr.Compare) {
-		fmt.Fprintf(&b, "ip addr replace %s/32 dev lo\n", a)
+// reserve is the command that sets the ports that new connections don't get.
+// cat writes them at once; bash's echo would split a long list, and the
+// kernel then takes a port that is cut in two for two ports.
+func reserve(ports string) string {
+	return "echo '" + ports + "' | cat >" + reservedPorts + "\n"
+}
+
+// incoming is the script that lets the machine take the packets of its
+// connections. The ports are reserved so that no new connection gets one: it
+// would be translated too.
+func (p connPlan) incoming() string {
+	if !p.kept {
+		return ""
 	}
-	if len(p.pairs) == 0 {
+	var b strings.Builder
+	fmt.Fprintf(&b, guestPath+"set -e\nip addr replace %s/32 dev lo\n", p.old)
+	if len(p.peers) == 0 {
 		return b.String()
 	}
 	var ports []string
 	for _, port := range slices.Sorted(maps.Keys(p.ports)) {
 		ports = append(ports, strconv.Itoa(int(port)))
 	}
-	if e.reserved != "" {
-		ports = append(ports, e.reserved)
+	if p.reserved != "" {
+		ports = append(ports, p.reserved)
 	}
-	fmt.Fprintf(&b, "echo %s >"+reservedPorts+"\n", strings.Join(ports, ","))
+	b.WriteString(reserve(strings.Join(ports, ",")))
 	b.WriteString("nft -f - <<'RULES'\ntable ip province_kept {\n\tchain incoming {\n\t\ttype filter hook prerouting priority -350;\n")
-	for _, path := range p.paths() {
+	for _, peer := range p.order() {
 		fmt.Fprintf(&b, "\t\tip saddr %s ip daddr %s tcp sport . tcp dport { %s } ip saddr set %s ip daddr set %s notrack\n",
-			path.peerNow, now, portPairs(p.pairs[path], true), path.peer, path.self)
+			peer.now, p.now, portPairs(p.peers[peer], true), peer.old, p.old)
 	}
 	b.WriteString("\t}\n}\nRULES\n")
 	return b.String()
@@ -243,17 +213,20 @@ func (p connPlan) incoming(e connEnd) string {
 // outgoing is the script that lets the machine send on its connections. It
 // must run after incoming has run in all machines: one that gets a packet of a
 // connection it doesn't know yet answers with a reset, which ends it.
-func (p connPlan) outgoing(now netip.Addr) string {
+func (p connPlan) outgoing() string {
+	if len(p.peers) == 0 {
+		return ""
+	}
 	var b strings.Builder
 	b.WriteString(guestPath + "nft -f - <<'RULES'\ntable ip province_kept {\n\tchain local {\n\t\ttype filter hook output priority -350;\n")
-	for _, path := range p.paths() {
+	for _, peer := range p.order() {
 		fmt.Fprintf(&b, "\t\tip saddr %s ip daddr %s tcp sport . tcp dport { %s } notrack\n",
-			path.self, path.peer, portPairs(p.pairs[path], false))
+			p.old, peer.old, portPairs(p.peers[peer], false))
 	}
 	b.WriteString("\t}\n\tchain outgoing {\n\t\ttype filter hook postrouting priority 300;\n")
-	for _, path := range p.paths() {
+	for _, peer := range p.order() {
 		fmt.Fprintf(&b, "\t\tip saddr %s ip daddr %s tcp sport . tcp dport { %s } ip saddr set %s ip daddr set %s\n",
-			path.self, path.peer, portPairs(p.pairs[path], false), now, path.peerNow)
+			p.old, peer.old, portPairs(p.peers[peer], false), p.now, peer.now)
 	}
 	b.WriteString("\t}\n}\nRULES\n")
 	return b.String()
@@ -261,21 +234,18 @@ func (p connPlan) outgoing(now netip.Addr) string {
 
 // undo is the script that takes back what incoming and outgoing did, or any
 // part of it.
-func (p connPlan) undo(e connEnd) string {
-	var b strings.Builder
-	b.WriteString(guestPath + "nft delete table ip province_kept 2>/dev/null\n")
-	for a := range p.old {
-		fmt.Fprintf(&b, "ip addr del %s/32 dev lo 2>/dev/null\n", a)
+func (p connPlan) undo() string {
+	if !p.kept {
+		return ""
 	}
-	fmt.Fprintf(&b, "echo '%s' >"+reservedPorts+" || exit 1\n", e.reserved)
-	b.WriteString("! nft list table ip province_kept >/dev/null 2>&1\n")
-	return b.String()
+	return guestPath + "nft delete table ip province_kept 2>/dev/null\n" +
+		"ip addr del " + p.old.String() + "/32 dev lo 2>/dev/null\n" +
+		reserve(p.reserved) +
+		"! nft list table ip province_kept >/dev/null 2>&1\n"
 }
 
-func (p connPlan) paths() []connPath {
-	return slices.SortedFunc(maps.Keys(p.pairs), func(a, b connPath) int {
-		return cmp.Or(a.self.Compare(b.self), a.peer.Compare(b.peer))
-	})
+func (p connPlan) order() []connNet {
+	return slices.SortedFunc(maps.Keys(p.peers), func(a, b connNet) int { return a.old.Compare(b.old) })
 }
 
 // portPairs lists the source and destination ports of conns' packets.
@@ -306,14 +276,15 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 }
 
 // keepConnections lets the connections that were open between the machines of
-// copy g at the copy go on, and returns how many. With an error nothing of it
-// stays: the connections are silent, until the programs give up on them.
-func (m *Manager) keepConnections(ctx context.Context, c *virtax.Client, g *GroupCopy) (int, error) {
+// copy g at the copy go on, and returns how many. nets has the addresses of
+// each. With an error nothing of it stays: the connections are silent, until
+// the programs give up on them.
+func (m *Manager) keepConnections(ctx context.Context, c *virtax.Client, g *GroupCopy, nets []connNet) (int, error) {
 	work, cancel := context.WithTimeout(ctx, keepTimeout)
 	defer cancel()
 	n := len(g.Machines)
-	ends := make([]connEnd, n)
-	// each runs the script for each machine that has one.
+	// each runs the script for each machine that has one. A script ends in
+	// the machine before province gives up on it, so that undo is the last.
 	each := func(ctx context.Context, script func(i int) string, use func(i int, out string)) error {
 		return inParallel(n, func(i int) error {
 			s := script(i)
@@ -321,38 +292,27 @@ func (m *Manager) keepConnections(ctx context.Context, c *virtax.Client, g *Grou
 				return nil
 			}
 			out := limitedBuffer{left: maxProbe}
-			if err := c.Exec(ctx, g.Machines[i].Instance, strings.NewReader(s), &out, "bash", "-s"); err != nil {
-				return err
-			}
-			if use != nil {
+			err := c.Exec(ctx, g.Machines[i].Instance, strings.NewReader(s), &out, "timeout", "-k", "1", "5", "bash", "-s")
+			if err == nil && use != nil {
 				use(i, out.buf.String())
 			}
-			return nil
+			return err
 		})
 	}
+	ends := make([]connEnd, n)
 	if err := each(work, func(int) string { return connProbe }, func(i int, out string) { ends[i] = parseConnProbe(out) }); err != nil {
 		return 0, err
 	}
-	plans, kept, reason := planConns(ends)
+	plans, kept, reason := planConns(nets, ends)
 	if reason != "" {
 		return 0, errors.New(reason)
 	}
 	if kept == 0 {
 		return 0, nil
 	}
-	err := each(work, func(i int) string {
-		if len(plans[i].old) == 0 {
-			return ""
-		}
-		return plans[i].incoming(ends[i])
-	}, nil)
+	err := each(work, func(i int) string { return plans[i].incoming() }, nil)
 	if err == nil {
-		err = each(work, func(i int) string {
-			if len(plans[i].pairs) == 0 {
-				return ""
-			}
-			return plans[i].outgoing(ends[i].now)
-		}, nil)
+		err = each(work, func(i int) string { return plans[i].outgoing() }, nil)
 	}
 	if err == nil {
 		return kept, nil
@@ -363,13 +323,8 @@ func (m *Manager) keepConnections(ctx context.Context, c *virtax.Client, g *Grou
 	// Half of it would deliver what a program sends, but not the answer.
 	clean, cancel := context.WithTimeout(ctx, keepTimeout)
 	defer cancel()
-	if uerr := each(clean, func(i int) string {
-		if len(plans[i].old) == 0 {
-			return ""
-		}
-		return plans[i].undo(ends[i])
-	}, nil); uerr != nil {
-		err = fmt.Errorf("%w; some of them may still work in one direction, so make a new copy: %w", err, uerr)
+	if uerr := each(clean, func(i int) string { return plans[i].undo() }, nil); uerr != nil {
+		err = fmt.Errorf("%w; what was set up for them could not be removed, so make a new copy: %w", err, uerr)
 	}
 	return 0, err
 }
